@@ -8,6 +8,7 @@
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
 #   ./kbsuite.sh build-enterprise  build identity, management, execution and both web interfaces
+#   ./kbsuite.sh build-manager     build the management backend and console only
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
@@ -361,10 +362,19 @@ build_enterprise_authz() (
 # Standard images are derived from the same checked archives as the integration patches.
 # No retired developer image or locally prepared native tag is required.
 build_native() {
-  local stage="$1" image="$2"
+  local stage="$1" image="$2" extra=()
+  case "$stage" in
+    management|manager-web)
+      if [ ! -d "$work/manager-sources" ]; then
+        "$python_bin" -B "$integration/prepare_manager.py" --archives "$work/archives" \
+          --checkout "$work/manager-sources" --desktop-only
+      fi
+      extra+=(--build-context "manager-sources=$work/manager-sources")
+      ;;
+  esac
   image_build -f "$integration/native/Dockerfile" --target "$stage" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
-    --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
+    "${extra[@]}" --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
 }
 
 image_matches() {
@@ -388,7 +398,11 @@ build_enterprise() (
   plugin_dir="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
   case "$plugin_dir" in /*) ;; *) plugin_dir="$HERE/$plugin_dir" ;; esac
   local role
-  bash "$integration/prepare_sources.sh" "$work/archives"
+  if selected execution || selected user-web; then
+    bash "$integration/prepare_sources.sh" "$work/archives"
+  else
+    bash "$integration/prepare_sources.sh" "$work/archives" --manager-only
+  fi
   for role in management manager-web user-web execution; do
     selected "$role" || continue
     input_label="$("$python_bin" -B "$integration/enterprise_images.py" "$role")"
@@ -411,6 +425,7 @@ build_enterprise() (
         "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
         image_build -f "$integration/Dockerfile.execution" --build-arg "NATIVE_IMAGE=workswarm-enterprise/execution-base:$tag" \
           --build-context "enterprise-sources=$work/archives" \
+          --build-context "desktop-adapter=$ROOT/desktop-enterprise/server" \
           --build-context "da-harness=$ROOT/harness/da-harness" \
           --build-context "lf-harness=$ROOT/harness/lf-harness" \
           --build-context "application-plugins=$plugin_dir" \
@@ -601,6 +616,7 @@ case "$cmd" in
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
   build-enterprise) build_enterprise ;;
+  build-manager) KBS_BUILD_TARGETS="management manager-web" build_enterprise ;;
   build-enterprise-plugins) KBS_BUILD_TARGETS="execution user-web" ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
   build-enterprise-authz) build_enterprise_authz ;;
   bootstrap-enterprise-authz)

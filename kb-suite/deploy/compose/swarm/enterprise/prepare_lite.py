@@ -82,6 +82,13 @@ def stage_services(archives: Path, repos: Path) -> None:
         source = repos / name
         normalize(source)
         apply_series(source, (PATCHES / series).glob("*.patch"))
+    swarm = repos / "jiuwenswarm/jiuwenswarm"
+    web = swarm / "channels/web"
+    adapter = PATCHES.parents[4] / "desktop-enterprise/server"
+    shutil.copyfile(PATCHES.parent / "desktop_api.py", web / "desktop_api.py")
+    for module in ("desktop_mcp.py", "desktop_model.py", "enterprise_model_ticket.py"):
+        shutil.copyfile(adapter / module, web / module)
+    shutil.copyfile(adapter / "desktop_extension_skill.py", swarm / "server/runtime/desktop_extension_skill.py")
     apply_series(repos / "jiuwenswarm", PATCHES.glob("*frontend*.patch"))
     apply_series(plugins, (PATCHES / "lite-plugins").glob("*.patch"))
 

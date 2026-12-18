@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkSwarm 企业版</title>
+  <link rel="stylesheet" href="./login.css">
+  <script src="./login.js" defer></script>
+</head>
+<body>
+  <div class="login-shell">
+    <aside class="brand-pane" aria-label="产品简介">
+      <div class="brand-header">
+        <div class="brand-mark">
+          <img src="../assets/logo.ico" alt="" width="34" height="34">
+        </div>
+        <div class="brand-meta">
+          <span class="brand-badge">Enterprise Desktop</span>
+          <span class="brand-name">WorkSwarm 企业版</span>
+        </div>
+      </div>
+
+      <div class="brand-copy">
+        <h2>连接企业知识与智能体工作台</h2>
+        <p>统一接入企业模型、知识库与专家能力，在云端主 Agent 与本地主 Agent 之间灵活切换。</p>
+      </div>
+
+      <ul class="brand-features">
+        <li>
+          <span class="feature-dot" aria-hidden="true"></span>
+          <div>
+            <strong>密钥文件一键认证</strong>
+            <span>导入管理员颁发的 <code>.pem</code> 密钥文件，自动识别目标企业服务器。</span>
+          </div>
+        </li>
+        <li>
+          <span class="feature-dot" aria-hidden="true"></span>
+          <div>
+            <strong>云端与本机双执行模式</strong>
+            <span>登录进入工作台后，可在顶部菜单「执行模式」随时切换云端或本地主 Agent。</span>
+          </div>
+        </li>
+        <li>
+          <span class="feature-dot" aria-hidden="true"></span>
+          <div>
+            <strong>账号隔离与权限受控</strong>
+            <span>按企业账号自动隔离会话、知识库检索权限与本机工作空间。</span>
+          </div>
+        </li>
+      </ul>
+
+      <footer class="brand-footer">
+        <span>WorkSwarm Enterprise · Desktop Client</span>
+      </footer>
+    </aside>
+
+    <main class="auth-pane">
+      <div class="auth-card">
+        <header class="auth-header">
+          <h1>登录工作台</h1>
+          <p class="auth-subtitle">选择企业密钥或账号密码进入 WorkSwarm 企业版</p>
+        </header>
+
+        <div class="login-methods" role="group" aria-label="登录方式">
+          <button id="key-method" type="button" aria-pressed="true">密钥登录</button>
+          <button id="password-method" type="button" aria-pressed="false">账号密码登录</button>
+        </div>
+
+        <form id="key-form" novalidate>
+          <div class="field">
+            <label for="desktop-key-file">桌面密钥文件（.pem）</label>
+            <div id="key-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖拽 .pem 密钥文件">
+              <input id="desktop-key-file" class="file-input-hidden" type="file" accept=".pem">
+              <div class="dropzone-icon" aria-hidden="true">PEM</div>
+              <div class="dropzone-text">
+                <strong id="file-primary-text">点击选择或拖拽 .pem 文件到此处</strong>
+                <span id="file-secondary-text">支持从 JiuwenSwarm Manager 下载的桌面密钥文件</span>
+              </div>
+              <button id="file-clear-btn" class="file-clear-btn" type="button" hidden>清除</button>
+            </div>
+          </div>
+
+          <div class="divider" aria-hidden="true"><span>或直接粘贴密钥文本</span></div>
+
+          <div class="field">
+            <label for="desktop-key">桌面登录密钥</label>
+            <textarea
+              id="desktop-key"
+              rows="3"
+              placeholder="粘贴管理员提供的桌面登录密钥或完整 PEM 内容…"
+              spellcheck="false"
+              autocomplete="off"
+            ></textarea>
+          </div>
+
+          <p class="hint">文件与文本二选一即可；密钥由企业管理员在 JiuwenSwarm Manager 颁发。</p>
+
+          <button class="submit-btn" type="submit">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">密钥登录</span>
+          </button>
+        </form>
+
+        <form id="password-form" hidden>
+          <div class="field">
+            <label for="enterprise-url">企业工作台地址</label>
+            <input
+              id="enterprise-url"
+              type="url"
+              placeholder="https://service.example.net:5299"
+              spellcheck="false"
+              required
+            >
+          </div>
+
+          <div class="field">
+            <label for="username">账号</label>
+            <input
+              id="username"
+              type="text"
+              placeholder="输入企业账号"
+              autocomplete="username"
+              spellcheck="false"
+              required
+            >
+          </div>
+
+          <div class="field">
+            <label for="password">密码</label>
+            <input
+              id="password"
+              type="password"
+              placeholder="输入登录密码"
+              autocomplete="current-password"
+              required
+            >
+          </div>
+
+          <button class="submit-btn" type="submit">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">登录</span>
+          </button>
+        </form>
+
+        <p id="status" role="status" aria-live="polite"></p>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

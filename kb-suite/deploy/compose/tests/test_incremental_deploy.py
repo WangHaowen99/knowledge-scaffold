@@ -91,3 +91,15 @@ def test_release_records_only_managed_data_volumes():
                            {"type": "volume", "source": "store", "target": "/data"}]}
     project = {"services": {"selected": service, "other": service}, "volumes": {"store": {"name": "project_store"}}}
     assert releases.volumes(project, ["selected"]) == {"selected:/data": "project_store"}
+
+
+def test_failed_shared_port_switch_restores_original_port_owner(tmp_path, monkeypatch):
+    previous = {"version": "original", "images": {"user-web": "demo"}}
+    candidate = {"version": "next", "images": {"user-web": "demo", "desktop-https": "nginx"}}
+    activation = Mock(side_effect=[ValueError("gateway unavailable"), None])
+    monkeypatch.setattr(releases, "activate", activation)
+    with pytest.raises(ValueError, match="previous release restored"):
+        releases.switch(start, tmp_path, previous, candidate, set())
+    assert [call.args[2] for call in activation.call_args_list] == [candidate, previous]
+    assert all(call.args[3] == {"desktop-https", "user-web"} for call in activation.call_args_list)
+    assert not (tmp_path / "pending.json").exists()

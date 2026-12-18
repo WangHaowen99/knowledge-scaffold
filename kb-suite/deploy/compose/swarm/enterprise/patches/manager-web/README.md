@@ -18,15 +18,17 @@ python3 -B "$integration/prepare_manager.py" --archives "$ARCHIVES" --checkout "
 
 ## 补丁与上游跟踪
 
+两种构建都先应用 `patches/manager/` 下的三份桌面补丁，再按下表装配。标准构建使用 `--desktop-only`，只追加第 4 项私有技能广场补丁。启用知识权限的构建和 Lite 执行下表全部步骤。管理台仅在挂载广场代理配置后显示发布入口。
+
 | 顺序与文件 | 作用 | 上游提供等价能力后复核 |
 | --- | --- | --- |
 | 1. [Identity 0001](../identity-center/0001-knowledge-members.patch) | 核验候选用户是否仍在指定组织且有效 | 核验接口的服务身份、组织隔离和批量限制 |
 | 2. [Web 0001](0001-manager-web-knowledge-authz.patch) | 知识管理页面、角色编辑、导航和本地字体 | 管理扩展入口、国际化和原有默认路由 |
 | 3. [Server 0002](0002-manager-server-knowledge-entry.patch) | 注册用户范围的入口权限 | 权限种子按角色范围绑定，停用后收回入口 |
 | 4. [Web 0003](0003-manager-web-private-skillhub.patch) | [可选私有技能广场](../../private-hub/README.md) | 代理默认不挂载，仅平台管理员可预检并确认发布 |
-| 4. [同源代理](authz-admin.nginx.conf.template) | 在 SPA 回退前挂接管理页面及 API | 官方模板可注入额外的代理规则 |
+| 5. [同源代理](authz-admin.nginx.conf.template) | 在 SPA 回退前挂接管理页面及 API | 官方模板可注入额外的代理规则 |
 
-升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的 `PATCH_SERIES` 和装配测试。
+升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的补丁清单和装配测试。
 
 Identity 的 `POST /v1/internal/knowledge/members` 只接收一个组织和 1 到 128 个候选 ID。运行时注入 `IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY`，与授权服务和管理服务的内部查询配置一致。Manager 的 `/idp/v1/` 代理不转发此内部接口。
 

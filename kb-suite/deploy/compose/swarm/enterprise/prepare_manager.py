@@ -10,12 +10,17 @@ from enterprise_cli import executable, run
 from pinned_sources import PATCHES, extract_source
 
 
-PATCH_SERIES = (
+DESKTOP_SERIES = (
+    "manager/0001-desktop-identity.patch",
+    "manager/0002-desktop-keys-web.patch",
+    "manager/0003-static-runtime.patch",
+)
+KNOWLEDGE_SERIES = (
     "identity-center/0001-knowledge-members.patch",
     "manager-web/0001-manager-web-knowledge-authz.patch",
     "manager-web/0002-manager-server-knowledge-entry.patch",
-    "manager-web/0003-manager-web-private-skillhub.patch",
 )
+SKILLHUB_PATCH = "manager-web/0003-manager-web-private-skillhub.patch"
 NGINX_TEMPLATE = "docker/jiuwenswarm-ee/manager-web.nginx.conf.template"
 
 
@@ -33,7 +38,7 @@ def install_proxy(source: Path) -> None:
     template.write_text("".join(lines), encoding="utf-8", newline="\n")
 
 
-def prepare_manager(archives: Path, checkout: Path) -> None:
+def prepare_manager(archives: Path, checkout: Path, *, knowledge=True) -> None:
     if checkout.exists() or checkout.is_symlink():
         raise FileExistsError(f"--checkout must be a new directory: {checkout}")
     checkout.parent.mkdir(parents=True, exist_ok=True)
@@ -44,12 +49,19 @@ def prepare_manager(archives: Path, checkout: Path) -> None:
         extract_source(archives, "control-plane", source)
         # Isolate git apply from any parent worktree and keep .git out of the build context.
         run(git, "init", "--quiet", cwd=root)  # NOSONAR(S4721) Resolved Git, private temporary directory
-        for patch in PATCH_SERIES:
+        # One upstream IAM module has CRLF even in a Linux git archive.
+        iam = source / "applications/manager/identity_center/src/identity_center/core/iam/services.py"
+        if iam.is_file():
+            iam.write_bytes(iam.read_bytes().replace(b"\r\n", b"\n"))
+        # Standard and authorized builds share the desktop and private gallery UI.
+        series = DESKTOP_SERIES + (KNOWLEDGE_SERIES if knowledge else ()) + (SKILLHUB_PATCH,)
+        for patch in series:
             run(  # NOSONAR(S4721) Resolved Git, fixed patch series passed after --
                 git, "-c", "core.autocrlf=false", "apply", "--whitespace=error-all",
                 f"--directory={source.name}", "--", str(PATCHES / patch), cwd=root,
             )
-        install_proxy(source)
+        if knowledge:
+            install_proxy(source)
         source.rename(checkout)
 
 
@@ -57,8 +69,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archives", required=True, type=Path, help="Output directory of prepare_sources.sh")
     parser.add_argument("--checkout", required=True, type=Path, help="New directory for the build context")
+    parser.add_argument("--desktop-only", action="store_true", help="Omit the optional knowledge authorization UI")
     args = parser.parse_args()
-    prepare_manager(args.archives, args.checkout)
+    prepare_manager(args.archives, args.checkout, knowledge=not args.desktop_only)
 
 
 if __name__ == "__main__":

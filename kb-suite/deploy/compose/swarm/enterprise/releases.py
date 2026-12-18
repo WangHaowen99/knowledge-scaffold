@@ -180,6 +180,10 @@ def update_group(command, names, targets, timeout):
         run(*command, "up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", str(timeout), *selected)
 
 
+def platform_names(api, release):
+    return api.PLATFORM + (("desktop-https",) if "desktop-https" in release["images"] else ())
+
+
 def activate(api, root, release, targets):
     app, kb = release_commands(api, root, release)
     platform = api.read_project(app, api.PLATFORM)
@@ -189,9 +193,15 @@ def activate(api, root, release, targets):
     if port:
         api.skillhub.prepare(api, root.parent / "skillhub", platform, port)
     timeout = api.start_timeout(True)
+    gateway = "desktop-https"
+    if gateway not in release["images"] and gateway in targets:
+        api.desktop_tls.stop_gateway(api.docker_path(), app)
     for command, names in ((app, api.PLATFORM[:6]), (kb, api.STORES), (kb, api.ENGINES), (app, api.PLATFORM[6:])):
         update_group(command, names, targets, timeout)
         api.run_up(command, names, timeout)
+    if gateway in release["images"]:
+        update_group(app, (gateway,), targets, timeout)
+        api.run_up(app, (gateway,), timeout)
     api.check_ports(app, platform, timeout)
     api.check_http(platform, timeout, True)
     verify(api, release)
@@ -203,6 +213,8 @@ def switch(api, root, current, candidate, targets):
     """Record the recovery intent before the first replacement, commit only after readiness."""
     index = root / "history.json"
     pending = root / "pending.json"
+    if ("desktop-https" in current.get("images", {})) != ("desktop-https" in candidate.get("images", {})):
+        targets = targets | {"desktop-https", "user-web"}
     save(pending, {"from": current["version"], "to": candidate["version"], "targets": sorted(targets)})
     try:
         activate(api, root, candidate, targets)
@@ -228,7 +240,8 @@ def describe(api, configs, refs):
     record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
               "projects": [project["name"] for project in configs], "refs": refs,
               "inputs": build_plan.inputs(refs), "config": {}, "volumes": {}, "images": {}, "ids": {}}
-    for project, names in zip(configs, (api.PLATFORM, api.KNOWLEDGE), strict=True):
+    platform = api.PLATFORM + (("desktop-https",) if "desktop-https" in configs[0]["services"] else ())
+    for project, names in zip(configs, (platform, api.KNOWLEDGE), strict=True):
         record["volumes"].update(volumes(project, names))
         for name in names:
             item = project["services"][name]
@@ -301,7 +314,7 @@ def materialize(api, candidate, targets, directory, spec):
 def first_start(api, settings, commands, directory, release, spec):
     # Bootstrap needs live env files: WeKnora writes its service key during this step.
     staged = []
-    for index, (command, group) in enumerate(zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)):
+    for index, (command, group) in enumerate(zip(commands, (platform_names(api, release), api.KNOWLEDGE), strict=True)):
         services = {name: {"image": tag_for(release["ids"][name]), "pull_policy": "never"} for name in group}
         if "da-engine" in services:
             local = directory / "knowledge-service.json"
@@ -381,7 +394,7 @@ def execute(api, settings, root, action):
     if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
     first_install.prepare(settings)
-    app, knowledge = api.projects(settings)
+    app, knowledge = api.projects(settings, action=action)
     staged = load(root / "initial.json") if not current else {}
     recorded = current or staged
     adopting = not recorded and (root.parent / "access.ready").exists()
@@ -446,7 +459,7 @@ def apply(api, settings, root, current, candidate, targets, commands, configs, r
         save(root / "initial.json", candidate)
         finish_install(api, settings, root, commands, candidate)
         return
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+    snapshot(directory, configs, (platform_names(api, candidate), api.KNOWLEDGE), candidate, spec)
     switch(api, root, current, candidate, changed(current, candidate, running))
     api.LOG.info("WorkSwarm ready: %s", candidate["version"])
 
@@ -455,10 +468,10 @@ def finish_install(api, settings, root, commands, candidate):
     directory = root / candidate["version"]
     spec = directory / "knowledge-service.json"
     configs = first_start(api, settings, commands, directory, candidate, spec)
-    for group, config in zip((api.PLATFORM, api.KNOWLEDGE), configs, strict=True):
+    for group, config in zip((platform_names(api, candidate), api.KNOWLEDGE), configs, strict=True):
         for name in group:
             candidate["config"][name] = signature(config["services"][name])
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+    snapshot(directory, configs, (platform_names(api, candidate), api.KNOWLEDGE), candidate, spec)
     save(root / "history.json", {"current": candidate})
     (root / "initial.json").unlink(missing_ok=True)
     api.LOG.info("WorkSwarm ready: %s", candidate["version"])
@@ -489,7 +502,7 @@ def adopt(api, root, configs, record, running, existing, action):
     directory = root / record["version"]
     directory.mkdir(mode=0o700)
     pin(api.docker_path(), record["ids"])
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), record, api.DA_SPEC)
+    snapshot(directory, configs, (platform_names(api, record), api.KNOWLEDGE), record, api.DA_SPEC)
     activate(api, root, record, set())
     save(root / "history.json", {"current": record})
     api.LOG.info("Existing release verified: %s", record["version"])

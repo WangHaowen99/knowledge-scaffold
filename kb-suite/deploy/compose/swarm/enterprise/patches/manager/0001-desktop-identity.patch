@@ -1,0 +1,389 @@
+diff --git a/applications/manager/identity_center/src/identity_center/core/iam/services.py b/applications/manager/identity_center/src/identity_center/core/iam/services.py
+--- a/applications/manager/identity_center/src/identity_center/core/iam/services.py
++++ b/applications/manager/identity_center/src/identity_center/core/iam/services.py
+@@ -32,4 +32,5 @@
+     IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
+ )
++from identity_center.security import desktop_keys
+ 
+ _log = get_logger(__name__)
+@@ -404,4 +405,6 @@
+         if password:
+             await self._set_local_password(user_id, password, now)
++        if password or (status is not None and status.strip() != "active"):
++            await desktop_keys.revoke(self._h, user_id)
+         _log.info("[IAM] user.update", user_id=user_id,
+                   fields=[k for k in updates if k != "updated_at"], password_changed=bool(password))
+@@ -425,4 +428,5 @@
+         await _delete_where(self._h, _AUTH_IDENTITY, {"user_id": user_id}, "id")
+         await _delete_where(self._h, _AUTH_SESSION, {"user_id": user_id}, "id")
++        await desktop_keys.revoke(self._h, user_id)
+         await _delete_where(self._h, _FEDERATION_LOGIN_CODE, {"user_id": user_id}, "id")
+         await _delete_where(self._h, _FEDERATED_IDENTITY, {"user_id": user_id}, "id")
+diff --git a/applications/manager/identity_center/src/identity_center/infrastructure/config.py b/applications/manager/identity_center/src/identity_center/infrastructure/config.py
+--- a/applications/manager/identity_center/src/identity_center/infrastructure/config.py
++++ b/applications/manager/identity_center/src/identity_center/infrastructure/config.py
+@@ -47,4 +47,5 @@
+     access_ttl_seconds: int = Field(default=1800, validation_alias="IDENTITY_ACCESS_TTL")
+     refresh_ttl_seconds: int = Field(default=7 * 24 * 3600, validation_alias="IDENTITY_REFRESH_TTL")
++    desktop_server_origin: str = Field(default="", validation_alias="IDENTITY_DESKTOP_SERVER_ORIGIN")
+     # JWT 签名密钥落身份库(表 auth_jwt_signing_key,生成一次→落库→多副本读同一行)。
+ 
+diff --git a/applications/manager/identity_center/src/identity_center/models/identity_models.py b/applications/manager/identity_center/src/identity_center/models/identity_models.py
+--- a/applications/manager/identity_center/src/identity_center/models/identity_models.py
++++ b/applications/manager/identity_center/src/identity_center/models/identity_models.py
+@@ -100,4 +100,14 @@
+ )
+ # 参考 claw_manager `manager_identity` 的落库范式,但本表/库/算法独立(RSA PEM 文本)。
++DESKTOP_LOGIN_KEY_TABLE_DEF = TableDefinition(
++    table_name="desktop_login_key",
++    columns=[
++        ColumnDefinition("user_id", "string", length=64, primary_key=True, nullable=False),
++        ColumnDefinition("key_id", "string", length=64, nullable=False),
++        ColumnDefinition("issued_at", "datetime", nullable=False),
++        ColumnDefinition("expires_at", "datetime", nullable=False),
++    ],
++)
++
+ AUTH_JWT_SIGNING_KEY_TABLE_DEF = TableDefinition(
+     table_name="auth_jwt_signing_key",
+@@ -222,4 +232,5 @@
+     AUTH_IDENTITY_TABLE_DEF,
+     AUTH_SESSION_TABLE_DEF,
++    DESKTOP_LOGIN_KEY_TABLE_DEF,
+     IDENTITY_ORG_TABLE_DEF,
+     IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
+diff --git a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+--- a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
++++ b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+@@ -8,4 +8,5 @@
+ from fastapi.security import OAuth2PasswordRequestForm
+ from openjiuwen_runtime.foundation.db.handler import DBHandler
++from pydantic import BaseModel, SecretStr
+ 
+ from identity_center.core.auth import IdentityAuthService
+@@ -19,4 +20,5 @@
+ )
+ from identity_center.security.jwt_keys import public_pem
++from identity_center.security import desktop_keys
+ from identity_center.security.tokens import LoginSurface
+ 
+@@ -60,4 +62,22 @@
+ 
+ 
++class DesktopKeyBody(BaseModel):
++    key: SecretStr
++
++
++@auth_router.post("/desktop-key")
++async def redeem_desktop_key(body: DesktopKeyBody, handler: _Handler, request: Request, response: Response):
++    login_surface(request, "user")
++    key = body.key.get_secret_value()
++    user_id = await desktop_keys.consume(handler, key) if 0 < len(key) <= 8192 else None
++    if not user_id:
++        raise HTTPException(401, "desktop_key_invalid")
++    result = await IdentityAuthService(handler).issue_for_user_id(user_id, surface="user")
++    if isinstance(result, str):
++        _raise(result)
++    response.headers["Cache-Control"] = "no-store"
++    return {"user_id": user_id, **{name: result[name] for name in TokenResponse.model_fields}}
++
++
+ @auth_router.get("/me", response_model=UserOut)
+ async def me(claims: _Claims, handler: _Handler):
+@@ -93,5 +113,6 @@
+     if user is None or str(getattr(user, "status", "")) != "active":
+         raise HTTPException(status_code=401, detail="user not found or disabled")
+-    return {"user_id": user_id, "orgs": await service.list_my_orgs(user_id)}
++    return {"user_id": user_id, "display_name": getattr(user, "display_name", None),
++            "orgs": await service.list_my_orgs(user_id)}
+ 
+ 
+diff --git a/applications/manager/identity_center/src/identity_center/routers/iam_routers.py b/applications/manager/identity_center/src/identity_center/routers/iam_routers.py
+--- a/applications/manager/identity_center/src/identity_center/routers/iam_routers.py
++++ b/applications/manager/identity_center/src/identity_center/routers/iam_routers.py
+@@ -5,5 +5,5 @@
+ from typing import Annotated, Any
+ 
+-from fastapi import APIRouter, Depends, HTTPException, Query
++from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+ from openjiuwen_runtime.foundation.db.handler import DBHandler
+ 
+@@ -11,4 +11,5 @@
+ from identity_center.infrastructure.db import get_db_handler
+ from identity_center.routers.deps import require_admin
++from identity_center.security import desktop_keys
+ from identity_center.schemas.iam_schemas import (
+     AddMembersBody,
+@@ -135,4 +136,46 @@
+     except ValueError as e:
+         raise _bad(e) from e
++
++
++@user_router.get("/{user_id}/desktop-key")
++@user_router.post("/{user_id}/desktop-key")
++@user_router.delete("/{user_id}/desktop-key")
++async def desktop_login_key(user_id: str, request: Request, response: Response, handler: _Handler):
++    user = await UserService(handler).get(user_id)
++    if not user:
++        raise HTTPException(404, "user not found")
++    if request.method != "DELETE" and user.get("status") != "active":
++        raise HTTPException(403, "user disabled")
++    try:
++        if request.method == "DELETE":
++            await desktop_keys.revoke(handler, user_id)
++            try:
++                origin = desktop_keys.server_origin()
++            except ValueError:
++                origin = ""
++            result = {
++                "key": None,
++                "key_preview": None,
++                "expires_at": None,
++                "unlimited": False,
++                "ttl_preset": None,
++                "server_origin": origin,
++            }
++        else:
++            if request.method == "POST":
++                try:
++                    payload = await request.json()
++                except ValueError as exc:
++                    raise HTTPException(400, "invalid_json") from exc
++                if not isinstance(payload, dict) or not isinstance(payload.get("ttl_preset"), str):
++                    raise HTTPException(400, "invalid_ttl_preset")
++                await desktop_keys.renew(handler, user_id, ttl_preset=payload["ttl_preset"])
++            result = await desktop_keys.view(handler, user_id)
++    except ValueError as exc:
++        if str(exc) == "invalid_ttl_preset":
++            raise HTTPException(400, "invalid_ttl_preset") from exc
++        raise HTTPException(503, "desktop_server_origin_unavailable") from exc
++    response.headers["Cache-Control"] = "no-store"
++    return result
+ 
+ 
+diff --git a/applications/manager/identity_center/src/identity_center/security/desktop_keys.py b/applications/manager/identity_center/src/identity_center/security/desktop_keys.py
+new file mode 100644
+--- /dev/null
++++ b/applications/manager/identity_center/src/identity_center/security/desktop_keys.py
+@@ -0,0 +1,196 @@
++"""Issue, view, revoke and redeem desktop login keys."""
++
++import base64
++import os
++from datetime import datetime, timedelta, timezone
++from typing import Literal
++from urllib.parse import urlsplit
++from uuid import uuid4
++
++import jwt
++from cryptography import x509
++
++from identity_center.infrastructure.config import settings
++from identity_center.infrastructure.utils import utc_now
++from identity_center.models.identity_models import DESKTOP_LOGIN_KEY_TABLE_DEF
++from identity_center.security.jwt_keys import private_pem, public_pem
++
++
++_TABLE = DESKTOP_LOGIN_KEY_TABLE_DEF.table_name
++_AUDIENCE = "workswarm-desktop"
++_TYPE = "desktop_login"
++
++# Stored as expires_at when a key has no expiry (unlimited).
++# Kept within standard datetime / 64-bit timestamp bounds so existing schema needs no DDL.
++UNLIMITED_SENTINEL = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
++_UNLIMITED_YEAR_THRESHOLD = 9000
++
++TtlPreset = Literal["1d", "7d", "30d", "unlimited"]
++_TTL_PRESET_SECONDS: dict[str, int | None] = {
++    "1d": 86400,
++    "7d": 7 * 86400,
++    "30d": 30 * 86400,
++    "unlimited": None,
++}
++
++
++def server_origin() -> str:
++    raw = settings.desktop_server_origin.strip()
++    target = urlsplit(raw)
++    if (
++        target.scheme not in ("http", "https") or not target.hostname
++        or target.username is not None or target.password is not None
++        or target.path not in ("", "/") or target.netloc.endswith(":") or target.port == 0
++        or target.hostname in ("0.0.0.0", "::") or any(c.isspace() or c in "?#%\\" for c in raw)
++    ):
++        raise ValueError("desktop_server_origin_unavailable")
++    return f"{target.scheme}://{target.netloc.lower()}"
++
++
++def _desktop_trust(origin: str) -> dict:
++    """Sign the deployment's public CA together with the existing account and origin."""
++    encoded = os.getenv("IDENTITY_DESKTOP_CA_DER", "").strip()
++    if not encoded:
++        return {}
++    if not origin.startswith("https://") or len(encoded) > 4096:
++        raise ValueError("desktop_ca_unavailable")
++    cert = x509.load_der_x509_certificate(base64.b64decode(encoded, validate=True))
++    try:
++        is_ca = cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
++    except x509.ExtensionNotFound as exc:
++        raise ValueError("desktop_ca_unavailable") from exc
++    now = datetime.now(timezone.utc)
++    if not is_ca or not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
++        raise ValueError("desktop_ca_unavailable")
++    return {"desktop_v": 2, "ca_der": encoded}
++
++
++def _utc(value):
++    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
++
++
++def _is_unlimited(expires_at: datetime) -> bool:
++    return _utc(expires_at).year >= _UNLIMITED_YEAR_THRESHOLD
++
++
++def _ttl_preset_from_entry(issued_at: datetime, expires_at: datetime) -> TtlPreset:
++    if _is_unlimited(expires_at):
++        return "unlimited"
++    seconds = int((_utc(expires_at) - _utc(issued_at)).total_seconds())
++    if seconds >= 25 * 86400:
++        return "30d"
++    if seconds >= 5 * 86400:
++        return "7d"
++    return "1d"
++
++
++def _mask_key(key: str) -> str:
++    if len(key) <= 28:
++        return key
++    return f"{key[:14]}...{key[-12:]}"
++
++
++def _encode_key(user_id: str, key_id: str, issued_at: datetime, expires_at: datetime, origin: str) -> str:
++    payload = {
++        "iss": settings.jwt_issuer,
++        "aud": _AUDIENCE,
++        "typ": _TYPE,
++        "sub": user_id,
++        "jti": key_id,
++        "server": origin,
++        **_desktop_trust(origin),
++        "iat": int(_utc(issued_at).timestamp()),
++    }
++    if not _is_unlimited(expires_at):
++        payload["exp"] = int(_utc(expires_at).timestamp())
++    return jwt.encode(payload, private_pem(), algorithm="RS256")
++
++
++def _expires_at_for_preset(now: datetime, ttl_preset: str) -> datetime:
++    if ttl_preset not in _TTL_PRESET_SECONDS:
++        raise ValueError("invalid_ttl_preset")
++    seconds = _TTL_PRESET_SECONDS[ttl_preset]
++    if seconds is None:
++        return UNLIMITED_SENTINEL
++    return now + timedelta(seconds=seconds)
++
++
++async def revoke(handler, user_id: str) -> None:
++    await handler.delete(_TABLE, {"user_id": user_id})
++
++
++async def renew(handler, user_id: str, ttl_preset: str) -> None:
++    _desktop_trust(server_origin())
++    now = utc_now()
++    expires_at = _expires_at_for_preset(now, ttl_preset)
++    values = {
++        "key_id": uuid4().hex,
++        "issued_at": now,
++        "expires_at": expires_at,
++    }
++    if await handler.get(_TABLE, {"user_id": user_id}) is None:
++        await handler.create(_TABLE, {"user_id": user_id, **values})
++    else:
++        await handler.update(_TABLE, {"user_id": user_id}, values)
++
++
++async def view(handler, user_id: str) -> dict:
++    origin = server_origin()
++    entry = await handler.get(_TABLE, {"user_id": user_id})
++    if entry is None:
++        return {
++            "key": None,
++            "key_preview": None,
++            "expires_at": None,
++            "unlimited": False,
++            "ttl_preset": None,
++            "server_origin": origin,
++        }
++    unlimited = _is_unlimited(entry.expires_at)
++    if not unlimited and _utc(entry.expires_at) <= utc_now():
++        return {
++            "key": None,
++            "key_preview": None,
++            "expires_at": None,
++            "unlimited": False,
++            "ttl_preset": None,
++            "server_origin": origin,
++        }
++    expiry = _utc(entry.expires_at)
++    key = _encode_key(user_id, entry.key_id, entry.issued_at, expiry, origin)
++    return {
++        "key": key,
++        "key_preview": _mask_key(key),
++        "expires_at": None if unlimited else expiry.isoformat(),
++        "unlimited": unlimited,
++        "ttl_preset": _ttl_preset_from_entry(entry.issued_at, expiry),
++        "server_origin": origin,
++    }
++
++
++async def consume(handler, key: str) -> str | None:
++    try:
++        claims = jwt.decode(
++            key,
++            public_pem(),
++            algorithms=["RS256"],
++            audience=_AUDIENCE,
++            issuer=settings.jwt_issuer,
++            options={"require": ["iat", "sub", "jti"], "verify_exp": True},
++        )
++        if claims.get("typ") != _TYPE or claims.get("server") != server_origin():
++            return None
++        trust = _desktop_trust(claims["server"])
++        if any(claims.get(field) != trust.get(field) for field in ("desktop_v", "ca_der")):
++            return None
++    except (jwt.PyJWTError, ValueError):
++        return None
++    entry = await handler.get(_TABLE, {"user_id": claims["sub"]})
++    if entry is None or entry.key_id != claims["jti"]:
++        return None
++    unlimited = _is_unlimited(entry.expires_at)
++    if not unlimited and _utc(entry.expires_at) <= utc_now():
++        return None
++    if not unlimited and "exp" not in claims:
++        return None
++    return claims["sub"]
+--- a/docs/jiuwenswarm-ee/zh/开发文档/设计文档/企业版数据库表结构.md
++++ b/docs/jiuwenswarm-ee/zh/开发文档/设计文档/企业版数据库表结构.md
+@@ -13,2 +13,3 @@
+ |---|---|
++| 2026-12-14 | identity 新增 `desktop_login_key`，记录桌面登录密钥的签发与有效期 |
+ | 2026-12-10 | gateway 新增 `content_masking_config`（网页出站内容脱敏配置副本，含 reserve1~5 预留列） |
+@@ -140,2 +141,3 @@
+ | `identity` | `auth_session` | 刷新会话/Token |
++| `identity` | `desktop_login_key` | 桌面登录密钥的有效期及使用状态 |
+ | `identity` | `federated_identity` | 外部主体 → 本地用户映射 |
+@@ -3075,2 +3077,13 @@
+ 
++### `desktop_login_key`
++
++| 字段 | 类型 | 约束 | 使用说明 |
++|---|---|---|---|
++| `user_id` | string(64) | PK, NOT NULL | 关联企业用户 |
++| `key_id` | string(64) | NOT NULL | 本次签发的随机标识 |
++| `issued_at` | datetime | NOT NULL | 签发时间 |
++| `expires_at` | datetime | NOT NULL | 密钥失效时间 |
++
++身份中心按用户维护唯一有效密钥记录，支持 1 天、7 天、30 天或无限制（哨兵时间 `9999-12-31T23:59:59Z`）。管理员可查看、按新有效期重新生成（自动覆盖旧密钥使其失效）或销毁密钥。停用用户、重置密码或销毁密钥会立即删除匹配记录。
++
+ ### `federated_identity`
