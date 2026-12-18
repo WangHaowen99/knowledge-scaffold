@@ -1,10 +1,41 @@
 # Enterprise integration build
 
+## 内置部署的认证与知识权限
+
+在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh` 或 `./kbsuite.sh up`，全新内置安装默认使用 Swarm 企业版自带认证（`local`），创建 `user1`，启动 DA 知识管线、OpenFGA、authz 和 authz-admin，网关使用 `KBGW_AUTHZ_MODE=enforce`，不启动 WeKnora 和 OJW。本地默认组织为 `workswarm`，空间为 `dap_default`，保留桌面端支持。
+
+两个开关互相独立，可放在子命令前后：
+
+| 设置 | 命令行 | 环境变量或 `deploy.env` | 默认值 |
+| --- | --- | --- | --- |
+| 认证 | `--auth local\|oauth2\|oauth2-demo`，也支持 `--auth=oauth2` | `KBS_AUTH_MODE` | `local` |
+| 知识权限 | `--authz` / `--no-authz` | `KBS_KNOWLEDGE_AUTHZ=on\|off` | `on` |
+
+命令行优先于环境变量，环境变量优先于 `$KBS_SECRETS_DIR/deploy.env`。旧变量 `KBS_LOGIN_MODE` 会报错，请改用 `KBS_AUTH_MODE`。
+
+| 组合 | 登录方式 | 知识服务 |
+| --- | --- | --- |
+| `./kbsuite.sh --no-authz` | 本地账号，初始化 `user1` | WeKnora + DA + OJW |
+| `./kbsuite.sh`（或加 `--authz`） | 本地账号，初始化 `user1` | DA + OpenFGA + authz + authz-admin |
+| `./kbsuite.sh --auth oauth2 --no-authz` | 外部 OAuth 2.0，使用 `oauth2_userinfo` | WeKnora + DA + OJW |
+| `./kbsuite.sh --auth oauth2`（或加 `--authz`） | 外部 OAuth 2.0，使用 `oauth2_userinfo` | DA + OpenFGA + authz + authz-admin |
+
+`oauth2-demo` 是 OAuth 2.0 的本机回环模拟 IdP 变体，可以替换上表中的 `oauth2`，同样默认开启知识权限栈。任何认证方式都可以用 `--no-authz` 或 `KBS_KNOWLEDGE_AUTHZ=off` 关闭权限栈，启用旧版 WeKnora + DA + OJW。无模型配置时可使用登录演示占位配置；此时聊天和文档向量化不可用。模拟 IdP、工作台和管理台端口分别由 `KBS_DEMO_IDP_PORT`、`KBS_USER_PORT`、`KBS_MANAGER_PORT` 设置，需互不冲突。
+
+外部 OAuth 2.0 首次配置可执行 `./kbsuite.sh configure-login`，交互终端中填写连接信息；非交互运行须提前提供 `$KBS_SECRETS_DIR/federation/connections.json`。未指定认证方式时，这个命令按 `oauth2` 检查；已绑定 `oauth2-demo` 的目录沿用模拟认证。它不写模式锁。普通无参数启动不会询问登录方式。OAuth 模式不生成 `USER_PASSWORD`，默认使用 `IDENTITY_FEDERATION_ONLY=true`；`local` 仍要求本地用户密码。OAuth 的组织 ID 来自连接配置，Manager 和知识权限服务使用相同组织。
+
+首次 `up` 将认证和知识栈分别保存在 `enterprise/login-mode`、`enterprise/knowledge-mode`。以后未指定开关时沿用记录，冲突的显式设置会报错。旧版安装没有锁文件时视为 `local`；若有 `authz.ready`，知识栈沿用 `on`，否则检测到 `prepared`、`projects.json`、`releases/history.json` 或 `weknora.ready` 时沿用 `off`，不会因新默认值而切换。只有没有安装痕迹和知识模式锁的全新安装才默认 `on`；原有本地安装可原地升级。切换模式请使用独立配置目录、项目名、端口和数据卷。`plan` 只预览，不写锁文件、凭据或演示配置。
+
+知识权限栈默认开启，使用 `KBGW_AUTHZ_MODE=enforce`，初始化当前组织和 `dap_default`，停用 WeKnora/OJW；权限关闭时管理页的 `/admin/authz/` 返回 404，Manager Web 无需解析未启动的权限服务。控制面镜像同时包含桌面、OAuth 和知识权限能力，按运行配置启用；保留 `desktop-https` 与桌面网关配置。
+
+以下外部部署包的 `enterprise-start.json` 和手动组件说明仍适用；外部包可单独挂载 OAuth 连接，不要求启用知识权限。内置部署无需为了开启权限手动设置 `knowledge_backends`。
+
+
 对话并发、首帧转发、旧版兼容镜像和回退步骤见[流式回归报告](CHAT_STREAM_TEST_REPORT.md)。
 
 在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 !746 的七份执行端源码和独立管理面归档。工作台和管理台分别使用回环端口 29012 和 29003。
 
-启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
+全新内置部署默认启用企业知识权限，关闭使用 `--no-authz`；外部部署包请按[知识权限部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
 
 This build applies enterprise-specific patches to the native enterprise image.
 It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
@@ -77,7 +108,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 1. 确保当前用户能使用 Docker，进入本目录运行 `./kbsuite.sh`。首次按提示填入容器可访问的 OpenAI 兼容接口地址 `KBS_LLM_BASE_URL` 和密钥 `KBS_LLM_API_KEY`。无人值守可预先设置这两个环境变量，或写入配置目录下的 `secrets.env`（每行一个 `变量名=值`）。不要把密钥写入仓库或命令行参数。
 2. 默认聊天模型为 `qwen-plus`，向量模型为 `text-embedding-v4`。若接口提供不同模型，在首次启动前设置 `DA_KB_CHAT_MODEL`（同时用于企业助手初始模板）、`DA_MODEL_NAME`、`LF_MODEL_NAME`、`WEKNORA_CHAT_MODEL`；向量模型用 `DA_KB_EMBED_MODEL`、`WEKNORA_EMBED_MODEL`。DA 知识管线要求 1024 维；WeKnora 可另设 `WEKNORA_EMBED_DIM`。启动就绪不代表模型推理或向量化已经验证。
-3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，初始化 DA 知识管线与 WeKnora。WeKnora 注册服务账号后关闭注册。OJW 由服务自身初始化。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
+3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，默认初始化 DA 知识管线及知识权限组织 `workswarm`、空间 `dap_default`。仅在 `--no-authz` 或已识别的旧模式下初始化 WeKnora（注册服务账号后关闭注册）和 OJW。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
 4. 配置目录默认是 `~/.config/kb-suite`。请将整个目录和数据卷一起备份。启动失败排障后重新运行原命令，已完成的初始化不会重复执行。若发现同名旧卷、已有配置缺失或数据库卷丢失，先恢复与之对应的配置和卷；另起一套平台需同时换用新的 `KBS_SECRETS_DIR`、`KBS_ENTERPRISE_PROJECT`、`KBS_PROJECT` 和端口（`KBS_USER_PORT`、`KBS_MANAGER_PORT`、`KBS_SKILLHUB_PORT`、`KBGW_PORT`、`DA_ENGINE_PORT`、`LF_ENGINE_PORT`），并在后续操作中保持一致。
 
 如果平台部署在远程服务器，可在自己的电脑上执行 `ssh -N -L 15199:127.0.0.1:15199 -L 15200:127.0.0.1:15200 用户名@服务器地址`，保持该终端连接。用浏览器访问 `http://127.0.0.1:15200`，以 `admin` 登录管理台，检查 WorkSwarm 实例；访问 `http://127.0.0.1:15199`，以 `user1` 登录用户端，进入「任务 → 新建任务」检查 Jiuwen、DeepAnalyze 和知识库入口。新建环境的知识库列表为空是正常的。
@@ -114,7 +145,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 {"bundle": "enterprise", "knowledge_compose": "release/compose.yaml"}
 ```
 
-启动前先检查两份 Compose、挂载和网络对应关系。Python 预检只输出缺少的标准构建项，`kbsuite.sh` 按固定清单执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。构建失败或复查仍缺少标准镜像或必需的 DA 挂载文件时，停止启动。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，依次启动管理基础服务、三类知识后端及适配器、知识网关和引擎、执行和用户入口。不会启动历史单容器 Swarm 或 edge。
+启动前先检查两份 Compose、挂载和网络对应关系。Python 预检只输出缺少的标准构建项，`kbsuite.sh` 按固定清单执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。构建失败或复查仍缺少标准镜像或必需的 DA 挂载文件时，停止启动。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，按所选知识模式启动管理基础服务、知识后端及适配器、知识网关和引擎、执行和用户入口；权限开启时先使 authz-admin 就绪，再启动 Manager Web。不会启动历史单容器 Swarm 或 edge。
 
 单实例直连部署的企业版清单共 10 项：`postgres`、`redis`、`minio`（S3 兼容存储）、`identity`、`manager`、`manager-web`、`agentserver`、`gateway`、`web-server`、`user-web`。对应原生 `AGENT_RUNTIME_DEPLOY_MODE=off`，网关直连预启动的单个 AgentServer，不启动独立的 Runtime；当前部署包另设 `SANDBOX_TYPE=off`，未启用沙箱。集成层另启 14 项知识和引擎服务。切换原生多实例或沙箱模式需要额外部署对应服务并配置路由或隔离环境。
 
@@ -132,7 +163,7 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 同一容器内运行两个独立的 AgentServer 及各自的 Worker，使用不同的进程标识、WebSocket 与 HTTP 端口，共享原工作区和持久化存储。直连网关按 Web 用户固定分流，追问和中断需携带相同用户身份；同一用户的多个会话不会分散。无用户身份及非 Web 通道走主进程，不跨进程重试。任一前端进程意外退出时整组重启，未完成的请求可能中断。该模式不提供高可用，不改变模型限额，也不适用于独立 Runtime、Lite 或外部包。上线前验证本环境的工具回调、文件和定时任务。
 
-脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口，并在首次安装时通过用户端以 `user1` 登录，验证能获取 WorkSwarm 助手后注销。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
+脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口；本地认证首次安装时以 `user1` 登录，验证能获取 WorkSwarm 助手后注销；OAuth 2.0 模式检查认证跳转入口。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
 
 任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
 

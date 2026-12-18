@@ -103,3 +103,28 @@ def test_failed_shared_port_switch_restores_original_port_owner(tmp_path, monkey
     assert [call.args[2] for call in activation.call_args_list] == [candidate, previous]
     assert all(call.args[3] == {"desktop-https", "user-web"} for call in activation.call_args_list)
     assert not (tmp_path / "pending.json").exists()
+
+
+@pytest.mark.parametrize("authz", [False, True])
+def test_build_inputs_and_sources_follow_knowledge_mode(tmp_path, monkeypatch, authz):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "1" * 40)
+    if not authz:
+        refs["ojw-knora"] = {"sha": "1" * 40}
+    inputs = build_plan.inputs(refs, authz=authz)
+    assert ("authz" in inputs) is authz
+    assert ("authz-admin" in inputs) is authz
+    assert ("ojw-knora" in inputs) is not authz
+    assert ("weknora-adapter" in inputs) is not authz
+    for name, prefix in build_plan.SOURCES.items():
+        monkeypatch.setenv(prefix + "_URL", f"https://source.example.net/{name}")
+        monkeypatch.setenv(prefix + "_BRANCH", "main")
+        monkeypatch.delenv(prefix + "_REF", raising=False)
+    monkeypatch.setenv("KBS_CACHE_PATH", str(tmp_path))
+    git = Mock(return_value="1" * 40)
+    monkeypatch.setattr(build_plan, "git", git)
+    monkeypatch.setattr(build_plan, "solution_trees", lambda *args: refs["solution"]["trees"])
+    selected = build_plan.sources({}, True, Mock(), authz=authz)
+    assert ("ojw-knora" in selected) is not authz
+    assert git.call_count == (3 if authz else 4)

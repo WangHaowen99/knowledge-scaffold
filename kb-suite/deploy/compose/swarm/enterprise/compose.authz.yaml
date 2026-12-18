@@ -84,7 +84,7 @@ services:
     image: kb-suite/kb-gateway:${KBS_AUTHZ_TAG:-knowledge}
     environment:
       KBGW_ENTERPRISE: "true"
-      KBGW_AUTHZ_MODE: enforce
+      KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-enforce}
       KBGW_AUTHZ_URL: http://authz:8080
       KBGW_AUTHZ_KEY: ${AUTHZ_ACCESS_KEY:?missing gateway key}
       KBGW_TRUST_MODE: required

@@ -9,10 +9,13 @@ COPY dependencies /opt/baseline/dependencies
 RUN --mount=type=bind,from=enterprise-sources,target=/archives python pinned_sources.py
 
 FROM ${PYTHON_IMAGE} AS python-base
+ARG PIP_INDEX_URL
+ARG UV_DEFAULT_INDEX
 ENV UV_SYSTEM_PYTHON=true UV_HTTP_TIMEOUT=120 PYTHONUNBUFFERED=1
 RUN --mount=type=cache,target=/root/.cache/pip python -m pip install uv==0.12.24
 
 FROM python-base AS management
+COPY federation/demo_idp.py federation/demo_login.html /opt/employee-demo/
 COPY --from=manager-sources . /src/agent-runtime
 WORKDIR /src/agent-runtime
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system -e foundation -e service \

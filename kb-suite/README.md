@@ -1,5 +1,36 @@
 # kb-suite
 
+## 内置部署的认证与知识权限
+
+在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh` 或 `./kbsuite.sh up`，全新内置安装默认使用 Swarm 企业版自带认证（`local`），创建 `user1`，启动 DA 知识管线、OpenFGA、authz 和 authz-admin，网关使用 `KBGW_AUTHZ_MODE=enforce`，不启动 WeKnora 和 OJW。本地默认组织为 `workswarm`，空间为 `dap_default`，保留桌面端支持。
+
+两个开关互相独立，可放在子命令前后：
+
+| 设置 | 命令行 | 环境变量或 `deploy.env` | 默认值 |
+| --- | --- | --- | --- |
+| 认证 | `--auth local\|oauth2\|oauth2-demo`，也支持 `--auth=oauth2` | `KBS_AUTH_MODE` | `local` |
+| 知识权限 | `--authz` / `--no-authz` | `KBS_KNOWLEDGE_AUTHZ=on\|off` | `on` |
+
+命令行优先于环境变量，环境变量优先于 `$KBS_SECRETS_DIR/deploy.env`。旧变量 `KBS_LOGIN_MODE` 会报错，请改用 `KBS_AUTH_MODE`。
+
+| 组合 | 登录方式 | 知识服务 |
+| --- | --- | --- |
+| `./kbsuite.sh --no-authz` | 本地账号，初始化 `user1` | WeKnora + DA + OJW |
+| `./kbsuite.sh`（或加 `--authz`） | 本地账号，初始化 `user1` | DA + OpenFGA + authz + authz-admin |
+| `./kbsuite.sh --auth oauth2 --no-authz` | 外部 OAuth 2.0，使用 `oauth2_userinfo` | WeKnora + DA + OJW |
+| `./kbsuite.sh --auth oauth2`（或加 `--authz`） | 外部 OAuth 2.0，使用 `oauth2_userinfo` | DA + OpenFGA + authz + authz-admin |
+
+`oauth2-demo` 是 OAuth 2.0 的本机回环模拟 IdP 变体，可以替换上表中的 `oauth2`，同样默认开启知识权限栈。任何认证方式都可以用 `--no-authz` 或 `KBS_KNOWLEDGE_AUTHZ=off` 关闭权限栈，启用旧版 WeKnora + DA + OJW。无模型配置时可使用登录演示占位配置；此时聊天和文档向量化不可用。模拟 IdP、工作台和管理台端口分别由 `KBS_DEMO_IDP_PORT`、`KBS_USER_PORT`、`KBS_MANAGER_PORT` 设置，需互不冲突。
+
+外部 OAuth 2.0 首次配置可执行 `./kbsuite.sh configure-login`，交互终端中填写连接信息；非交互运行须提前提供 `$KBS_SECRETS_DIR/federation/connections.json`。未指定认证方式时，这个命令按 `oauth2` 检查；已绑定 `oauth2-demo` 的目录沿用模拟认证。它不写模式锁。普通无参数启动不会询问登录方式。OAuth 模式不生成 `USER_PASSWORD`，默认使用 `IDENTITY_FEDERATION_ONLY=true`；`local` 仍要求本地用户密码。OAuth 的组织 ID 来自连接配置，Manager 和知识权限服务使用相同组织。
+
+首次 `up` 将认证和知识栈分别保存在 `enterprise/login-mode`、`enterprise/knowledge-mode`。以后未指定开关时沿用记录，冲突的显式设置会报错。旧版安装没有锁文件时视为 `local`；若有 `authz.ready`，知识栈沿用 `on`，否则检测到 `prepared`、`projects.json`、`releases/history.json` 或 `weknora.ready` 时沿用 `off`，不会因新默认值而切换。只有没有安装痕迹和知识模式锁的全新安装才默认 `on`；原有本地安装可原地升级。切换模式请使用独立配置目录、项目名、端口和数据卷。`plan` 只预览，不写锁文件、凭据或演示配置。
+
+知识权限栈默认开启，使用 `KBGW_AUTHZ_MODE=enforce`，初始化当前组织和 `dap_default`，停用 WeKnora/OJW；权限关闭时管理页的 `/admin/authz/` 返回 404，Manager Web 无需解析未启动的权限服务。控制面镜像同时包含桌面、OAuth 和知识权限能力，按运行配置启用；保留 `desktop-https` 与桌面网关配置。
+
+以下外部部署包的 `enterprise-start.json` 和手动组件说明仍适用；外部包可单独挂载 OAuth 连接，不要求启用知识权限。内置部署无需为了开启权限手动设置 `knowledge_backends`。
+
+
 知识网关（kb-gateway）、知识后端适配服务与 JiuwenSwarm 集成件。问答统一从「任务」进入；知识库页面支持 WeKnora、DA 知识管线和 OJW-Knora。
 
 - `contracts/knowledge-provider/v1/`：知识后端统一接口集（每个基础后端实现，kb-gateway 调用）

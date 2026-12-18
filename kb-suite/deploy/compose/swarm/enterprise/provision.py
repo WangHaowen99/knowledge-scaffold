@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlencode, urljoin
 from urllib.request import ProxyHandler, Request, build_opener
 
+import employee
 from enterprise_cli import run
 from first_install import NATIVE, add_values, private_write, values
 
@@ -68,7 +69,7 @@ def initialize_knowledge(kb, settings, model, start, timeout):
         start(kb, ("dap-postgres",), timeout)
         configure_dap(kb, model)
         private_write(directory / "dap.ready", "1\n")
-    if not (directory / "weknora.ready").exists():
+    if not employee.authz_enabled() and not (directory / "weknora.ready").exists():
         start(kb, ("weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app"), timeout)
         configure_weknora(kb, settings)
         private_write(directory / "weknora.ready", "1\n")
@@ -76,17 +77,20 @@ def initialize_knowledge(kb, settings, model, start, timeout):
 
 def initialize_manager(app, settings, platform, model):
     directory = settings / "enterprise"
+    group = organization(settings)
     if (directory / "manager.ready").exists():
         return
     services = platform["services"]
     gateway = services["user-web"]["environment"]["GATEWAY_URL"]
     script = (NATIVE / "seed.py").read_text(encoding="utf-8")
-    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"]}
+    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
+                "organization_id": group, "local_user": not employee.uses_oauth2()}
     # Keep the admin password in Identity and the model key in Manager. Only
     # the launcher's private pipes carry the short-lived grant between them.
     result = run(*app, "exec", "-T", "identity", "python", "-c", script,
                  data=json.dumps(identity).encode(), capture=True)
-    seed = {"access_token": json.loads(result.stdout), "gateway": gateway,
+    seed = {"access_token": json.loads(result.stdout), "gateway": gateway, "organization_id": group,
+            "local_user": not employee.uses_oauth2(),
             "base": model["KBS_LLM_BASE_URL"], "key": model["KBS_LLM_API_KEY"],
             "name": model.get("DA_KB_CHAT_MODEL") or "qwen-plus",
             "image": services["agentserver"]["image"]}
@@ -98,13 +102,19 @@ def initialize_manager(app, settings, platform, model):
         "-d", "manager", "-c", "UPDATE instance_info SET runtime_host = '' WHERE cluster_id = 'workswarm' "
         "AND runtime_host IN ('https://runtime-disabled.invalid', 'http://runtime-disabled:8080')")
     run(*command, data=json.dumps(dict(seed, phase="grant")).encode())
-    private_write(directory / "manager.ready", "1\n")
+    private_write(directory / "manager.ready", group + "\n")
 
 
 def verify_first_access(settings, user_url, timeout):
     """Exercise the real user login and grant once. Later passwords belong to the user."""
     directory = settings / "enterprise"
     marker = directory / "access.ready"
+    if employee.uses_oauth2():
+        if os.getenv("IDENTITY_FEDERATION_ONLY", "true").lower() == "true":
+            employee.check_entry(user_url, employee.preflight(settings))
+        if not marker.exists():
+            private_write(marker, "1\n")
+        return
     if marker.exists():
         return
     password = values(directory / "enterprise.env")["USER_PASSWORD"]
@@ -130,3 +140,31 @@ def verify_first_access(settings, user_url, timeout):
         with client.open(logout, timeout=15):
             pass
     private_write(marker, "1\n")
+
+
+def organization(settings):
+    return employee.preflight(settings)["organization_id"] if employee.uses_oauth2() else "workswarm"
+
+
+def initialize_authorization(kb, settings):
+    """Make the configured organization manageable before the first employee visits a library."""
+    if not employee.authz_enabled():
+        return
+    marker = settings / "enterprise/authz.ready"
+    if marker.exists():
+        return
+    group = organization(settings)
+    # Match Enterprise.session's first-visit defaults. Never create an employee,
+    # issue an artificial session, grant access or reset a customer's policy.
+    sql = """
+        INSERT INTO enterprise_tenants(tenant_id, group_id)
+        VALUES (:'org', :'org') ON CONFLICT DO NOTHING;
+        INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id, name)
+        VALUES (:'org', 'dap_default', 'dap', '默认空间') ON CONFLICT DO NOTHING;
+    """
+    run(  # NOSONAR(S4721) Fixed Compose command, psql quotes the organization as a SQL literal.
+        *kb, "exec", "-T", "authz-postgres", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+        "-v", "org=" + group, "-U", "authz", "-d", "authz", "--single-transaction", "-f", "-",
+        data=sql.encode(), capture=True,
+    )
+    private_write(marker, group + "\n")

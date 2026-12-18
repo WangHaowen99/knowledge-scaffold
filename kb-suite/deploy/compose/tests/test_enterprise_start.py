@@ -197,6 +197,8 @@ def test_missing_image_after_build_does_not_start_partial_stack(setup):
 
 @pytest.fixture
 def fresh(tmp_path, monkeypatch):
+    # Explicit legacy mode keeps these WeKnora initialization regressions meaningful.
+    monkeypatch.setenv("KBS_KNOWLEDGE_AUTHZ", "off")
     import secrets
     monkeypatch.setenv("KBS_LLM_BASE_URL", "https://example.org/v1")
     monkeypatch.setenv("KBS_LLM_API_KEY", secrets.token_urlsafe())
@@ -413,7 +415,8 @@ def test_manager_retry_keeps_credentials_in_their_own_phase(fresh, monkeypatch, 
         payload = json.loads(data)
         phases.append(payload["phase"])
         if "identity" in args:
-            assert capture and payload == {"phase": "identity", "password": password}
+            assert capture and payload == {"phase": "identity", "password": password,
+                                          "organization_id": "workswarm", "local_user": True}
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
         assert "manager" in args and "password" not in payload
         assert payload["access_token"] == token and payload["key"] == model["KBS_LLM_API_KEY"]
