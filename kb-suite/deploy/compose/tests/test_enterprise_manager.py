@@ -15,6 +15,9 @@ BASE = Path("dependencies/control-plane/BASE")
 TEMPLATE = Path("docker/jiuwenswarm-ee/manager-web.nginx.conf.template")
 PROXY = Path("patches/manager-web/authz-admin.nginx.conf.template")
 SERIES = (
+    "manager/0001-desktop-identity.patch",
+    "manager/0002-desktop-keys-web.patch",
+    "manager/0003-static-runtime.patch",
     "identity-center/0001-knowledge-members.patch",
     "manager-web/0001-manager-web-knowledge-authz.patch",
     "manager-web/0002-manager-server-knowledge-entry.patch",
@@ -56,10 +59,10 @@ def integration(tmp_path):
     return root
 
 
-def prepare(root):
+def prepare(root, *options):
     return subprocess.run(  # NOSONAR(S4721) Current interpreter, copied repository script and test paths
         [sys.executable, "-B", str(root / "prepare_manager.py"), "--archives", str(root),
-         "--checkout", str(root / "build context")],
+         "--checkout", str(root / "build context"), *options],
         capture_output=True, text=True, check=False,
     )
 
@@ -67,11 +70,22 @@ def prepare(root):
 def test_manager_series_covers_all_patches_and_uses_control_plane_baseline():
     patches = ENTERPRISE / "patches"
     series = []
-    for component in ("identity-center", "manager-web"):
+    for component in ("manager", "identity-center", "manager-web"):
         directory = patches / component
         assert not (directory / "BASE").exists()
         series.extend(path.relative_to(patches).as_posix() for path in sorted(directory.glob("*.patch")))
     assert tuple(series) == SERIES
+
+
+def test_standard_build_includes_desktop_and_market_without_knowledge_proxy(integration):
+    # The gallery follows the desktop patches directly in the standard build.
+    gallery = integration / "patches/manager-web/0003-manager-web-private-skillhub.patch"
+    gallery.write_text("--- a/step\n+++ b/step\n@@ -1 +1 @@\n-3\n+market\n", encoding="ascii", newline="\n")
+    result = prepare(integration, "--desktop-only")
+    assert result.returncode == 0, result.stderr
+    output = integration / "build context"
+    assert (output / "step").read_text() == "market\n"
+    assert "/admin/authz" not in (output / TEMPLATE).read_text(encoding="utf-8")
 
 
 def test_prepares_clean_context_with_ordered_patches_and_same_origin_proxy(integration):

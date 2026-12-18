@@ -63,8 +63,38 @@ def test_bundle_selects_both_projects_and_uses_shipped_overlays(tmp_path, monkey
     assert {"ojw", "da-platform", "weknora"}.issubset(kb)
 
 
+def test_status_and_plan_never_rotate_certificates(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher, "compose_command", lambda: ["docker", "compose"])
+    deploy = tmp_path / "enterprise" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "compose.yaml").touch()
+    (deploy / "enterprise.env").write_text("IDENTITY_DESKTOP_SERVER_ORIGIN=https://192.0.2.10\n")
+    for name in ("keys.env", "secrets.env", "gateway.env", "weknora.env", "da-platform.env"):
+        (tmp_path / name).touch()
+    state = tmp_path / "desktop-https"
+    for action in ("plan", "status", "logs", "restart", "stop"):
+        launcher.projects(tmp_path, action=action)
+        assert not state.exists()
+    state.mkdir()
+    overlay = state / "compose.https.json"
+    overlay.write_text('{"services":{}}')
+    ports_overlay = state / "compose.desktop-ports.yaml"
+    ports_overlay.write_text("services:\n  user-web:\n    ports: !reset []\n")
+    for action in ("plan", "status"):
+        app, _ = launcher.projects(tmp_path, action=action)
+        assert Path(app[-1]) == overlay
+        assert Path(app[-3]) == ports_overlay
+    assert overlay.read_text() == '{"services":{}}'
+    # Clearing IDENTITY_DESKTOP_SERVER_ORIGIN removes stale overlays on up
+    (deploy / "enterprise.env").write_text("")
+    app, _ = launcher.projects(tmp_path, action="up")
+    assert not overlay.exists() and not ports_overlay.exists()
+    assert str(overlay) not in app
+
+
 def config(services, project, alias, remote):
-    return {"name": project, "services": {name: {"image": "example/" + name + ":pinned"} for name in services}, "networks": {
+    images = {name: {"image": f"example/{name}:pinned"} for name in services}
+    return {"name": project, "services": images, "networks": {
         "default": {"name": project}, alias: {"name": remote, "external": True}}}
 
 
@@ -407,3 +437,30 @@ def test_missing_service_image_cannot_qualify_the_bundle():
     services = {name: {"image": "example/agent:pinned"} for name in images.SERVICES}
     services["manager"] = {}
     assert not images.inspect_images("docker", Mock(side_effect=AssertionError), services)
+
+
+def test_shared_listener_is_checked_before_workspace_access(setup, monkeypatch):
+    app, _, calls = setup
+    services = app["services"]
+    services["user-web"].pop("ports")
+    services["identity"]["environment"] = {"IDENTITY_DESKTOP_SERVER_ORIGIN": "https://service.example.net:5399"}
+    services["desktop-https"] = {"image": "nginx:1.27-alpine",
+                                 "ports": [{"host_ip": "0.0.0.0", "published": "5399"}]}
+    monkeypatch.setattr(launcher.desktop_tls, "wait_for_services", lambda *_: calls.append(("gateway-probe",)))
+
+    def record_http_probe(*args, **kwargs):
+        calls.append(("http-probe",))
+
+    launcher.wait_http.side_effect = record_http_probe
+    start()
+    stages = [cmd[-1] for cmd in calls if "--no-deps" in cmd or cmd[-1].endswith("-probe")]
+    assert stages == ["identity", "user-web", "desktop-https", "gateway-probe", "http-probe"]
+    assert launcher.wait_http.call_args.args[:2] == ("http://127.0.0.1:5399", "http://127.0.0.1:8002")
+
+
+def test_disabling_desktop_origin_stops_gateway_and_reconciles_external_services(setup):
+    _, _, calls = setup
+    start(desktop_cleared=True)
+    reconciled = [cmd[-1] for cmd in calls if "--no-deps" in cmd]
+    assert reconciled == ["identity", "user-web"]
+    assert any(cmd[:2] == ("docker", "stop") for cmd in calls)

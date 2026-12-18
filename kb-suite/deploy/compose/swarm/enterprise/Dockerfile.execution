@@ -46,6 +46,9 @@ RUN set -eu; python /opt/normalize_sources.py; \
     cd /opt/enterprise-plugins; \
     for patch in /opt/enterprise-patches/plugins/*.patch; do git apply -- "$patch"; done
 WORKDIR /src/jiuwenswarm
+COPY desktop_api.py /src/jiuwenswarm/jiuwenswarm/channels/web/
+COPY --from=desktop-adapter desktop_mcp.py desktop_model.py enterprise_model_ticket.py /src/jiuwenswarm/jiuwenswarm/channels/web/
+COPY --from=desktop-adapter desktop_extension_skill.py /src/jiuwenswarm/jiuwenswarm/server/runtime/
 COPY verify_runtime.py /opt/verify_runtime.py
 COPY run-agentservers.sh /opt/run-agentservers.sh
 RUN python /opt/enterprise-migrate-plugins.py --check-only

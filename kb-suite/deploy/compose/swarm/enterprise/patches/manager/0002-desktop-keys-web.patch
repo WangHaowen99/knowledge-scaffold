@@ -1,0 +1,606 @@
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -1810,4 +1810,38 @@
+     "userReferencedNoDisable": "This user is still referenced in {{count}} place(s) (cluster admission / Agent auth scope / quota policies, etc.). Remove those references before disabling.",
+     "confirmDeleteUser": "Delete user “{{name}}” ({{id}})?",
++    "desktopKey": {
++      "title": "Desktop key",
++      "expires": "Active until {{time}}",
++      "expiresUnlimited": "Active with no expiration (invalidated if renewed or revoked)",
++      "empty": "Select a validity period, then click Request key.",
++      "apply": "Request key",
++      "unavailable": "Desktop key service is unavailable. Check again later.",
++      "configuration": "Contact your administrator to check the desktop server address and certificate.",
++      "denied": "You do not have permission to manage this member’s desktop key. Contact an administrator.",
++      "disabled": "This member is disabled. Check the account status first.",
++      "rejected": "Request rejected. Check the key and account status.",
++      "queryAgain": "Check status",
++      "renewConfirm": "Generate a new desktop key for \"{{name}}\"? The current key will stop working immediately.",
++      "confirmRenew": "Confirm generation",
++      "confirmRevoke": "Confirm revocation",
++      "renewUnknown": "The key may have been generated. Check its status before requesting another key.",
++      "revokeUnknown": "The key may have been revoked. Check its status before trying again.",
++      "ttlLabel": "Validity period",
++      "ttl1d": "1 day",
++      "ttl7d": "7 days",
++      "ttl30d": "30 days",
++      "ttlUnlimited": "Unlimited",
++      "singleActiveHint": "Only one active key is maintained per account. Generating a new key or revoking invalidates the previous key immediately.",
++      "currentPreviewLabel": "Current active key (head / tail)",
++      "previousPreviewLabel": "Previous key (invalidated)",
++      "renew": "Generate new key",
++      "revoke": "Revoke key",
++      "revokeConfirm": "Revoke the active desktop key for \"{{name}}\"? It will immediately stop working.",
++      "revoked": "Desktop key revoked",
++      "copy": "Copy key",
++      "downloadPem": "Download PEM",
++      "copied": "Desktop key copied",
++      "copyFailed": "Clipboard unavailable. Select and copy the key manually."
++    },
+     "confirmDeleteBot": "Delete agent template \"{{name}}\"? Instance grants will also be removed.",
+     "addUser": "Add users",
+@@ -2817,4 +2851,5 @@
+       "namespaceKubectlHint": "You can also run kubectl get svc -A on the server and check the NAMESPACE column for jiuwenswarm-gateway and jiuwenswarm-agent-runtime.",
+       "serviceEndpoints": "Service endpoints",
++      "desktopEndpointsHelp": "Docker connects to the Gateway on the shared network. AgentServer runs independently. Keep the default Runtime URL. The connection check skips it.",
+       "serviceEndpointsHelp": "Kubernetes URLs are filled from the namespace above and can be edited directly. For another cluster or custom service names, use URLs reachable from the Manager server.",
+       "resetStandardUrls": "Reset standard URLs",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -1810,4 +1810,38 @@
+     "userReferencedNoDisable": "该用户仍被 {{count}} 处引用（集群准入 / Agent 授权范围 / 配额策略等），请先解除引用后再禁用。",
+     "confirmDeleteUser": "删除用户「{{name}}」({{id}})？",
++    "desktopKey": {
++      "title": "桌面密钥",
++      "expires": "有效期内可使用，有效期至 {{time}}",
++      "expiresUnlimited": "有效期内可使用，当前密钥无时间限制（重新生成或销毁后失效）",
++      "empty": "请选择有效期，再点击「申请密钥」。",
++      "apply": "申请密钥",
++      "unavailable": "桌面密钥服务暂不可用，请稍后重新查询。",
++      "configuration": "桌面服务地址或证书未正确配置，请联系部署管理员。",
++      "denied": "你没有管理该成员桌面密钥的权限，请联系管理员。",
++      "disabled": "该成员已停用，请先检查账号状态。",
++      "rejected": "请求被拒绝，请重新查询并检查账号状态。",
++      "queryAgain": "重新查询",
++      "renewConfirm": "确定为「{{name}}」生成新密钥吗？生成后原密钥立即失效。",
++      "confirmRenew": "确认生成",
++      "confirmRevoke": "确认销毁",
++      "renewUnknown": "暂时无法确认密钥是否已生成。请重新查询当前状态，避免重复申请。",
++      "revokeUnknown": "暂时无法确认密钥是否已销毁。请重新查询当前状态，避免重复销毁。",
++      "ttlLabel": "密钥有效期",
++      "ttl1d": "1 天",
++      "ttl7d": "7 天",
++      "ttl30d": "30 天",
++      "ttlUnlimited": "无限制",
++      "singleActiveHint": "每个账号仅维护一个有效密钥；重新生成或销毁后，原密钥将立即失效。",
++      "currentPreviewLabel": "当前有效密钥（头尾标识）",
++      "previousPreviewLabel": "上一次密钥（已失效）",
++      "renew": "生成新密钥",
++      "revoke": "销毁密钥",
++      "revokeConfirm": "确定销毁用户「{{name}}」当前的桌面密钥吗？销毁后该密钥将立即无法登录。",
++      "revoked": "已销毁桌面密钥",
++      "copy": "复制密钥",
++      "downloadPem": "下载 PEM",
++      "copied": "已复制桌面密钥",
++      "copyFailed": "无法访问剪贴板，请选中密钥手动复制"
++    },
+     "confirmDeleteBot": "删除 Agent 模板「{{name}}」？(会清除其在各实例上的授权)",
+     "addUser": "添加用户",
+@@ -2818,4 +2852,5 @@
+       "namespaceKubectlHint": "也可在服务器执行 kubectl get svc -A，查看 jiuwenswarm-gateway、jiuwenswarm-agent-runtime 等服务所在行的 NAMESPACE 列。",
+       "serviceEndpoints": "服务地址",
++      "desktopEndpointsHelp": "本机 Docker 使用共享网络中的 Gateway。AgentServer 已独立启动，Runtime 地址保留默认值，连接检查会跳过该项。",
+       "serviceEndpointsHelp": "按上方命名空间预填 Kubernetes 内部地址，可直接修改。跨集群或使用自定义服务名时，请填写 Manager 服务端可访问的地址。",
+       "resetStandardUrls": "重置为标准地址",
+diff --git a/applications/manager/manager_web/src/pages/ConfigurationWizardPage.tsx b/applications/manager/manager_web/src/pages/ConfigurationWizardPage.tsx
+--- a/applications/manager/manager_web/src/pages/ConfigurationWizardPage.tsx
++++ b/applications/manager/manager_web/src/pages/ConfigurationWizardPage.tsx
+@@ -17,5 +17,5 @@
+ import { allComponentsConnected } from '../utils/overview';
+ import {
+-  clearClusterCreationDraft, clusterCreationDraftKey, clusterCreationHosts,
++  clearClusterCreationDraft, clusterCreationDraftKey, clusterCreationHosts, desktopGateway,
+   emptyClusterCreationDraft, readClusterCreationDraft, saveClusterCreationDraft,
+   resolveClusterCreationHosts, updateClusterCreationNamespace, updateClusterCreationEndpoint,
+@@ -262,4 +262,4 @@
+               <details className="wizard-namespace-help"><summary>{t('clusterWizard.create.whereIsNamespace')}</summary><p>{t('clusterWizard.create.namespaceExampleIntro')}</p><code>./deploy.sh up -n team-a</code><p>{t('clusterWizard.create.namespaceKubectlHint')}</p></details>
+             </div>
+-            <div className="wizard-endpoints-heading"><div><h3>{t('clusterWizard.create.serviceEndpoints')}</h3><p className="wizard-field-help">{t('clusterWizard.create.serviceEndpointsHelp')}</p></div><button type="button" className="btn ghost sm" disabled={!draft.namespace.trim()} onClick={() => update({ ...clusterCreationHosts(draft.namespace), hostMode: 'manual' })}>{t('clusterWizard.create.resetStandardUrls')}</button></div>
++            <div className="wizard-endpoints-heading"><div><h3>{t('clusterWizard.create.serviceEndpoints')}</h3><p className="wizard-field-help">{t(desktopGateway ? 'clusterWizard.create.desktopEndpointsHelp' : 'clusterWizard.create.serviceEndpointsHelp')}</p></div><button type="button" className="btn ghost sm" disabled={!draft.namespace.trim()} onClick={() => update({ ...clusterCreationHosts(draft.namespace), hostMode: 'manual' })}>{t('clusterWizard.create.resetStandardUrls')}</button></div>
+             <div className="wizard-endpoint-fields">
+diff --git a/applications/manager/manager_web/src/pages/iam/UsersPage.tsx b/applications/manager/manager_web/src/pages/iam/UsersPage.tsx
+--- a/applications/manager/manager_web/src/pages/iam/UsersPage.tsx
++++ b/applications/manager/manager_web/src/pages/iam/UsersPage.tsx
+@@ -3,4 +3,5 @@
+ import * as XLSX from 'xlsx';
+ import { ConfirmDialog } from '../../components/ConfirmDialog';
++import { DesktopKeyModal } from '../../components/DesktopKeyModal';
+ import { Empty } from '../../components/Empty';
+ import { ListSearchInput } from '../../components/ListSearchInput';
+@@ -57,4 +58,5 @@
+   const [showBatch, setShowBatch] = useState(false);
+   const [delTarget, setDelTarget] = useState<IamUser | null>(null);
++  const [desktopKeyPrompt, setDesktopKeyPrompt] = useState<{ user: IamUser; auto?: boolean } | null>(null);
+   const [items, setItems] = useState<IamUser[]>([]);
+   const [togglingId, setTogglingId] = useState<string | null>(null);
+@@ -288,5 +290,5 @@
+                         />
+                       </th>
+-                      <th className="whitespace-nowrap min-w-[9.5rem]">{t('common.actions')}</th>
++                      <th className="whitespace-nowrap min-w-[13rem]">{t('common.actions')}</th>
+                     </tr>
+                   </thead>
+@@ -333,8 +335,11 @@
+                             {formatTime(u.updated_at)}
+                           </td>
+-                          <td className="whitespace-nowrap min-w-[9.5rem]">
++                          <td className="whitespace-nowrap min-w-[13rem]">
+                             <div className="flex items-center gap-1">
+                               <button className="btn sm ghost" onClick={() => setEditing(u)}>
+                                 {t('common.edit')}
++                              </button>
++                              <button className="btn sm ghost" disabled={u.status !== 'active'} onClick={() => setDesktopKeyPrompt({ user: u })}>
++                                {t('iam.desktopKey.title')}
+                               </button>
+                               <button className="btn sm danger" onClick={() => void requestDelete(u)}>
+@@ -373,6 +378,7 @@
+           user={editing}
+           onClose={() => setEditing(undefined)}
+-          onSaved={() => {
++          onSaved={(createdUser) => {
+             setEditing(undefined);
++            if (createdUser) setDesktopKeyPrompt({ user: createdUser, auto: true });
+             void reload();
+           }}
+@@ -388,4 +394,5 @@
+       )}
+ 
++      {desktopKeyPrompt && <DesktopKeyModal user={desktopKeyPrompt.user} closeOnUnconfigured={desktopKeyPrompt.auto} onClose={() => setDesktopKeyPrompt(null)} />}
+       <ConfirmDialog
+         open={!!delTarget}
+@@ -563,5 +570,9 @@
+ }
+ 
+-function UserModal({ user, onClose, onSaved }: { user: IamUser | null; onClose: () => void; onSaved: () => void }) {
++function UserModal({ user, onClose, onSaved }: {
++  user: IamUser | null;
++  onClose: () => void;
++  onSaved: (createdUser?: IamUser) => void;
++}) {
+   const { t } = useTranslation();
+   const isEdit = !!user;
+@@ -603,4 +614,5 @@
+     setBusy(true);
+     try {
++      let createdUser: IamUser | undefined;
+       if (isEdit && user) {
+         await UserApi.update(user.user_id, {
+@@ -609,5 +621,5 @@
+         });
+       } else {
+-        await UserApi.create({
++        createdUser = await UserApi.create({
+           display_name: displayName,
+           username: username.trim(),
+@@ -616,5 +628,5 @@
+       }
+       toast('success', t('success.saved'));
+-      onSaved();
++      onSaved(createdUser);
+     } catch (e) {
+       toast('danger', e instanceof ApiError ? e.detail : String(e));
+diff --git a/applications/manager/manager_web/src/pages/wizard/WizardAdmissionStep.tsx b/applications/manager/manager_web/src/pages/wizard/WizardAdmissionStep.tsx
+--- a/applications/manager/manager_web/src/pages/wizard/WizardAdmissionStep.tsx
++++ b/applications/manager/manager_web/src/pages/wizard/WizardAdmissionStep.tsx
+@@ -2,4 +2,5 @@
+ import { useTranslation } from 'react-i18next';
+ import { useAuth } from '../../auth/AuthContext';
++import { DesktopKeyModal } from '../../components/DesktopKeyModal';
+ import { ApiError, InstanceBindingApi, OrgApi, UserApi, type IamUser, type Org } from '../../services/api';
+ import { bumpGuideRevision } from '../../stores/guideStore';
+@@ -255,4 +256,5 @@
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState('');
++  const [createdUser, setCreatedUser] = useState<IamUser | null>(null);
+   const pending = useRef(false);
+   const dirty = !!username || !!name || !!password;
+@@ -266,8 +268,15 @@
+     try {
+       const saved = await UserApi.create({ username: username.trim(), display_name: name.trim(), password });
+-      bumpGuideRevision(); onSaved(saved);
++      setPassword('');
++      setCreatedUser(saved);
+     } catch (cause) { setError(message(cause)); }
+     finally { pending.current = false; setBusy(false); onBusy(false); }
+   };
++  if (createdUser) {
++    return <DesktopKeyModal user={createdUser} closeOnUnconfigured onClose={() => {
++      bumpGuideRevision();
++      onSaved(createdUser);
++    }} />;
++  }
+   return <form className="wizard-identity__editor" onSubmit={event => void save(event)}>
+     <EditorHeading title={t('clusterWizard.admission.createUserTitle')} description={t('clusterWizard.admission.createUserDescription')} />
+diff --git a/applications/manager/manager_web/src/services/api.ts b/applications/manager/manager_web/src/services/api.ts
+--- a/applications/manager/manager_web/src/services/api.ts
++++ b/applications/manager/manager_web/src/services/api.ts
+@@ -985,4 +985,23 @@
+     }),
+   get: (id: string) => idpHttp<IamUser>(`/v1/users/${encodeURIComponent(id)}`),
++  desktopKey: (id: string, options?: { renew: true; ttl_preset: '1d' | '7d' | '30d' | 'unlimited' }) =>
++    idpHttp<{
++      key: string | null;
++      key_preview?: string | null;
++      expires_at: string | null;
++      unlimited?: boolean;
++      ttl_preset?: '1d' | '7d' | '30d' | 'unlimited' | null;
++      server_origin?: string;
++    }>(
++      `/v1/users/${encodeURIComponent(id)}/desktop-key`,
++      options?.renew
++        ? { method: 'POST', body: { ttl_preset: options.ttl_preset } }
++        : { method: 'GET' },
++    ),
++  revokeDesktopKey: (id: string) =>
++    idpHttp<{ key: null; key_preview: null; expires_at: null; unlimited: boolean; ttl_preset: null }>(
++      `/v1/users/${encodeURIComponent(id)}/desktop-key`,
++      { method: 'DELETE' },
++    ),
+   create: (body: { user_id?: string; display_name: string; username: string; password: string }) =>
+     idpHttp<IamUser>('/v1/users/', { method: 'POST', body }),
+diff --git a/applications/manager/manager_web/src/utils/clusterCreationDraft.ts b/applications/manager/manager_web/src/utils/clusterCreationDraft.ts
+--- a/applications/manager/manager_web/src/utils/clusterCreationDraft.ts
++++ b/applications/manager/manager_web/src/utils/clusterCreationDraft.ts
+@@ -31,4 +31,8 @@
+     }
+     if (draft.hostMode === 'auto' && draft.namespace === 'default' && !draft.name && !draft.description && !draft.clusterId && clusterCreationEndpointKeys.every(key => !draft[key])) return { ...emptyClusterCreationDraft };
++    // The unified wizard stores even untouched, auto-filled addresses in manual drafts.
++    if (desktopGateway && draft.namespace.trim() && draft.gateway === namespaceHosts(draft.namespace).gateway) {
++      draft.gateway = desktopGateway;
++    }
+     return draft;
+   } catch { return { ...emptyClusterCreationDraft }; }
+@@ -40,5 +44,7 @@
+   try { storage.removeItem(key); } catch { /* Browser storage may be unavailable. */ }
+ }
+-export function clusterCreationHosts(namespace: string): ClusterCreationHosts {
++export const desktopGateway = import.meta.env.VITE_DESKTOP_GATEWAY_URL?.trim();
++
++function namespaceHosts(namespace: string): ClusterCreationHosts {
+   if (!namespace.trim()) return { gateway: '', runtime: '' };
+   const suffix = '.' + namespace.trim();
+@@ -48,3 +54,9 @@
+   };
++}
++
++export function clusterCreationHosts(namespace: string): ClusterCreationHosts {
++  const hosts = namespaceHosts(namespace);
++  if (desktopGateway && namespace.trim()) hosts.gateway = desktopGateway;
++  return hosts;
+ }
+ 
+diff --git a/applications/manager/manager_web/src/utils/overview.ts b/applications/manager/manager_web/src/utils/overview.ts
+--- a/applications/manager/manager_web/src/utils/overview.ts
++++ b/applications/manager/manager_web/src/utils/overview.ts
+@@ -14,4 +14,5 @@
+ export const isConnected = (status?: string | null) => ['online', 'ready', 'running', 'active', 'ok'].includes((status || '').toLowerCase());
+ export function allComponentsConnected(instance: { gateway_status?: string | null; runtime_status?: string | null }) {
+-  return isConnected(instance.gateway_status) && isConnected(instance.runtime_status);
++  return isConnected(instance.gateway_status)
++    && (instance.runtime_status === 'skipped' || isConnected(instance.runtime_status));
+ }
+diff --git a/applications/manager/manager_web/src/vite-env.d.ts b/applications/manager/manager_web/src/vite-env.d.ts
+--- a/applications/manager/manager_web/src/vite-env.d.ts
++++ b/applications/manager/manager_web/src/vite-env.d.ts
+@@ -5,4 +5,5 @@
+   readonly VITE_IDP_BASE?: string;
+   readonly VITE_PRODUCT_NAME?: string;
++  readonly VITE_DESKTOP_GATEWAY_URL?: string;
+ }
+ 
+diff --git a/applications/manager/manager_web/src/components/DesktopKeyModal.tsx b/applications/manager/manager_web/src/components/DesktopKeyModal.tsx
+new file mode 100644
+--- /dev/null
++++ b/applications/manager/manager_web/src/components/DesktopKeyModal.tsx
+@@ -0,0 +1,299 @@
++import { useEffect, useRef, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import { useAsync } from '../hooks/useAsync';
++import { ApiError, UserApi, type IamUser } from '../services/api';
++import { toast } from '../stores/uiStore';
++import { formatTime } from '../utils/format';
++import { Modal, ModalCancelButton } from './Modal';
++
++type TtlPreset = '1d' | '7d' | '30d' | 'unlimited';
++
++const TTL_OPTIONS: ReadonlyArray<{ value: TtlPreset; labelKey: string }> = [
++  { value: '1d', labelKey: 'iam.desktopKey.ttl1d' },
++  { value: '7d', labelKey: 'iam.desktopKey.ttl7d' },
++  { value: '30d', labelKey: 'iam.desktopKey.ttl30d' },
++  { value: 'unlimited', labelKey: 'iam.desktopKey.ttlUnlimited' },
++];
++
++function sanitizeFilenamePart(value: string, fallback: string): string {
++  const cleaned = value
++    .trim()
++    .replace(/[^A-Za-z0-9._-]+/g, '_')
++    .replace(/^[_.-]+|[_.-]+$/g, '');
++  return cleaned || fallback;
++}
++
++export function buildDesktopKeyPemFilename(user: IamUser): string {
++  const id = sanitizeFilenamePart(user.user_id, 'user');
++  const username = sanitizeFilenamePart(user.username || '', '');
++  const label = username && username !== id ? `${username}-${id}` : id;
++  return `workswarm-${label}.pem`;
++}
++
++function maskKeyText(key: string): string {
++  if (key.length <= 28) return key;
++  return `${key.slice(0, 14)}...${key.slice(-12)}`;
++}
++
++type KeyAction = 'renew' | 'revoke';
++
++function keyFailure(error: unknown, action?: KeyAction): string {
++  if (error instanceof ApiError) {
++    if (error.status === 403) {
++      return error.detail === 'user disabled' ? 'iam.desktopKey.disabled' : 'iam.desktopKey.denied';
++    }
++    if (error.status === 503 && ['desktop_server_origin_unavailable', 'desktop_ca_unavailable'].includes(error.code || error.detail)) {
++      return 'iam.desktopKey.configuration';
++    }
++    if (error.status >= 400 && error.status < 500 && error.status !== 408) return 'iam.desktopKey.rejected';
++  }
++  if (!action) return 'iam.desktopKey.unavailable';
++  return action === 'revoke' ? 'iam.desktopKey.revokeUnknown' : 'iam.desktopKey.renewUnknown';
++}
++
++export function DesktopKeyModal({ user, onClose, closeOnUnconfigured = false }: {
++  user: IamUser;
++  onClose: () => void;
++  closeOnUnconfigured?: boolean;
++}) {
++  const { t } = useTranslation();
++  const { data, loading, error, reload } = useAsync(async () => {
++    try {
++      return await UserApi.desktopKey(user.user_id);
++    } catch (cause) {
++      // useAsync stores a message only. Map HTTP status before it is discarded.
++      throw new Error(keyFailure(cause));
++    }
++  }, [user.user_id]);
++  const [ttlPreset, setTtlPreset] = useState<TtlPreset | null>(null);
++  const [saving, setSaving] = useState(false);
++  const [confirmation, setConfirmation] = useState<KeyAction | null>(null);
++  const [actionError, setActionError] = useState<string | null>(null);
++  const [previousPreview, setPreviousPreview] = useState<string | null>(null);
++  const keyInput = useRef<HTMLTextAreaElement>(null);
++
++  const failure = error || actionError;
++  const skipUnconfigured = closeOnUnconfigured && error === 'iam.desktopKey.configuration';
++  const busy = loading || saving;
++  const key = failure || loading ? null : data?.key ?? null;
++  const currentPreview = key ? data?.key_preview ?? maskKeyText(key) : null;
++
++  useEffect(() => {
++    if (skipUnconfigured) onClose();
++  }, [skipUnconfigured, onClose]);
++
++  useEffect(() => {
++    setTtlPreset(data?.ttl_preset ?? null);
++  }, [data]);
++
++  useEffect(() => {
++    setPreviousPreview(null);
++    setConfirmation(null);
++    setActionError(null);
++  }, [user.user_id]);
++
++  if (skipUnconfigured) return null;
++
++  const queryAgain = () => {
++    setPreviousPreview(null);
++    setActionError(null);
++    void reload();
++  };
++
++  const submit = async (action: KeyAction) => {
++    if (busy || failure || (key && confirmation !== action)) return;
++    if (action === 'revoke' && !key) return;
++    setSaving(true);
++    try {
++      if (action === 'revoke') {
++        await UserApi.revokeDesktopKey(user.user_id);
++        toast('success', t('iam.desktopKey.revoked'));
++      } else {
++        if (!ttlPreset) return;
++        await UserApi.desktopKey(user.user_id, { renew: true, ttl_preset: ttlPreset });
++      }
++      setPreviousPreview(currentPreview);
++      setConfirmation(null);
++      await reload();
++    } catch (cause) {
++      setConfirmation(null);
++      setActionError(keyFailure(cause, action));
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  const copy = async () => {
++    if (!key) return;
++    try {
++      await navigator.clipboard.writeText(key);
++    } catch {
++      keyInput.current?.focus();
++      keyInput.current?.select();
++      try {
++        if (!document.execCommand('copy')) throw new Error();
++      } catch {
++        toast('warn', t('iam.desktopKey.copyFailed'));
++        return;
++      }
++    }
++    toast('success', t('iam.desktopKey.copied'));
++  };
++
++  const downloadPem = () => {
++    if (!key) return;
++    const base64 = btoa(key);
++    const pem = [
++      '-----BEGIN WORKSWARM DESKTOP KEY-----',
++      ...(base64.match(/.{1,64}/g) ?? []),
++      '-----END WORKSWARM DESKTOP KEY-----',
++      '',
++    ].join('\n');
++    const url = URL.createObjectURL(new Blob([pem], { type: 'application/x-pem-file' }));
++    const link = document.createElement('a');
++    link.href = url;
++    link.download = buildDesktopKeyPemFilename(user);
++    document.body.appendChild(link);
++    link.click();
++    link.remove();
++    URL.revokeObjectURL(url);
++  };
++
++  return (
++    <Modal open title={t('iam.desktopKey.title')} onClose={onClose} footer={confirmation ? (
++      <>
++        <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirmation(null)}>
++          {t('common.cancel')}
++        </button>
++        <button type="button" className="btn danger" disabled={busy} onClick={() => void submit(confirmation)}>
++          {t(confirmation === 'renew' ? 'iam.desktopKey.confirmRenew' : 'iam.desktopKey.confirmRevoke')}
++        </button>
++      </>
++    ) : failure ? (
++      <>
++        <ModalCancelButton />
++        <button type="button" className="btn primary" disabled={busy} onClick={queryAgain}>
++          {t('iam.desktopKey.queryAgain')}
++        </button>
++      </>
++    ) :
++      <>
++        <ModalCancelButton />
++        {key && (
++          <button
++            type="button"
++            className="btn danger"
++            disabled={busy}
++            onClick={() => setConfirmation('revoke')}
++          >
++            {t('iam.desktopKey.revoke')}
++          </button>
++        )}
++        <button
++          type="button"
++          className={key ? 'btn ghost' : 'btn primary'}
++          disabled={busy || !ttlPreset}
++          onClick={() => key ? setConfirmation('renew') : void submit('renew')}
++        >
++          {t(key ? 'iam.desktopKey.renew' : 'iam.desktopKey.apply')}
++        </button>
++        {key && <>
++          <button type="button" className="btn" disabled={busy} onClick={downloadPem}>
++            {t('iam.desktopKey.downloadPem')}
++          </button>
++          <button type="button" className="btn primary" disabled={busy} onClick={() => void copy()}>
++            {t('iam.desktopKey.copy')}
++          </button>
++        </>}
++      </>
++    }>
++      <p className="text-text-strong font-medium">
++        {user.display_name}
++        <span className="mono text-xs text-muted" style={{ marginLeft: 8 }}>
++          ({user.username || user.user_id})
++        </span>
++      </p>
++      <p className="text-xs text-muted" style={{ marginTop: 4, marginBottom: 12 }}>
++        {t('iam.desktopKey.singleActiveHint')}
++      </p>
++
++      <div style={{ marginBottom: 12 }}>
++        <div className="text-xs text-muted" style={{ marginBottom: 6 }}>
++          {t('iam.desktopKey.ttlLabel')}
++        </div>
++        <div className="flex items-center gap-2 flex-wrap" role="radiogroup" aria-label={t('iam.desktopKey.ttlLabel')}>
++          {TTL_OPTIONS.map((option) => {
++            const active = ttlPreset === option.value;
++            return (
++              <button
++                key={option.value}
++                type="button"
++                role="radio"
++                aria-checked={active}
++                className={active ? 'btn sm primary' : 'btn sm ghost'}
++                disabled={busy || !!confirmation || !!failure}
++                onClick={() => setTtlPreset(option.value)}
++              >
++                {t(option.labelKey)}
++              </button>
++            );
++          })}
++        </div>
++      </div>
++
++      {loading ? <p role="status">{t('common.loading')}</p> : failure ? (
++        <p role="alert" className="text-danger">{t(failure)}</p>
++      ) : key ? (
++        <>
++          {currentPreview && (
++            <div style={{ marginBottom: 8 }}>
++              <div className="text-xs text-muted" style={{ marginBottom: 4 }}>
++                {t('iam.desktopKey.currentPreviewLabel')}
++              </div>
++              <div className="mono text-xs" style={{ wordBreak: 'break-all' }}>
++                {currentPreview}
++              </div>
++            </div>
++          )}
++          <textarea
++            ref={keyInput}
++            className="input mono w-full"
++            aria-label={t('iam.desktopKey.title')}
++            readOnly
++            rows={5}
++            value={key}
++            spellCheck={false}
++            autoComplete="off"
++            onFocus={(event) => event.currentTarget.select()}
++          />
++          <p className="text-muted" style={{ marginTop: 6 }}>
++            {data?.unlimited
++              ? t('iam.desktopKey.expiresUnlimited')
++              : t('iam.desktopKey.expires', { time: formatTime(data?.expires_at ?? '') })}
++          </p>
++        </>
++      ) : (
++        <p className="text-muted">{t('iam.desktopKey.empty')}</p>
++      )}
++
++      {previousPreview && !failure && !loading && (
++        <div style={{ marginTop: 10 }}>
++          <div className="text-xs text-muted" style={{ marginBottom: 2 }}>
++            {t('iam.desktopKey.previousPreviewLabel')}
++          </div>
++          <div className="mono text-xs text-muted" style={{ wordBreak: 'break-all' }}>
++            {previousPreview}
++          </div>
++        </div>
++      )}
++
++      {confirmation && (
++        <div role="alert" style={{ marginTop: 12, padding: 10, borderRadius: 8, border: '1px solid var(--danger)' }}>
++          {t(confirmation === 'renew' ? 'iam.desktopKey.renewConfirm' : 'iam.desktopKey.revokeConfirm', {
++            name: user.display_name,
++          })}
++        </div>
++      )}
++    </Modal>
++  );
++}

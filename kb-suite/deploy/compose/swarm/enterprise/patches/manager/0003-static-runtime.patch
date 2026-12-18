@@ -1,0 +1,106 @@
+diff --git a/applications/manager/manager_server/src/manager_server/core/instance/instance_service.py b/applications/manager/manager_server/src/manager_server/core/instance/instance_service.py
+--- a/applications/manager/manager_server/src/manager_server/core/instance/instance_service.py
++++ b/applications/manager/manager_server/src/manager_server/core/instance/instance_service.py
+@@ -151,5 +151,5 @@
+         ),
+         runtime_host=str(getattr(row, "runtime_host", "") or ""),
+-        runtime_status=row.runtime_status,
++        runtime_status=row.runtime_status if runtime_probe_enabled() else "skipped",
+         runtime_last_alive=iso_datetime(
+             getattr(row, "runtime_last_alive", None)
+@@ -729,5 +729,7 @@
+             "gateway_status": getattr(row, "gateway_status", "pending"),
+             "runtime_host": getattr(row, "runtime_host", runtime_host),
+-            "runtime_status": getattr(row, "runtime_status", "pending"),
++            "runtime_status": (
++                getattr(row, "runtime_status", "pending") if runtime_probe_enabled() else "skipped"
++            ),
+         }
+ 
+diff --git a/applications/manager/manager_server/src/manager_server/core/instance_resource/runtime_config_sync.py b/applications/manager/manager_server/src/manager_server/core/instance_resource/runtime_config_sync.py
+--- a/applications/manager/manager_server/src/manager_server/core/instance_resource/runtime_config_sync.py
++++ b/applications/manager/manager_server/src/manager_server/core/instance_resource/runtime_config_sync.py
+@@ -23,4 +23,5 @@
+ from openjiuwen_runtime.foundation.db.handler import DBHandler
+ 
++from manager_server.core.instance.config_host_probe import runtime_probe_enabled
+ from manager_server.core.template.service_config_container import load_wires_for_template
+ from manager_server.infrastructure.logger import get_logger
+@@ -580,5 +581,5 @@
+     调用方应在 Manager 落库前传入 ``resource_rows`` / ``template_overrides`` /
+     ``container_overrides``（目标态），避免 Manager/Runtime 不一致。
+-    无 runtime endpoint 时跳过（返回 ``{skipped: True}``）；其它 HTTP 错误上抛。
++    静态部署或无 runtime endpoint 时跳过推送（返回 ``{skipped: True}``），其它 HTTP 错误上抛。
+     下发前先用 foundation 本地校验投影，非法配置在写 Manager 库之前就被拒绝
+     （issue #203，与 Runtime config_sync 共用同一套规则）。
+@@ -598,4 +599,8 @@
+ 
+         raise_from_validation_errors(errors, template_id=str(cluster_id or ""))
++    # 静态部署仍需校验模板和作用域，AgentServer 由部署工具启动。
++    if not runtime_probe_enabled():
++        return {"skipped": True}
++
+     envelope = {
+         "type": "config_sync",
+diff --git a/applications/manager/manager_server/src/manager_server/schedulers/heartbeat_scanner.py b/applications/manager/manager_server/src/manager_server/schedulers/heartbeat_scanner.py
+--- a/applications/manager/manager_server/src/manager_server/schedulers/heartbeat_scanner.py
++++ b/applications/manager/manager_server/src/manager_server/schedulers/heartbeat_scanner.py
+@@ -8,5 +8,8 @@
+ from openjiuwen_runtime.foundation.db.handler import DBHandler
+ 
+-from manager_server.core.instance.config_host_probe import check_config_host_alive
++from manager_server.core.instance.config_host_probe import (
++    check_config_host_alive,
++    runtime_probe_enabled,
++)
+ from manager_server.core.instance.instance_service import apply_health_probe_result
+ from manager_server.infrastructure.config import settings
+@@ -80,5 +83,5 @@
+                 )
+             )
+-        if rt_host:
++        if rt_host and runtime_probe_enabled():
+             tasks.append(
+                 _guarded(
+diff --git a/applications/manager/manager_server/tests/unit_tests/manager/test_runtime_config_sync.py b/applications/manager/manager_server/tests/unit_tests/manager/test_runtime_config_sync.py
+--- a/applications/manager/manager_server/tests/unit_tests/manager/test_runtime_config_sync.py
++++ b/applications/manager/manager_server/tests/unit_tests/manager/test_runtime_config_sync.py
+@@ -232,5 +232,24 @@
+ 
+ @pytest.mark.asyncio
+-async def test_sync_runtime_config_posts_to_instance_runtime_host(monkeypatch):
++async def test_static_runtime_validates_without_sending(monkeypatch):
++    from unittest.mock import AsyncMock
++
++    from manager_server.core.instance_resource import runtime_config_sync as mod
++
++    monkeypatch.setenv("AGENT_RUNTIME_DEPLOY_MODE", "off")
++    request = AsyncMock()
++    monkeypatch.setattr(mod, "runtime_request", request)
++    payload = {"containers": [], "templates": [], "scopes": []}
++    monkeypatch.setattr(mod, "build_runtime_config", AsyncMock(return_value=payload))
++    assert await mod.sync_runtime_config(None, "workspace_demo") == {"skipped": True}
++    payload["scopes"] = "invalid"
++    with pytest.raises(ValueError):
++        await mod.sync_runtime_config(None, "workspace_demo")
++    request.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("mode", ["full", "routing"])
++async def test_sync_runtime_config_posts_to_instance_runtime_host(monkeypatch, mode):
+     """config_sync 经 runtime_request 打到 /api/session/config_sync。"""
+     from unittest.mock import AsyncMock, MagicMock
+@@ -238,4 +257,6 @@
+     from manager_server.core.instance_resource import runtime_config_sync as mod
+ 
++    monkeypatch.setenv("AGENT_RUNTIME_DEPLOY_MODE", mode)
++    monkeypatch.delenv("AGENTSERVER_POD_DNS_LIST", raising=False)
+     posted: dict[str, Any] = {}
+ 
+@@ -262,2 +283,5 @@
+         "scopes": [],
+     }
++    monkeypatch.setattr(mod, "runtime_request", AsyncMock(side_effect=ValueError("offline")))
++    with pytest.raises(ValueError, match="offline"):
++        await mod.sync_runtime_config(MagicMock(), "workspace_demo")

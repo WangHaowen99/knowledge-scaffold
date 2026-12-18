@@ -8,11 +8,12 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
+import desktop_tls
 import enterprise_images
 import first_install
 import provision
@@ -130,7 +131,7 @@ def registry(names):
     return json.dumps({"backends": rows}, ensure_ascii=False)
 
 
-def projects(settings, options=None):
+def projects(settings, options=None, *, action="status"):
     options = options_for(settings) if options is None else options
     selected = options.get("knowledge_backends")
     bundle = (settings / options.get("bundle", "enterprise")).resolve()
@@ -170,6 +171,25 @@ def projects(settings, options=None):
     else:
         kb += ["--profile", "weknora", "--profile", "da-platform", "--profile", "ojw"]
     cli = compose_command()
+    state = settings / "desktop-https"
+    active = state / "compose.https.json"
+    if action in {"plan", "up"}:
+        target = desktop_tls.read_endpoint(environment / "enterprise.env")
+        if target and action == "up":
+            config = read_project(cli + app, PLATFORM)
+            ports = config["services"]["user-web"].get("ports", [])
+            if len(ports) != 1 or not ports[0].get("published") or not ports[0].get("target"):
+                raise ValueError("Expected one published enterprise Web port")
+            web = ports[0]
+            desktop_tls.prepare(state, target, port=int(web["target"]),
+                                published=int(web["published"]), bind=web.get("host_ip", ""))
+            app.extend(desktop_tls.compose_files(active))
+        elif target and action == "plan" and active.is_file():
+            app.extend(desktop_tls.compose_files(active))
+        elif not target and action == "up":
+            desktop_tls.clear(state)
+    elif active.is_file():
+        app.extend(desktop_tls.compose_files(active))
     return cli + app, cli + kb
 
 
@@ -209,9 +229,15 @@ def check_networks(app, kb):
 
 def frontend_url(config, service):
     ports = config["services"][service].get("ports", [])
+    if service == "user-web" and not ports:
+        ports = config["services"].get("desktop-https", {}).get("ports", [])
     if len(ports) != 1 or not ports[0].get("published"):
         raise ValueError(f"Expected one published port for {service}")
-    return "http://127.0.0.1:" + str(int(ports[0]["published"]))
+    host = ports[0].get("host_ip") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1" if host == "0.0.0.0" else "::1"
+    authority = f"[{host}]" if ":" in host else host
+    return urlunsplit(("http", f"{authority}:{int(ports[0]['published'])}", "", "", ""))
 
 
 def wait_http(user, manager, timeout, *, authorized=False, check_identity=False):
@@ -235,7 +261,7 @@ def wait_http(user, manager, timeout, *, authorized=False, check_identity=False)
                         )
             except HTTPError as error:
                 status = error.code
-            except (URLError, OSError):
+            except OSError:
                 status = None
             if status == expected:
                 break
@@ -355,7 +381,7 @@ def start_timeout(managed):
     return timeout
 
 
-def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()):
+def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), desktop_cleared=False):
     # Built-in releases pin service image IDs. External permission bundles select knowledge backends.
     if backends and (settings is not None or selected is not None):
         raise ValueError("knowledge_backends requires an external enterprise bundle")
@@ -411,13 +437,23 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
         run_up(app, PLATFORM[:6], timeout)
+    desktop = "IDENTITY_DESKTOP_SERVER_ORIGIN" in services["identity"].get("environment", {})
+    reconcile_desktop = (desktop or desktop_cleared) and settings is None and not backends
+    if reconcile_desktop:
+        reconcile_service(app, "identity", timeout)
     verify_running(app, expected, verify_control_plane.SERVICES)
     if settings is not None:
         model = first_install.values(settings / "secrets.env")
         provision.initialize_knowledge(kb, settings, model, run_up, timeout)
     run_up(kb, stores, timeout, reconcile=bool(backends))
     run_up(kb, ENGINES, timeout, reconcile=bool(backends))
+    if (desktop or desktop_cleared) and "desktop-https" not in services:
+        desktop_tls.stop_gateway(docker_path(), app, project=platform["name"], runner=run)
     run_up(app, PLATFORM[6:], timeout, reconcile=bool(backends))
+    if reconcile_desktop:
+        reconcile_service(app, "user-web", timeout)
+    if "desktop-https" in services:
+        reconcile_service(app, "desktop-https", timeout)
     if settings is not None:
         verify_running(app, expected, PLATFORM[6:])
     check_ports(app, platform, timeout)
@@ -428,7 +464,7 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
     if settings is not None:
         try:
             provision.verify_first_access(settings, user, min(90, timeout))
-        except (URLError, OSError, KeyError, json.JSONDecodeError) as exc:
+        except (OSError, KeyError, json.JSONDecodeError) as exc:
             raise ValueError("First login verification failed. Check user1, Identity and the Manager grants "
                              f"({type(exc).__name__}).") from exc
     LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
@@ -443,7 +479,13 @@ def check_ports(app, platform, timeout):
         str(agent_port), str(gateway_port), str(timeout), instances)
 
 
+def reconcile_service(app, name, timeout):
+    run(*app, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", str(timeout), name)
+
+
 def check_http(platform, timeout, managed, *, authorized=False):
+    if "desktop-https" in platform["services"]:
+        desktop_tls.wait_for_services(platform["services"], timeout)
     user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
     wait_http(user, manager, timeout, check_identity=managed, authorized=authorized)
     return user, manager
@@ -465,9 +507,15 @@ def main():
     if action in {"plan", "up"} and os.getenv("KBS_PRIVATE_SKILLHUB", "off") != "off":
         raise ValueError("Managed SkillHub requires the built-in enterprise deployment; see private-hub/README.md")
     backends = options.get("knowledge_backends", ())
-    app, kb = projects(settings, options)
+    had_desktop = (settings / "desktop-https/compose.https.json").is_file()
+    app, kb = projects(settings, options, action=action)
+    desktop_cleared = action == "up" and had_desktop and not (settings / "desktop-https/compose.https.json").is_file()
+    platform_names = PLATFORM
+    if Path(app[-1]).name == "compose.https.json" and "desktop-https" in json.loads(
+            Path(app[-1]).read_text(encoding="utf-8"))["services"]:
+        platform_names += ("desktop-https",)
     components = stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
-    groups = [(app, PLATFORM, None), (kb, components, None)]
+    groups = [(app, platform_names, None), (kb, components, None)]
     if first_install.builtin(settings):
         directory = settings / "enterprise/skillhub"
         state = releases.load(directory / "installation.json")
@@ -480,7 +528,7 @@ def main():
                                                    state["port"], state["origin"])
             groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan", backends=backends)
+        start(app, kb, plan_only=action == "plan", backends=backends, desktop_cleared=desktop_cleared)
     elif action == "status":
         for project, names, env in groups:
             run(*project, "ps", "-a", *names, env=env)
@@ -496,7 +544,7 @@ def main():
                 args = ["logs", "--tail=200"] if action == "logs" else ["restart"]
                 run(*project, *args, *selected, env=env)
     elif action == "stop":
-        for project, names in ((app, PLATFORM[6:]), (kb, components), (app, PLATFORM[:6])):
+        for project, names in ((app, platform_names[6:]), (kb, components), (app, PLATFORM[:6])):
             run(*project, "stop", *names)
         for project, _, env in groups[2:]:
             run(*project, "stop", env=env)

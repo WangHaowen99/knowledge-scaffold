@@ -70,16 +70,18 @@ def test_up_applies_gallery_defaults_only_to_new_installations(tmp_path, monkeyp
     monkeypatch.setattr(releases.first_install, 'prepare', Mock())
     monkeypatch.setattr(releases, 'run', Mock(return_value=Mock(stdout=b'')))
     api = Mock(skillhub=skillhub)
-    api.projects.return_value = (['compose'], ['knowledge'])
+    app = ['compose', '-f', 'compose.https.json']
+    api.projects.return_value = (app, ['knowledge'])
     api.read_project.side_effect = RuntimeError('stop before building images')
     with patch.dict('os.environ'), pytest.raises(RuntimeError, match='stop before building'):
         releases.execute(api, tmp_path, root, 'up')
+    api.projects.assert_called_once_with(tmp_path, action='up')
     command = api.read_project.call_args.args[0]
     if expected:
-        assert command[-1] == str(skillhub.HERE / 'connect.yaml')
+        assert command == app + ['-f', str(skillhub.HERE / 'connect.yaml')]
         assert (root.parent / 'skillhub' / f'gallery-{expected}.conf').is_file()
     else:
-        assert command == ['compose']
+        assert command == app
         assert not (root.parent / 'skillhub').exists()
 
 
@@ -147,18 +149,43 @@ def test_managed_trust_volume_not_treated_as_a_core_data_migration():
 
 
 @pytest.mark.parametrize('port', [None, 9100])
-def test_activation_uses_target_release_and_stops_only_after_verification(tmp_path, monkeypatch, port):
+@pytest.mark.parametrize('https', [False, True])
+def test_activation_uses_target_release_and_stops_only_after_verification(tmp_path, monkeypatch, port, https):
     api = Mock(PLATFORM=(), KNOWLEDGE=(), STORES=(), ENGINES=())
     api.read_project.side_effect = [{'name': 'demo'}, {}]
     monkeypatch.setattr(releases, 'release_commands', lambda *_: ([], []))
     monkeypatch.setattr(releases, 'verify', lambda *_: api.verified())
-    release = {'skillhub_port': port} if port else {}
+    release = {'images': {'desktop-https': 'nginx'} if https else {}, 'skillhub_port': port}
     monkeypatch.setenv('KBS_PRIVATE_SKILLHUB', 'off' if port else 'on')
     releases.activate(api, tmp_path / 'releases', release, set())
     order = [call[0] for call in api.mock_calls]
+    gateway_starts = [c for c in api.run_up.call_args_list if 'desktop-https' in c.args[1]]
+    assert len(gateway_starts) == int(https)
     if port:
         assert order.index('skillhub.prepare') < order.index('run_up')
         api.skillhub.stop.assert_not_called()
     else:
         assert order.index('verified') < order.index('skillhub.stop')
         api.skillhub.prepare.assert_not_called()
+
+
+@pytest.mark.parametrize('action', ['status', 'logs', 'restart', 'stop'])
+def test_manage_gallery_and_desktop_gateway_together(tmp_path, monkeypatch, action):
+    overlay = tmp_path / 'compose.https.json'
+    overlay.write_text('{"services":{"desktop-https":{}}}', encoding='utf-8')
+    app = ['app', '-f', str(overlay)]
+    monkeypatch.setenv('KBS_ENTERPRISE_PROJECT', 'demo')
+    monkeypatch.setenv('KBS_SECRETS_DIR', str(tmp_path))
+    monkeypatch.setattr(start, 'projects', Mock(return_value=(app, ['knowledge'])))
+    state = {'project': 'demo-skills', 'origin': 'https://service.example.net', 'port': 9100}
+    monkeypatch.setattr(releases, 'load', Mock(side_effect=[state, {'current': {'skillhub_port': 9100}}]))
+    monkeypatch.setattr(skillhub, 'stack', Mock(return_value=(['gallery'], {'HUB_PORT': '9100'})))
+    monkeypatch.setattr(start, 'run', Mock())
+    monkeypatch.setattr(sys, 'argv', ['start.py', str(tmp_path), action, 'desktop-https', 'hub-edge'])
+    start.main()
+    calls = start.run.call_args_list
+    assert any(c.args[0] == 'app' and 'desktop-https' in c.args for c in calls)
+    gallery, = [c for c in calls if c.args[0] == 'gallery']
+    assert gallery.kwargs['env'] == {'HUB_PORT': '9100'}
+    assert 'desktop-https' not in gallery.args
+    assert ('stop' if action == 'stop' else 'hub-edge') in gallery.args

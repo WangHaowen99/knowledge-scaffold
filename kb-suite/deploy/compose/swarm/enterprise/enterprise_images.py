@@ -21,7 +21,10 @@ def input_files(source):
         return
     if not source.is_dir():
         raise ValueError(f"Missing build input: {source}")
-    ignored = {".git", "node_modules", "__pycache__", "dist", "build", ".pytest_cache", ".venv", "coverage", "target", ".mypy_cache", ".ruff_cache"}
+    ignored = {
+        ".git", "node_modules", "__pycache__", "dist", "build", ".pytest_cache",
+        ".venv", "coverage", "target", ".mypy_cache", ".ruff_cache",
+    }
     for root, dirs, files in os.walk(source):
         dirs[:] = sorted(set(dirs) - ignored)
         for name in sorted(files):
@@ -47,11 +50,12 @@ def fingerprint(role):
     inputs = [HERE / "native/Dockerfile", HERE / "pinned_sources.py"]
     patches = HERE / "patches"
     if role in ("management", "manager-web"):
-        inputs.append(HERE / "dependencies/control-plane/BASE")
+        inputs.extend([HERE / "dependencies/control-plane/BASE", HERE / "prepare_manager.py", patches / "manager"])
         if role == "manager-web":
             inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
+        inputs.append(HERE / "desktop-routes.conf")
         inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
         # build_frontend applies only extension hunks from the server series.
@@ -63,7 +67,11 @@ def fingerprint(role):
     elif role == "execution":
         inputs.extend(patches / name for name in ("swarm", "agent-core", "agent-gateway", "plugins"))
         inputs.extend(p for p in sorted((HERE / "dependencies").iterdir()) if p.name != "control-plane")
-        inputs.extend([HERE / "Dockerfile.execution", HERE / "run-agentservers.sh",
+        desktop_modules = (
+            "desktop_mcp.py", "desktop_model.py", "enterprise_model_ticket.py", "desktop_extension_skill.py",
+        )
+        inputs.extend(SUITE / "desktop-enterprise/server" / module for module in desktop_modules)
+        inputs.extend([HERE / "desktop_api.py", HERE / "Dockerfile.execution", HERE / "run-agentservers.sh",
                        HERE / "verify_runtime.py", HERE / "normalize_sources.py",
                        HERE / "migrate_plugins.py", SUITE / "harness/da-harness", SUITE / "harness/lf-harness",
                        SUITE / "swarm-kb-plugin/frontend", SUITE / "swarm-kb-plugin/plugin/kb-manager",

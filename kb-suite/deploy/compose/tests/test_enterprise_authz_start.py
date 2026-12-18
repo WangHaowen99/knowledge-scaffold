@@ -82,10 +82,17 @@ def test_manager_spa_fallback_is_not_a_ready_console(monkeypatch):
 
 
 def test_bootstrap_is_idempotent(tmp_path):
-    env = dict(os.environ, KBS_SECRETS_DIR=str(tmp_path))
+    env = dict(os.environ, KBS_SECRETS_DIR=tmp_path.as_posix())
+    script = HERE.parents[1] / "kbsuite.sh"
+    if os.name == "nt":
+        # Windows cannot execute the shell script via its shebang.
+        shell = Path(shutil.which("git.exe")).parents[1] / "bin/bash.exe"
+        command = [str(shell), script.as_posix()]
+    else:
+        command = [str(script)]
     def bootstrap():
         subprocess.run(  # NOSONAR(S4721) Absolute repository script path and fixed bootstrap action
-            [str(HERE.parents[1] / "kbsuite.sh"), "bootstrap-enterprise-authz"], env=env, check=True,
+            [*command, "bootstrap-enterprise-authz"], env=env, check=True,
         )
         return {path.name: path.read_bytes() for path in tmp_path.glob("*.env")}
     first = bootstrap()

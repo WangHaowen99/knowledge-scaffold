@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，共 50 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，共 57 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -55,9 +55,12 @@
 | `patches/swarm/0011-enterprise-hub-oauth.patch` | !749 · 保留 | 本机企业版缺少 Hub 授权和回调 | 支持带当前企业身份的授权、回调和结果查询 | `test_enterprise_hub_oauth.py` | 企业版原生支持本机授权流程 |
 | `patches/swarm/0012-enterprise-agent-preparation.patch` | 保留 | 冷启动准备争用共享注册表 | 限制并行构造，单独保护注册表，合并执行中的内存配置刷新 | `test_deep_adapter_rail_build_timing.py` | 上游支持有界并行组装 |
 | `patches/swarm/0012-enterprise-skill-source-requests.patch` | 私有广场 · 保留 | 首次对话前广场缺少绑定源 | 每次请求读取助手配置并独立注册 | `test_enterprise_skill_sources.py` | 上游按请求隔离技能源 |
+| `patches/swarm/0012-selected-documents.patch` | 桌面 · 保留 | 选库后需区分命中文段数和文件数 | 按会话范围统计文件和分页列举 | 文件夹交叠、空库与未知数量 | 原生查询支持授权范围内的统计和列表 |
+| `patches/swarm/0013-desktop-api.patch` | 桌面 · 保留 | 桌面端需要同源登录、选库和工具接口 | 用户后端提供密钥兑换、独立的本机任务选库记录及按授权调用模型和工具 | 密钥兑换、撤销、匿名拒绝、选库隔离与权限拒绝 | 上游提供对应桌面接口 |
 | `patches/swarm/0013-enterprise-workspace-startup.patch` | 保留 | 工作区初始化阻塞事件循环、重复扫描 | 后台准备技能、按工作区认领、批量更新索引 | `test_enterprise_startup_io.py` | 上游异步准备且保持用户隔离 |
 | `patches/swarm/0014-streaming-web-proxy.patch` | 保留 | Python 代理缓存完整聊天响应 | 按响应类型转发 SSE，扩大监听等待队列 | `test_web_stream_proxy.py` | 原生代理首帧可提前到达且无重复头 |
 | `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | Worker 和默认流处理入口记录首个模型、工具与正文事件，另记冷启动排队与组装 | `test_chat_observation.py` | 原生按请求提供阶段时延 |
+| `patches/swarm/0016-desktop-extension-skill.patch` | 桌面 · 保留 | 本机主 Agent 需要读取扩展包内的技能说明 | 按已安装扩展和技能标识查找文档，扩展不可用时拒绝读取 | `test_desktop_api.py` 验证同名技能隔离和卸载后的行为 | 原生支持从指定扩展读取技能文件 |
 
 ### 用户端
 
@@ -73,6 +76,7 @@
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 | `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
+| `patches/0011-enterprise-frontend-desktop.patch` | 桌面 · 保留 | 企业版前端隐藏本机目录，创建会话时无法区分专家和普通任务 | 仅在本地主 Agent 模式使用 WebSocket，显示目录并标记专家和专家组会话 | `npm run test:engine-persona`，验证新建任务和专家切换 | 上游支持按桌面执行模式选择目录和路由 |
 | `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 按当前助手绑定的企业源显示插件链接，托管站点优先使用部署时注入的地址 | 切换绑定与未绑定助手，变更站点端口后检查入口 | 上游支持按源配置插件入口 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 
@@ -93,10 +97,13 @@
 
 ## Identity Center 和 Manager
 
-四份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
+七份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |
+| `patches/manager/0001-desktop-identity.patch` | 桌面 · 保留 | 无法给用户发放可撤销的桌面密钥 | 按账号签发、校验目标站点与证书 | 签发、兑换、过期、撤销 | 身份中心原生支持桌面密钥 |
+| `patches/manager/0002-desktop-keys-web.patch` | 桌面 · 保留 | 管理员需要选择有效期及导出 PEM | 用户管理页提供桌面密钥入口 | 导出、重新申请及取消 | 管理台原生具备同等操作 |
+| `patches/manager/0003-static-runtime.patch` | 桌面 · 保留 | 单机静态部署缺少独立 Runtime | 静态模式跳过探测与推送并保留配置校验 | 静态和多实例配置同步 | 上游按部署模式处理探测和推送 |
 | `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
@@ -118,7 +125,7 @@
 
 ## 官方 Lite 单机部署
 
-工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 47 份。同编号补丁按完整文件名排序。
+工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 54 份。同编号补丁按完整文件名排序。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |

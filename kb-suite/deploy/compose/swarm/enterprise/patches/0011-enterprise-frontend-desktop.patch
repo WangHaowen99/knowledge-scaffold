@@ -1,0 +1,164 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/vite-env.d.ts b/jiuwenswarm/channels/web/frontend/src/vite-env.d.ts
+--- a/jiuwenswarm/channels/web/frontend/src/vite-env.d.ts
++++ b/jiuwenswarm/channels/web/frontend/src/vite-env.d.ts
+@@ -35,4 +35,5 @@
+   /** Set by desktop_app.py after the webview page loads. */
+   __JIUWEN_DESKTOP__?: boolean;
++  __WORKSWARM_HYBRID_LOCAL__?: boolean;
+   /** Set by desktop_app.py when OS file-drag accept handlers are injected. */
+   __JIUWEN_DESKTOP_DND__?: boolean;
+diff --git a/jiuwenswarm/channels/web/frontend/src/edition.ts b/jiuwenswarm/channels/web/frontend/src/edition.ts
+--- a/jiuwenswarm/channels/web/frontend/src/edition.ts
++++ b/jiuwenswarm/channels/web/frontend/src/edition.ts
+@@ -13,4 +13,8 @@
+     .trim()
+     .toLowerCase();
++}
++
++export function isLocalDesktop(): boolean {
++  return typeof window !== 'undefined' && window.__WORKSWARM_HYBRID_LOCAL__ === true;
+ }
+
+diff --git a/jiuwenswarm/channels/web/frontend/src/utils/env.ts b/jiuwenswarm/channels/web/frontend/src/utils/env.ts
+--- a/jiuwenswarm/channels/web/frontend/src/utils/env.ts
++++ b/jiuwenswarm/channels/web/frontend/src/utils/env.ts
+@@ -5,5 +5,5 @@
+  */
+
+-import { isEnterprise } from '../edition';
++import { isEnterprise, isLocalDesktop } from '../edition';
+
+ function normalizeBase(input: string): string {
+@@ -50,4 +50,6 @@
+  */
+ export function getWebTransport(): WebTransport {
++  // Only the desktop proxy routes local and expert sessions by WebSocket method.
++  if (isLocalDesktop()) return "websocket";
+   const injected = typeof window === 'undefined'
+     ? null
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/state/desktopSession.ts b/jiuwenswarm/channels/web/frontend/src/multi-session/state/desktopSession.ts
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/state/desktopSession.ts
+@@ -0,0 +1,15 @@
++import { isLocalDesktop } from '../../edition';
++import type { SessionRuntime } from '../../stores/sessionStore';
++
++// Mark the destination before session.create allocates the conversation.
++export function desktopSessionTarget(runtime?: SessionRuntime | null) {
++  if (!isLocalDesktop()) return {};
++  if (runtime?.mode === 'agent' && runtime.agentSelectionIntent.kind === 'select') {
++    const choice = runtime.agentSelectionIntent;
++    return { desktop_engine: choice.runtimeTemplateId || choice.id };
++  }
++  if (runtime?.mode === 'team' && runtime.agentGroupSelectionIntent.kind === 'select') {
++    return { desktop_expert_group: runtime.agentGroupSelectionIntent.id };
++  }
++  return {};
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -11,5 +11,6 @@
+ import { AssetPublishHost } from './components/AssetPublishDrawer';
+ import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
+-import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
++import { isEnterprise, isLocalDesktop, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
++import { desktopSessionTarget } from './multi-session/state/desktopSession';
+ import {
+   isTeamSessionLive,
+@@ -3972,4 +3973,9 @@
+       : null;
+     resetNewConversationRuntime({ mode: nextMode, selectedModelName, selectedModelSelection, projectDir });
++    if (isLocalDesktop() && !preservePendingDefinitionSelections) {
++      const store = useSessionStore.getState();
++      store.setAgentSelectionIntent(NEW_CONVERSATION_ID, { kind: 'clear' });
++      store.setAgentGroupSelectionIntent(NEW_CONVERSATION_ID, { kind: 'clear' });
++    }
+     if (pendingAgentSelection) {
+       useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, pendingAgentSelection);
+@@ -4228,4 +4234,5 @@
+       }
+       const createParams: Record<string, unknown> = {
++        ...desktopSessionTarget(pendingRuntime),
+         create_token: generateUuidV4(),
+         mode: resolvePlanWireMode(
+@@ -4462,4 +4469,5 @@
+       try {
+         const createParams: Record<string, unknown> = {
++          ...desktopSessionTarget(newRuntime),
+           create_token: generateUuidV4(),
+           mode: resolvePlanWireMode(
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -1,5 +1,5 @@
+
+ import { isMixedEngineGroup } from '../../features/agentManagement/port';
+-import { isEnterprise } from '../../edition';
++import { isEnterprise, isLocalDesktop } from '../../edition';
+ import {
+   PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+@@ -1368,5 +1368,7 @@
+   const pluginAgentTemplateName = useSessionAgentTemplateName(activeSessionId);
+   const pluginInputHidden = applicationPluginTaskInputHidden({ agentTemplateName: pluginAgentTemplateName });
+-  const showProjectRow = showWorkContextRow && !pluginInputHidden.projectDir;
++  const localProject = isLocalDesktop() && activeSessionId === NEW_CONVERSATION_ID
++    && !selectedAgentId && !selectedGroupId;
++  const showProjectRow = (showWorkContextRow || localProject) && !pluginInputHidden.projectDir;
+   const ensurePluginSession = useCallback(async () => {
+     const sessionId = await onEnsureSession();
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+@@ -4,5 +4,5 @@
+ import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
+ import { useTranslation } from 'react-i18next';
+-import { isEnterprise } from '../../edition';
++import { isEnterprise, isLocalDesktop } from '../../edition';
+ import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
+ import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
+@@ -1357,5 +1357,5 @@
+               </div>
+             ) : null}
+-            {!enterprise && (
++            {(!enterprise || isLocalDesktop()) && (
+             <div
+               className="conversation-sidebar__group conversation-sidebar__project-add"
+diff --git a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+--- a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
++++ b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+@@ -8,2 +8,4 @@
+
+ export { seedSelectedAgentGroup } from '../../src/stores/agentGroupCatalogSeed';
++export { getWebTransport } from '../../src/utils/env';
++export { desktopSessionTarget } from '../../src/multi-session/state/desktopSession';
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+--- a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+@@ -4,3 +4,25 @@
+ const { useSessionStore, seedSelectionCatalog, resolveAgentSelection, sessionAgentTemplateName, restoreSessionEquipment, seedSelectedAgentGroup } = await import('../node_modules/.cache/engine-persona/selection.mjs');
+
++test('only local desktop routes expert and group creation over WebSocket', async (t) => {
++  const { getWebTransport, desktopSessionTarget } = await import('../node_modules/.cache/engine-persona/selection.mjs');
++  const agent = { mode: 'agent', agentSelectionIntent: { kind: 'select', id: 'demo', runtimeTemplateId: 'engine' } };
++  const team = { mode: 'team', agentGroupSelectionIntent: { kind: 'select', id: 'group' } };
++  t.after(() => {
++    delete window.__JIUWEN_WEB_TRANSPORT__;
++    delete window.__WORKSWARM_HYBRID_LOCAL__;
++  });
++  window.__JIUWEN_WEB_TRANSPORT__ = 'http';
++  assert.equal(getWebTransport(), 'http');
++  assert.deepEqual(desktopSessionTarget(agent), {});
++  window.__WORKSWARM_HYBRID_LOCAL__ = true;
++  assert.equal(getWebTransport(), 'websocket');
++  assert.deepEqual(desktopSessionTarget(agent), { desktop_engine: 'engine' });
++  assert.deepEqual(desktopSessionTarget(team), { desktop_expert_group: 'group' });
++  assert.deepEqual(desktopSessionTarget({ mode: 'agent', agentSelectionIntent: { kind: 'clear' } }), {});
++  assert.deepEqual(desktopSessionTarget(), {});
++  window.__WORKSWARM_HYBRID_LOCAL__ = false;
++  assert.equal(getWebTransport(), 'http');
++  assert.deepEqual(desktopSessionTarget(team), {});
++});
++
+ // Synthetic catalog: the engine and expert remain separate across creation and refresh.

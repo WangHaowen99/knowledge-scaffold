@@ -1,0 +1,67 @@
+{
+  "name": "workswarm-enterprise-desktop",
+  "version": "1.0.27",
+  "private": true,
+  "description": "WorkSwarm Enterprise Desktop (Middleware A Shell + Middleware B Local Sidecar Router)",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test:sidecar": "node --test tests/sidecar.test.cjs tests/desktopTls.test.cjs tests/desktopRuntime.test.cjs",
+    "dist:all": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target all",
+    "dist:portable": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target portable",
+    "dist:dir": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target dir",
+    "dist:exe": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target nsis"
+  },
+  "dependencies": {
+    "js-yaml": "4.3.3",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.openjiuwen.workswarm.enterprise.desktop",
+    "productName": "WorkSwarm Enterprise Desktop",
+    "directories": {
+      "output": "dist/windows-${version}"
+    },
+    "extraResources": [
+      {
+        "from": "dist/.runtime-work/swarm-backend",
+        "to": "swarm-backend",
+        "filter": [
+          "**/*",
+          "!**/.env",
+          "!**/*.log"
+        ]
+      }
+    ],
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/logo.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WorkSwarm Enterprise",
+      "artifactName": "WorkSwarm-Enterprise-Desktop-Setup-${version}.exe"
+    }
+  }
+}

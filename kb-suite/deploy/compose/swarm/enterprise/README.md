@@ -136,6 +136,12 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
 
+## Windows 桌面端接入
+
+桌面端 1.0.25 支持本机任务选用企业知识库。升级时先重建并更新 `execution` 镜像，再更新客户端。本机任务选库使用 `POST /desktop/v1/knowledge-context`，由服务端按已授权的实例、组织、助手、用户和会话隔离存储。云端专家任务仍调用原有的用户工作台接口。
+
+参见[桌面企业版架构](../../../../desktop-enterprise/web-to-desktop.md)。在仓库外的内置部署配置 `enterprise/enterprise.env` 或外部包 `enterprise/deploy/enterprise.env` 设置 `IDENTITY_DESKTOP_SERVER_ORIGIN`。使用 HTTPS 根地址和 `ENTERPRISE_TLS_MODE=auto` 时，`ENT_WEB_PORT` 统一指定 HTTP、HTTPS 及签发地址的端口，`ENT_WEB_BIND` 控制监听范围。共用端口需要 OpenSSL 和支持 `!reset` 的 Compose。HTTP 会明文传输凭据，公网请使用 HTTPS。
+
 ## 从干净的原生版本构建
 
 参见 [RC2 测试报告](TEST_REPORT_RC2_20261215.md)，了解自动化回归范围、复测命令与待验收场景。
@@ -146,9 +152,9 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 12 份、前端 11 份补丁。按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
+| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 13 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
-| agent-gateway | 579242552 | 企业网关，6 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
+| agent-gateway | 579242552 | 企业网关，8 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
 | agent-protocol | 908fe95ee | e2a-python-sdk，安装到基础镜像原有的可编辑导入目录 |
 | agent-memory | 2e7309eed | 记忆库 |
@@ -184,11 +190,12 @@ build_root="$(mktemp -d)"
 archives="$build_root/sources"
 WEB_CHECKOUT="$build_root/web"
 bash "$integration/prepare_sources.sh" "$archives"
+python -B "$integration/prepare_manager.py" --archives "$archives" --desktop-only --checkout "$build_root/manager"
 for stage in management manager-web execution-base user-web-base; do
   input_label="$(python -B "$integration/enterprise_images.py" "${stage%-base}")"
   docker buildx build --load -f "$integration/native/Dockerfile" --target "$stage" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
-    --build-context "enterprise-sources=$archives" -t "workswarm-enterprise/$stage:local" "$integration"
+    --build-context "manager-sources=$build_root/manager" --build-context "enterprise-sources=$archives" -t "workswarm-enterprise/$stage:local" "$integration"
 done
 python "$integration/build_frontend.py" --archives "$archives" --checkout "$WEB_CHECKOUT"
 web_dist="$WEB_CHECKOUT/jiuwenswarm/channels/web/frontend/dist"
@@ -213,6 +220,7 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
 input_label="$(python -B "$integration/enterprise_images.py" execution)"
 docker buildx build --load -f "$integration/Dockerfile.execution" \
   --build-context "enterprise-sources=$archives" \
+  --build-context desktop-adapter=kb-suite/desktop-enterprise/server \
   --build-context da-harness=kb-suite/harness/da-harness \
   --build-context lf-harness=kb-suite/harness/lf-harness \
   --build-context application-plugins=kb-suite/swarm-kb-plugin/plugin \
