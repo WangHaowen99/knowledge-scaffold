@@ -32,8 +32,28 @@ def uses_oauth2():
     return auth_mode() in ("oauth2", "oauth2-demo")
 
 
+def external_oauth2():
+    return auth_mode() == "oauth2"
+
+
 def demonstration():
     return auth_mode() == "oauth2-demo"
+
+
+def local_user_enabled():
+    return auth_mode() in ("local", "oauth2-demo")
+
+
+def federation_only_default(*, internal=True):
+    return external_oauth2() if internal else False
+
+
+def federation_only_enabled(*, internal=True):
+    default = "true" if federation_only_default(internal=internal) else "false"
+    value = os.getenv("IDENTITY_FEDERATION_ONLY", default).lower()
+    if value not in ("true", "false"):
+        raise ValueError("IDENTITY_FEDERATION_ONLY expects true or false")
+    return value == "true"
 
 
 def authz_enabled():
@@ -111,7 +131,9 @@ def _saved_mode(settings, key, filename, default, existing, aliases=None):
     bound = saved or (default if existing else None)
     requested = os.getenv(key)
     if bound is not None and requested is not None and requested != bound:
-        raise ValueError(f"{key} 已绑定为 {bound}。请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
+        coexisting = key == MODE and {bound, requested} == {"local", "oauth2-demo"}
+        if not coexisting:
+            raise ValueError(f"{key} 已绑定为 {bound}。请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
     return requested if requested is not None else bound or default
 
 
@@ -125,6 +147,7 @@ def configure(settings, action, log):
     if action == "configure-login" and MODE not in os.environ:
         saved = base / "login-mode"
         os.environ[MODE] = "oauth2-demo" if saved.is_file() and saved.read_text().strip() == "oauth2-demo" else "oauth2"
+    saved_login = (base / "login-mode").read_text(encoding="utf-8").strip() if (base / "login-mode").is_file() else None
     choice = _saved_mode(settings, MODE, "login-mode", "local", existing)
     knowledge_default = "on" if not existing or (base / "authz.ready").exists() else "off"
     knowledge = _saved_mode(settings, AUTHZ_MODE, "knowledge-mode", knowledge_default, existing,
@@ -135,7 +158,7 @@ def configure(settings, action, log):
     install = action in ("up", "configure-login")
     if uses_oauth2():
         real = settings / "federation/connections.json"
-        if demonstration() and (base / "login-mode").exists() and not directory(settings).is_dir():
+        if demonstration() and saved_login == "oauth2-demo" and not directory(settings).is_dir():
             raise ValueError("OAuth 2.0 演示配置丢失，请恢复原目录")
         fresh = not existing and not (base / "login-mode").exists()
         needs_wizard = install and fresh and not demonstration()
@@ -150,9 +173,14 @@ def configure(settings, action, log):
     external = (settings / "enterprise-start.json").exists() or (base / "deploy").exists()
     if action == "up" and not external:
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for filename, value in (("login-mode", choice), ("knowledge-mode", knowledge)):
-            if not (base / filename).exists():
-                private_write(base / filename, value + "\n")
+        login_marker = base / "login-mode"
+        if not login_marker.exists() or saved_login != choice:
+            tmp = login_marker.with_suffix("." + os.urandom(6).hex())
+            private_write(tmp, choice + "\n")
+            os.replace(tmp, login_marker)
+        knowledge_marker = base / "knowledge-mode"
+        if not knowledge_marker.exists():
+            private_write(knowledge_marker, knowledge + "\n")
 
 
 def directory(settings):
@@ -173,7 +201,7 @@ def _demo(settings, create):
         raise ValueError("请设置独立的 KBS_DEMO_IDP_PORT，范围为 1024 至 65535")
     path = directory(settings)
     if not path.exists():
-        sample = demo_idp.connections(port, web, intranet_profile=True)
+        sample = demo_idp.connections(port, web, intranet_profile=True, organization_id="workswarm")
         if not create:
             return sample
         settings.mkdir(mode=0o700, parents=True, exist_ok=True)

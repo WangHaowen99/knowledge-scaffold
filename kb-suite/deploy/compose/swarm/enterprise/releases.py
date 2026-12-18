@@ -104,6 +104,9 @@ def signature(service, configs=None):
     for mount in service.get("volumes", []):
         if mount["type"] == "bind" and mount["target"] != "/app/config/knowledge-service.json":
             source = Path(mount["source"])
+            if not source.exists() and mount["target"] in ("/run/enterprise-federation", "/run/demo"):
+                mounts[mount["target"]] = "pending"
+                continue
             mounts[mount["target"]] = [(file.relative_to(source).as_posix(), hashlib.sha256(file.read_bytes()).hexdigest())
                                        for file in images.input_files(source)]
     definitions = {}
@@ -231,6 +234,18 @@ def knowledge_names(api, release):
     return api.stores_for(backends) + api.ENGINES + (api.AUTHORIZATION if backends else ())
 
 
+def stop_service(docker, project, service):
+    ids = run(  # NOSONAR(S4721) Resolved Docker binary and Compose label filters.
+        docker, "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}",
+        "--filter", f"label=com.docker.compose.service={service}", capture=True,
+    ).stdout.split()
+    for container in ids:
+        run(  # NOSONAR(S4721) Resolved Docker binary and container ID from docker ps.
+            docker, "rm", "-f", container.decode("ascii"),
+        )
+    return bool(ids)
+
+
 def activate(api, root, release, targets):
     report_platform(api.docker_path(), release["ids"], api.LOG)
     app, kb = release_commands(api, root, release)
@@ -247,11 +262,15 @@ def activate(api, root, release, targets):
     gateway = "desktop-https"
     if gateway not in release["images"] and gateway in targets:
         api.desktop_tls.stop_gateway(api.docker_path(), app)
+    if employee.DEMO_SERVICE not in release["images"] and employee.DEMO_SERVICE in targets:
+        stop_service(api.docker_path(), platform["name"], employee.DEMO_SERVICE)
     groups = [(app, api.PLATFORM[:5])]
     if employee.DEMO_SERVICE in release["images"]:
         groups.append((app, (employee.DEMO_SERVICE,)))
         if "identity" in targets:
             targets = set(targets) | {employee.DEMO_SERVICE}
+            # Remove the old demo container before recreating identity so shared network_mode cleanly rebinds.
+            stop_service(api.docker_path(), platform["name"], employee.DEMO_SERVICE)
     if backends:
         groups.extend((kb, names) for names in (("authz-postgres",), ("openfga",), ("authz", "authz-admin")))
     groups.extend(((app, ("manager-web",)), (kb, api.stores_for(backends)),
@@ -289,6 +308,8 @@ def switch(api, root, current, candidate, targets):
     pending = root / "pending.json"
     if ("desktop-https" in current.get("images", {})) != ("desktop-https" in candidate.get("images", {})):
         targets = targets | {"desktop-https", "user-web"}
+    if (employee.DEMO_SERVICE in current.get("images", {})) != (employee.DEMO_SERVICE in candidate.get("images", {})):
+        targets = targets | {employee.DEMO_SERVICE, "identity"}
     save(pending, {"from": current["version"], "to": candidate["version"], "targets": sorted(targets)})
     try:
         activate(api, root, candidate, targets)

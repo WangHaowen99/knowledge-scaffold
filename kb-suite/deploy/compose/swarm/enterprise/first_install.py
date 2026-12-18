@@ -25,7 +25,7 @@ RANDOM_FIELDS = {
 def required_fields():
     import employee
     fields = dict(RANDOM_FIELDS)
-    if employee.uses_oauth2():
+    if not employee.local_user_enabled():
         names = fields["enterprise/enterprise.env"]
         fields["enterprise/enterprise.env"] = tuple(k for k in names if k != "USER_PASSWORD")
     if employee.authz_enabled():

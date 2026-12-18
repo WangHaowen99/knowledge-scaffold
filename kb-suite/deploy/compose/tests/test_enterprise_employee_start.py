@@ -133,7 +133,8 @@ def test_demo_requires_opt_in_and_reuses_private_files(tmp_path, monkeypatch):
     model = first_install.values(tmp_path / "secrets.env")
     assert model["KBS_LLM_BASE_URL"] == first_install.DEMO_OFFLINE
     assert model["DA_KB_CHAT_MODEL"] == "login-only"
-    assert first_install.values(tmp_path / "enterprise/enterprise.env").keys().isdisjoint({"USER_PASSWORD"})
+    assert "USER_PASSWORD" in first_install.values(tmp_path / "enterprise/enterprise.env")
+    assert entry["organization_id"] == "workswarm"
     (directory / "pw-owner").unlink()
     with pytest.raises((ValueError, FileNotFoundError)):
         login(tmp_path)
@@ -245,13 +246,32 @@ def test_legacy_installation_keeps_its_existing_data(tmp_path):
     assert not employee.authz_enabled()
 
 
-def test_missing_installation_marker_cannot_switch_to_demo(tmp_path, monkeypatch):
+def test_existing_local_installation_cannot_switch_to_external_oauth2(tmp_path, monkeypatch):
     (tmp_path / "enterprise").mkdir()
     (tmp_path / "enterprise/prepared").touch()
-    monkeypatch.setenv(employee.MODE, "oauth2-demo")
+    monkeypatch.setenv(employee.MODE, "oauth2")
     with pytest.raises(ValueError, match="KBS_AUTH_MODE"):
         login(tmp_path)
+    assert not (tmp_path / "federation").exists()
+
+
+def test_local_and_oauth2_demo_can_switch_in_place_without_touching_on_plan(tmp_path, monkeypatch):
+    login(tmp_path)
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "local"
+    monkeypatch.setenv(employee.MODE, "oauth2-demo")
+    login(tmp_path, "plan")
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "local"
     assert not (tmp_path / "enterprise/demo").exists()
+    login(tmp_path, "up")
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "oauth2-demo"
+    assert (tmp_path / "enterprise/demo/connections.json").is_file()
+    assert employee.preflight(tmp_path)["organization_id"] == "workswarm"
+    monkeypatch.setenv(employee.MODE, "local")
+    login(tmp_path, "up")
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "local"
+    monkeypatch.setenv(employee.MODE, "oauth2")
+    with pytest.raises(ValueError, match="KBS_AUTH_MODE"):
+        login(tmp_path, "up")
 
 
 def test_first_managed_organization_is_recorded_only_after_database_success(tmp_path, monkeypatch):
@@ -347,17 +367,21 @@ def test_real_builtin_compose_routes_identity_and_knowledge(tmp_path, monkeypatc
     assert (employee.DEMO_SERVICE in groups[0]) == (mode == "oauth2-demo")
     assert (employee.DEMO_SERVICE in app["services"]) == (mode == "oauth2-demo")
     identity = app["services"]["identity"]
-    assert identity["environment"]["IDENTITY_FEDERATION_ONLY"] == "true"
-    assert identity["environment"]["IDENTITY_SEED_USER1"] == "false"
     assert app["services"]["gateway"]["environment"]["EXTENSION_DIRS"] == "/opt/enterprise-plugins"
-    assert "USER_PASSWORD" not in identity["environment"]
     assert not app["services"]["manager-web"].get("configs")
     if mode == "oauth2-demo":
+        assert identity["environment"].get("IDENTITY_FEDERATION_ONLY") != "true"
+        assert identity["environment"]["IDENTITY_SEED_USER1"] == "true"
+        assert identity["environment"]["IDENTITY_USER1_PASSWORD"]
         assert identity["ports"][0]["host_ip"] == "127.0.0.1"
         assert app["services"][employee.DEMO_SERVICE]["network_mode"] == "service:identity"
+        assert "employee_login_script" not in app.get("configs", {})
     else:
+        assert identity["environment"]["IDENTITY_FEDERATION_ONLY"] == "true"
+        assert identity["environment"]["IDENTITY_SEED_USER1"] == "false"
+        assert "USER_PASSWORD" not in identity["environment"]
         assert not identity.get("ports")
-    assert "employee_login_script" in app["configs"]
+        assert "employee_login_script" in app["configs"]
     target = app["services"]["manager-web"]["environment"]["MANAGER_WEB_AUTHZ_ADMIN_TARGET"]
     assert target == "http://authz-admin:8080"  # NOSONAR(S5332) Rendered Compose-internal upstream, no request.
     assert kb["services"]["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] == "enforce"
@@ -563,7 +587,7 @@ def test_independent_modes_render_and_preserve_desktop(tmp_path, monkeypatch, mo
     first_install.prepare(tmp_path)
     first_install.prepare(tmp_path)
     fields = first_install.values(tmp_path / "enterprise/enterprise.env")
-    assert ("USER_PASSWORD" in fields) == (mode == "local")
+    assert ("USER_PASSWORD" in fields) == (mode != "oauth2")
     assert (tmp_path / "weknora.env").exists() == (authz == "off")
     assert (tmp_path / "enterprise-authz.env").exists() == (authz == "on")
     keys = first_install.values(tmp_path / "gateway.env")
@@ -597,15 +621,19 @@ def test_independent_modes_render_and_preserve_desktop(tmp_path, monkeypatch, mo
 
 @pytest.mark.parametrize("marker", ["prepared", "projects.json", "releases/history.json", "weknora.ready"])
 @pytest.mark.parametrize("mode", [None, "local", "oauth2", "oauth2-demo"])
-def test_legacy_local_installation_is_compatible_but_cannot_change_mode(tmp_path, monkeypatch, marker, mode):
+def test_legacy_local_installation_is_compatible_and_only_blocks_external_oauth2(tmp_path, monkeypatch, marker, mode):
     path = tmp_path / "enterprise" / marker
     path.parent.mkdir(parents=True)
     path.touch()
     if mode:
         monkeypatch.setenv(employee.MODE, mode)
-    if mode in ("oauth2", "oauth2-demo"):
+    if mode == "oauth2":
         with pytest.raises(ValueError, match="KBS_SECRETS_DIR"):
             login(tmp_path)
+    elif mode == "oauth2-demo":
+        login(tmp_path)
+        assert employee.auth_mode() == "oauth2-demo"
+        assert (tmp_path / "enterprise/demo/connections.json").is_file()
     else:
         login(tmp_path)
         assert employee.auth_mode() == "local"
@@ -674,7 +702,7 @@ def test_local_authorization_uses_workswarm_without_federation(tmp_path, monkeyp
 
 
 def test_oauth_first_access_checks_redirect_without_password(tmp_path, monkeypatch):
-    monkeypatch.setenv(employee.MODE, "oauth2-demo")
+    enterprise_config(tmp_path, monkeypatch)
     login(tmp_path)
     probe = Mock()
     monkeypatch.setattr(employee, "check_entry", probe)
@@ -684,13 +712,13 @@ def test_oauth_first_access_checks_redirect_without_password(tmp_path, monkeypat
     assert (tmp_path / "enterprise/access.ready").exists()
 
 
-def test_local_seed_keeps_user_grants():
+def test_local_seed_keeps_user_and_org_grants():
     admin = Mock()
     admin.call.return_value = {"group_ids": [], "user_ids": []}
     seed.grant_resources(admin, "assistant", "runtime", local_user=True)
     assert any(call.args[-1] == {"ids": ["admin", "user1"]} for call in admin.call.call_args_list)
     for call in admin.ensure.call_args_list:
-        assert call.args[1]["match_exprs"] == [['user_id in ("user1", "admin")']]
+        assert call.args[1]["match_exprs"] == [['user_id in ("user1", "admin")', 'group_id in ("workswarm")']]
 
 
 @pytest.mark.parametrize("filename", ["login-mode", "knowledge-mode"])
@@ -722,6 +750,45 @@ def test_old_knowledge_stack_is_retained_after_default_change(tmp_path, monkeypa
         login(tmp_path)
         assert (tmp_path / "enterprise/knowledge-mode").read_text().strip() == "off"
         assert start.options_for(tmp_path) == {}
+
+
+def test_switch_between_local_and_oauth2_demo_tracks_demo_service_and_identity(tmp_path, monkeypatch):
+    local = {"version": "v1", "images": {"identity": "mgmt:1"}}
+    demo = {"version": "v2", "images": {"identity": "mgmt:1", employee.DEMO_SERVICE: "mgmt:1"}}
+    activation = Mock()
+    monkeypatch.setattr(releases, "activate", activation)
+    releases.switch(start, tmp_path, local, demo, set())
+    assert activation.call_args.args[2] == demo
+    assert activation.call_args.args[3] == {employee.DEMO_SERVICE, "identity"}
+    activation.reset_mock()
+    releases.switch(start, tmp_path, demo, local, set())
+    assert activation.call_args.args[2] == local
+    assert activation.call_args.args[3] == {employee.DEMO_SERVICE, "identity"}
+
+
+def test_demo_idp_login_page_links_back_to_swarm_native_login():
+    config = employee.demo_idp.connections(15198, 15199, intranet_profile=True, organization_id="workswarm")
+    assert config["connections"][0]["organization_id"] == "workswarm"
+    assert employee.demo_idp.matches_demo(config, 15198, 15199, intranet_profile=True)
+    app = employee.demo_idp.create_app(config, {"owner": "pw1", "reader": "pw2"}, intranet_profile=True)
+    assert not any(route.path.startswith("/oidc") for route in app.routes)
+    client = config["connections"][0]
+    from fastapi.testclient import TestClient
+    with TestClient(app, base_url="http://127.0.0.1:15198") as http:
+        response = http.get(
+            f"{employee.demo_idp.BASE}/authorize",
+            params={
+                "response_type": "code",
+                "state": "demo-state",
+                "scope": client["scope"],
+                "client_id": client["client_id"],
+                "redirect_uri": client["redirect_uri"],
+                "display": client["display"],
+            },
+        )
+    assert response.status_code == 200
+    assert 'href="http://127.0.0.1:15199/auth"' in response.text
+    assert "使用 Swarm 原生账号登录" in response.text
 
 
 def test_fresh_default_locks_local_and_authorization_without_prompt(tmp_path, monkeypatch):

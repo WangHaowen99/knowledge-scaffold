@@ -28,6 +28,10 @@
     input:focus { outline: 3px solid #e4efff; border-color: #3771ce }
     button { border: 0; color: white; background: #205fc5; cursor: pointer; font-weight: 600; font-size: 16px }
     button:hover { background: #114daa }
+    .switch-login { display: flex; align-items: center; justify-content: center; width: 100%; height: 44px;
+      margin-top: 12px; border-radius: 9px; border: 1px solid #c4cedb; background: white; color: #172942;
+      font-weight: 500; font-size: 15px; text-decoration: none }
+    .switch-login:hover { background: #f3f7fd; border-color: #93aed6 }
     [role=alert] { color: #b02426; font-size: 14px; min-height: 42px; padding-top: 8px }
     footer { text-align: center; color: #64748b; font-size: 13px; margin-top: 30px }
     @media (max-width: 800px) { aside { display: none } main { display: block; max-width: 475px }
@@ -71,6 +75,7 @@
         <div role="alert"><!--ERROR--></div>
         <button type="submit">登录</button>
       </form>
+      <a class="switch-login" href="<!--NATIVE_LOGIN_URL-->">使用 Swarm 原生账号登录</a>
       <footer>演示环境 · 请仅使用测试账号</footer>
     </section>
   </main>

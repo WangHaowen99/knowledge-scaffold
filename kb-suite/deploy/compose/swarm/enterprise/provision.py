@@ -83,14 +83,15 @@ def initialize_manager(app, settings, platform, model):
     services = platform["services"]
     gateway = services["user-web"]["environment"]["GATEWAY_URL"]
     script = (NATIVE / "seed.py").read_text(encoding="utf-8")
+    local_user = employee.local_user_enabled()
     identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
-                "organization_id": group, "local_user": not employee.uses_oauth2()}
+                "organization_id": group, "local_user": local_user}
     # Keep the admin password in Identity and the model key in Manager. Only
     # the launcher's private pipes carry the short-lived grant between them.
     result = run(*app, "exec", "-T", "identity", "python", "-c", script,
                  data=json.dumps(identity).encode(), capture=True)
     seed = {"access_token": json.loads(result.stdout), "gateway": gateway, "organization_id": group,
-            "local_user": not employee.uses_oauth2(),
+            "local_user": local_user,
             "base": model["KBS_LLM_BASE_URL"], "key": model["KBS_LLM_API_KEY"],
             "name": model.get("DA_KB_CHAT_MODEL") or "qwen-plus",
             "image": services["agentserver"]["image"]}
@@ -109,9 +110,12 @@ def verify_first_access(settings, user_url, timeout):
     """Exercise the real user login and grant once. Later passwords belong to the user."""
     directory = settings / "enterprise"
     marker = directory / "access.ready"
-    if employee.uses_oauth2():
-        if os.getenv("IDENTITY_FEDERATION_ONLY", "true").lower() == "true":
-            employee.check_entry(user_url, employee.preflight(settings))
+    if employee.uses_oauth2() and employee.federation_only_enabled(internal=True):
+        employee.check_entry(user_url, employee.preflight(settings))
+        if not marker.exists():
+            private_write(marker, "1\n")
+        return
+    if employee.external_oauth2():
         if not marker.exists():
             private_write(marker, "1\n")
         return

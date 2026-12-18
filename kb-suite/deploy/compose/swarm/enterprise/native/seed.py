@@ -127,9 +127,12 @@ def grant_resources(admin, agent, runtime, group=GROUP, local_user=True):
         if missing:
             admin.call(path, {"ids": missing})
     for kind, ref in (("service", runtime), ("agent", agent)):
+        rules = [f'group_id in ({json.dumps(group)})']
+        if local_user:
+            rules.insert(0, 'user_id in ("user1", "admin")')
         admin.ensure(f"{INSTANCE}/{kind}-resources", {
             "ref_template_id": ref, "resource_id": f"compose-{kind}", "resource_name": f"WorkSwarm {kind}",
-            "match_exprs": [['user_id in ("user1", "admin")' if local_user else f'group_id in ({json.dumps(group)})']],
+            "match_exprs": [rules],
         }, "resource_id")
 
 

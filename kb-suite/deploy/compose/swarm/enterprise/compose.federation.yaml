@@ -2,7 +2,7 @@ services:
   identity:
     environment:
       IDENTITY_USER1_PASSWORD: ${USER_PASSWORD:-}
-      IDENTITY_SEED_USER1: "false"
+      IDENTITY_SEED_USER1: ${KBS_IDENTITY_SEED_USER1:-false}
       IDENTITY_FEDERATION_DEMO_ENABLED: "false"
       IDENTITY_FEDERATION_CONFIG_FILE: /run/enterprise-federation/connections.json
     volumes:

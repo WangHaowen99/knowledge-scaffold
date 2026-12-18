@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import html
 import json
 import os
 import secrets
@@ -27,12 +28,13 @@ OIDC_AUDIENCE = "egress_gateway"
 
 
 def connections(port: int, web_port: int, *, include_oidc: bool = False,
-                handoff_access_token: bool = True, intranet_profile: bool = False) -> dict:
+                handoff_access_token: bool = True, intranet_profile: bool = False,
+                organization_id: str = "org_a") -> dict:
     origin = f"http://127.0.0.1:{port}"
     callback = f"http://127.0.0.1:{web_port}/idp/v1/auth/federation"
 
     def client(key, label):
-        return dict(connection_id=key, name=label, organization_id="org_a",
+        return dict(connection_id=key, name=label, organization_id=organization_id,
                     client_id=f"demo-{key}", client_secret=secrets.token_urlsafe(32),
                     redirect_uri=f"{callback}/{key}/callback",
                     flow="server_code", surface="user")
@@ -65,8 +67,11 @@ def matches_demo(config, port, web_port, *, intranet_profile=False):
         return False
     client = entries[0]
     handoff = client.get("handoff_access_token", True)
+    org = client.get("organization_id")
+    if org not in ("workswarm", "org_a"):
+        return False
     sample, = connections(port, web_port, handoff_access_token=handoff,
-                          intranet_profile=intranet_profile)["connections"]
+                          intranet_profile=intranet_profile, organization_id=org)["connections"]
     if intranet_profile and client.get("subject_field") == "globalUserID":
         # An explicitly configured older demo keeps its original field until reconfigured.
         sample["subject_field"] = "globalUserID"
@@ -108,6 +113,8 @@ def create_app(config: dict, passwords: dict[str, str], intranet_profile: bool =
     codes, tokens, sessions = {}, {}, {}
     callback = urlsplit(oauth["redirect_uri"])
     workbench = f"{callback.scheme}://{callback.netloc}/"
+    native_login = urljoin(workbench, "auth")
+    page = page.replace("<!--NATIVE_LOGIN_URL-->", html.escape(native_login, quote=True))
     origin = oauth["issuer"].removesuffix(BASE)
 
     @app.middleware("http")
