@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from .enterprise_schemas import (
-    Assignment, AssignmentChange, Change, Document, DocumentChange, Event, Grant, GrantChange,
-    Group, GroupChange, Identifier, KnowledgeBase, Lookup, LookupResult, Member, OverviewQuery,
+    Assignment, AssignmentChange, Candidate, Change, Document, DocumentChange, Event, Grant, GrantChange,
+    Group, GroupChange, Identifier, KnowledgeBase, Lookup, LookupResult, OverviewQuery,
     Policy, PolicyChange, PolicyPreview, PreviewResult, Role, RoleChange, Scope, ScopeChange,
     ShareRevocation, Space, SpaceChange, Tenant,
 )
@@ -29,7 +29,7 @@ class Overview(BaseModel):
     tenants: list[Tenant]
     tenant_id: Identifier | None
     scope: Literal["platform", "tenant", "space"]
-    users: list[Member]
+    users: list[Candidate]
     spaces: list[Space]
     groups: list[Group] = Field(default_factory=list)
     kbs: list[KnowledgeBase]
@@ -385,7 +385,14 @@ async def overview(request: Request, actor: CurrentActor, body: OverviewQuery) -
                 "当前账号无权查询组织成员。" if exc.status_code == 403 else "暂时无法核实组织成员。"
             )
         else:
-            view.users = [member for member in view.users if member.user_id in active]
+            view.users = []
+            for uid, display in active.items():
+                # The immutable subject remains the assignment key, including for namesakes.
+                name = (display or "").strip()
+                label = None
+                if name and name != uid and name.isprintable():
+                    label = f"{name[:128]} · {uid[-8:]}"
+                view.users.append(Candidate(user_id=uid, name=label))
     return view
 
 
@@ -395,7 +402,7 @@ async def _checked_overview(request: Request, actor: Actor, body: Change) -> Ove
     members = current.check_change(body)
     if members:
         active = await active_members(request, body.tenant_id, sorted(members))
-        if members != active:
+        if members != set(active):
             raise HTTPException(403, "目标成员已离组或账号不可用，请刷新后重试。")
     return current
 

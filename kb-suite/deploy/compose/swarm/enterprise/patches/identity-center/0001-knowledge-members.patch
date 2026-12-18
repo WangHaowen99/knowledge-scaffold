@@ -20,7 +20,7 @@ new file mode 100644
 index 0000000..5114003
 --- /dev/null
 +++ b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,68 @@
 +"""Internal read-only membership verification for the knowledge services."""
 +import os
 +import secrets
@@ -33,6 +33,7 @@ index 0000000..5114003
 +from identity_center.infrastructure.db import get_db_handler
 +from identity_center.infrastructure.utils import IDENTITY_ID_MAX_LENGTH, IDENTITY_ID_PATTERN_STR
 +from identity_center.models.identity_models import (
++    FEDERATED_IDENTITY_TABLE_DEF,
 +    IDENTITY_ORG_TABLE_DEF,
 +    IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
 +    IDENTITY_USER_TABLE_DEF,
@@ -61,10 +62,12 @@ index 0000000..5114003
 +
 +@router.post("/members", dependencies=[Depends(require_service)])
 +async def check_membership(
-+    body: MembershipQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)]
++    body: MembershipQuery, request: Request, response: Response,
++    handler: Annotated[DBHandler, Depends(get_db_handler)],
 +):
-+    """Return the active subset of the supplied IDs. No directory listing or profile data."""
++    """Only confirm requested active members and their display labels."""
 +    response.headers["Cache-Control"] = "no-store"
++    labels = request.headers.get("X-Knowledge-Member-Labels") == "1"
 +    if body.group_id == NO_ORG_GROUP_ID:
 +        return {"users": []}
 +    org = await handler.get(IDENTITY_ORG_TABLE_DEF.table_name, {"group_id": body.group_id})
@@ -79,7 +82,12 @@ index 0000000..5114003
 +        if rows:
 +            user = await handler.get(IDENTITY_USER_TABLE_DEF.table_name, {"user_id": uid})
 +            if getattr(user, "status", None) == "active":
-+                users.append({"user_id": uid, "status": "active"})
++                item = {"user_id": uid, "status": "active"}
++                if labels and getattr(user, "display_name", None) and await handler.list_records(
++                    FEDERATED_IDENTITY_TABLE_DEF.table_name, {"user_id": uid}, limit=1, offset=0,
++                ):
++                    item["display_name"] = user.display_name
++                users.append(item)
 +    return {"users": users}
 diff --git a/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
 new file mode 100644
