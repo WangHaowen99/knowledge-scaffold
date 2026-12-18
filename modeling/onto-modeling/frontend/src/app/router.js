@@ -1,5 +1,9 @@
 // 哈希路由：#/login、#/projects、#/projects/new、#/projects/import、#/p/<项目>/<页面>、#/<全局页>
 import { useEffect, useState, useTransition } from 'react';
+import { createNavigationGuard } from '../lib/navigationGuard.js';
+
+const navigationGuard = createNavigationGuard();
+export const registerNavigationGuard = (guard) => navigationGuard.register(guard);
 
 export function parseHash(hash) {
   const raw = (hash || '').replace(/^#/, '') || '/';
@@ -28,15 +32,21 @@ export function pagePath(page, projectId) {
 }
 
 export function navigate(path, query) {
-  window.location.hash = hrefFor(path, query);
+  navigationGuard.initialize(window.location.hash);
+  const hash = hrefFor(path, query);
+  if (navigationGuard.accept(hash, () => {})) window.location.hash = hash;
 }
 
 // 换页放进 transition：新页面的代码块没下载完之前保留上一页（已显示的 Suspense 不退回 fallback），pending 为 true
 export function useRouteState() {
+  navigationGuard.initialize(window.location.hash);
   const [route, setRoute] = useState(() => parseHash(window.location.hash));
   const [pending, startTransition] = useTransition();
   useEffect(() => {
-    const h = () => startTransition(() => setRoute(parseHash(window.location.hash)));
+    const h = () => {
+      if (!navigationGuard.accept(window.location.hash, (hash) => window.history.replaceState(window.history.state, '', hash || '#/'))) return;
+      startTransition(() => setRoute(parseHash(window.location.hash)));
+    };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   }, []);

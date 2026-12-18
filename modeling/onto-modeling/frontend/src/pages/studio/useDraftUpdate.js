@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { registerNavigationGuard } from '../../app/router.js';
 
 export const DRAFT_CONFLICT_TEXT = '草稿已被其他窗口更新，本窗口修改无法暂存';
 export const isDraftConflict = (error) => error?.code === 'draft_update_conflict';
@@ -18,16 +19,9 @@ export function useDraftUpdate() {
   useEffect(() => {
     if (!conflict) return undefined;
     const unload = (event) => { event.preventDefault(); event.returnValue = ''; };
-    const click = (event) => {
-      const target = event.target.closest('a,button,tr');
-      if (!target || target.closest('[data-draft-conflict-editor], .studio-draft-discard-dialog')) return;
-      if (!window.confirm('本窗口有尚未暂存的修改，离开将丢失这些修改。是否离开？')) {
-        event.preventDefault(); event.stopPropagation();
-      }
-    };
+    const unregister = registerNavigationGuard(() => !blocked.current || window.confirm('本窗口有尚未暂存的修改，离开将丢失这些修改。是否离开？'));
     window.addEventListener('beforeunload', unload);
-    document.addEventListener('click', click, true);
-    return () => { window.removeEventListener('beforeunload', unload); document.removeEventListener('click', click, true); };
+    return () => { window.removeEventListener('beforeunload', unload); unregister(); };
   }, [conflict]);
   return { tag, blocked, conflict, accept, reject };
 }
