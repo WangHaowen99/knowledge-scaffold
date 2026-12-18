@@ -2,13 +2,15 @@
 
 import hashlib
 
+from .config import DEFAULT_ENABLED_BACKENDS
 from .engine import Edge, TupleKey, object_id, subject_id
+from .enterprise_schemas import MANAGED_BACKENDS
 from .knowledge_schemas import PERMISSIONS
 from .pdp import PDP
 from .store import Store
 
 
-# Reuse the same transitive membership for the user's DA requests and FGA projection.
+# Reuse the same transitive membership for the user's requests and FGA projection.
 # UNION also deduplicates diamonds in the group graph.
 MEMBERSHIPS = """
     WITH RECURSIVE memberships(tenant_id, group_id, user_id) AS (
@@ -35,7 +37,7 @@ SELECT a.tenant_id, a.kb_id, s.user_id, a.actions, k.space_id
   FROM knowledge_assignments a JOIN subjects s USING (tenant_id,subject_type,subject_id)
   JOIN enterprise_active_members m USING (tenant_id,user_id)
   JOIN enterprise_kbs k USING (tenant_id,kb_id)
- WHERE NOT k.removed AND k.backend_id='dap' AND (CAST($3 AS text) IS NULL OR a.kb_id=$3)
+ WHERE NOT k.removed AND k.backend_id IN ('dap', 'weknora') AND (CAST($3 AS text) IS NULL OR a.kb_id=$3)
 """
 
 
@@ -44,11 +46,14 @@ async def assigned_actions(conn, body):
     return {action for row in rows for action in row["actions"]}
 
 
-async def creatable_spaces(conn, body):
+async def creatable_spaces(conn, body, *, backend_id=None, enabled_backends=MANAGED_BACKENDS):
+    allowed = [b for b in MANAGED_BACKENDS if b in enabled_backends and backend_id in (None, b)]
+    if not allowed:
+        return []
     return await conn.fetch(
         MEMBERSHIPS + """
-        SELECT space_id, name FROM enterprise_spaces s
-         WHERE tenant_id=$1 AND backend_id='dap' AND (
+        SELECT space_id, name, backend_id FROM enterprise_spaces s
+         WHERE tenant_id=$1 AND backend_id=ANY(CAST($3 AS text[])) AND (
              create_all OR EXISTS (
                  SELECT 1 FROM enterprise_space_users u
                   WHERE u.tenant_id=$1 AND u.space_id=s.space_id AND u.user_id=$2
@@ -56,8 +61,8 @@ async def creatable_spaces(conn, body):
                  SELECT 1 FROM enterprise_space_groups g JOIN memberships USING (tenant_id, group_id)
                   WHERE g.tenant_id=$1 AND g.space_id=s.space_id
              )
-         ) ORDER BY space_id<>'dap_default', space_id""",
-        body.tenant_id, body.user_id,
+         ) ORDER BY space_id NOT IN ('dap_default', 'wk_default'), space_id""",
+        body.tenant_id, body.user_id, allowed,
     )
 
 
@@ -75,7 +80,7 @@ class EnterpriseStore(Store):
     enterprise = True
 
     async def edges(self, connection, *, tenant_id=None, kb_id=None) -> set[Edge]:
-        """Project live owners and DA grants. Role changes reconcile on Store.start."""
+        """Project live owners and managed grants. Role changes reconcile on Store.start."""
         # A document grant opens only the KB viewing/retrieval entry points. It never
         # projects export, and only grants with doc_id IS NULL can be inherited.
         rows = await connection.fetch(
@@ -84,14 +89,14 @@ class EnterpriseStore(Store):
                      AND (CAST($1 AS text) IS NULL OR tenant_id=$1) AND (CAST($3 AS text) IS NULL OR kb_id=$3)
                ), assignments AS (
                    SELECT tenant_id, kb_id, owner AS user_id,
-                          CASE backend_id WHEN 'dap' THEN 'owner' ELSE 'ojw_owner' END AS role
+                          CASE WHEN backend_id IN ('dap', 'weknora') THEN 'owner' ELSE 'ojw_owner' END AS role
                      FROM kbs
                    UNION
                    SELECT g.tenant_id, g.kb_id, coalesce(g.user_id, m.user_id),
                           CASE WHEN g.doc_id IS NULL THEN g.role ELSE 'viewer' END
                      FROM enterprise_grants g JOIN kbs USING (tenant_id, kb_id)
                      LEFT JOIN memberships m USING (tenant_id, group_id)
-                     WHERE kbs.backend_id='dap'
+                     WHERE kbs.backend_id IN ('dap', 'weknora')
                )
                SELECT k.tenant_id, k.kb_id, k.space_id, a.user_id, a.role, r.permissions
                  FROM kbs k JOIN assignments a USING (tenant_id, kb_id)
@@ -129,6 +134,10 @@ class EnterpriseStore(Store):
 
 
 class EnterprisePDP(PDP):
+    def __init__(self, store, engine, roles, *, enabled_backends=DEFAULT_ENABLED_BACKENDS):
+        super().__init__(store, engine, roles)
+        self.enabled_backends = list(enabled_backends)
+
     async def expand(self, connection, principal, cache, context):
         if principal.type != "user":
             return set()
@@ -146,7 +155,8 @@ class EnterprisePDP(PDP):
         key = (context.tenant_id, resource.id)
         if key not in cache:
             registered = await connection.fetchval(
-                "SELECT 1 FROM enterprise_kbs WHERE tenant_id=$1 AND kb_id=$2 AND NOT removed", *key
+                """SELECT 1 FROM enterprise_kbs WHERE tenant_id=$1 AND kb_id=$2 AND NOT removed
+                   AND backend_id=ANY(CAST($3 AS text[]))""", *key, self.enabled_backends,
             )
             cache[key] = object_id("kb", scoped_id(*key)) if registered else None
         return cache[key]
@@ -157,7 +167,8 @@ class EnterprisePDP(PDP):
         external = [item.removeprefix(prefix) for item in results if item.startswith(prefix)]
         rows = await connection.fetch(
             """SELECT kb_id FROM enterprise_kbs
-               WHERE tenant_id=$1 AND kb_id=ANY(CAST($2 AS text[])) AND NOT removed ORDER BY kb_id""",
-            tenant, external,
+               WHERE tenant_id=$1 AND kb_id=ANY(CAST($2 AS text[])) AND NOT removed
+                 AND backend_id=ANY(CAST($3 AS text[])) ORDER BY kb_id""",
+            tenant, external, self.enabled_backends,
         )
         return [row["kb_id"] for row in rows]

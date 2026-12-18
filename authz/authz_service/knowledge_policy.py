@@ -6,6 +6,7 @@ import json
 from fastapi import HTTPException
 
 from .enterprise import audit
+from .enterprise_schemas import MANAGED_BACKENDS
 from .knowledge_data import assignments, audit_reduction, policies, roles, save_assignment
 from .knowledge_schemas import Impact, Policy, Preview, ordered
 
@@ -48,7 +49,7 @@ def validate(top, rule, available):
         raise HTTPException(409, "空间不能扩大组织允许的角色范围")
 
 
-async def change_policy(conn, caller, body, actor, *, commit):
+async def change_policy(conn, caller, body, actor, *, commit, enabled_backends=MANAGED_BACKENDS):
     tenant, space = body.tenant_id, body.space_id
     if space:
         actor.check_space(space)
@@ -56,9 +57,10 @@ async def change_policy(conn, caller, body, actor, *, commit):
         raise HTTPException(403, "空间管理员不能修改组织共享上限")
     scope = [space] if space else None
     if space and not await conn.fetchval(
-        "SELECT 1 FROM enterprise_spaces WHERE tenant_id=$1 AND space_id=$2 AND backend_id='dap'", tenant, space,
+        """SELECT 1 FROM enterprise_spaces WHERE tenant_id=$1 AND space_id=$2
+           AND backend_id IN ('dap', 'weknora') AND backend_id=ANY($3)""", tenant, space, list(enabled_backends),
     ):
-        raise HTTPException(403, "请选用当前组织的 DA 空间")
+        raise HTTPException(403, "请选用当前组织的可管理知识空间")
     rules = await policies(conn, tenant, scope)
     before = {k or "": p.model_dump() for k, p in rules.items()}
     if body.inherit:

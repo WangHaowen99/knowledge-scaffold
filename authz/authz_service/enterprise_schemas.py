@@ -6,12 +6,16 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, field_validator, model_validator
 
 from .api.access import ContextText
+from .config import BACKEND_PREFIX
 from .schemas import Identifier, Input
 
-Backend = Literal["dap", "ojw"]
+Backend = Literal["dap", "weknora", "ojw"]
+ManagedBackend = Literal["dap", "weknora"]
+MANAGED_BACKENDS = ("dap", "weknora")
+DEFAULT_SPACE = {"dap": ("dap_default", "默认空间"), "weknora": ("wk_default", "WeKnora 默认空间")}
 Result = Literal["success", "denied", "error"]
 Name = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")]
-DocumentId = Annotated[str, Field(max_length=220, pattern=r"^dap_[A-Za-z0-9_./:@%~+-]+$")]
+DocumentId = Annotated[str, Field(max_length=220, pattern=r"^(?:dap|wk)_[A-Za-z0-9_./:@%~+-]+$")]
 
 
 class Tenant(Input):
@@ -26,13 +30,17 @@ class Session(Tenant, User):
     group_id: Identifier
 
 
+class SpaceQuery(Session):
+    backend_id: ManagedBackend | None = None
+
+
 class LibraryRef(Session):
     backend_id: Backend
     kb_id: Identifier
 
     @model_validator(mode="after")
     def check_backend(self):
-        prefix = self.backend_id + "_"
+        prefix = BACKEND_PREFIX[self.backend_id]
         if not self.kb_id.startswith(prefix) or self.kb_id == prefix:
             raise ValueError("KB must have the registered backend prefix")
         return self
@@ -55,6 +63,7 @@ class Named(Input):
 
 
 class SpaceOption(Named):
+    backend_id: Backend = "dap"
     space_id: Identifier
 
 
@@ -67,6 +76,13 @@ class DocumentItem(Input):
     name: Name
 
 
+def check_document_prefix(kb_id, ids):
+    for backend in MANAGED_BACKENDS:
+        prefix = BACKEND_PREFIX[backend]
+        if kb_id.startswith(prefix) and any(not doc.startswith(prefix) for doc in ids):
+            raise ValueError("documents must belong to the library backend")
+
+
 class DocumentSync(Session):
     kb_id: Identifier
     items: list[DocumentItem]
@@ -75,6 +91,7 @@ class DocumentSync(Session):
     @model_validator(mode="after")
     def distinct_documents(self):
         ids = [item.doc_id for item in self.items] + self.remove_ids
+        check_document_prefix(self.kb_id, ids)
         if len(ids) != len(set(ids)):
             raise ValueError("specify each document only once")
         return self
@@ -83,6 +100,11 @@ class DocumentSync(Session):
 class DocumentCheck(Session):
     kb_id: Identifier
     doc_ids: list[DocumentId] = Field(max_length=200)
+
+    @model_validator(mode="after")
+    def matching_backend(self):
+        check_document_prefix(self.kb_id, self.doc_ids)
+        return self
 
 
 class DocumentAccess(Input):
@@ -155,6 +177,7 @@ class SpacePolicy(SpaceOption):
 
 
 class SpaceChange(Management, SpacePolicy):
+    backend_id: ManagedBackend = "dap"
     tenant_id: Identifier
 
 
@@ -214,6 +237,7 @@ class Activity(User):
 
 
 class Overview(Input):
+    enabled_backends: list[Backend] = []
     tenants: list[Tenant]
     tenant_id: Identifier | None
     scope: Literal["platform", "tenant", "space"]

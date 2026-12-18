@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ENABLED_BACKENDS = ("dap", "ojw")
+BACKEND_PREFIX = {"dap": "dap_", "weknora": "wk_", "ojw": "ojw_"}
 CAPABILITIES = {"access", "resources", "identity", "admin"}
 NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
@@ -23,6 +25,7 @@ class Settings(Deployment):
     database_url: SecretStr
     openfga_url: str = "http://localhost:8080"
     keys: str = ""
+    enabled_backends: str = ",".join(DEFAULT_ENABLED_BACKENDS)
     sources_file: Path = ROOT / "deploy/sources.yaml"
     authserver_url: str | None = None
     authserver_token_env: str | None = None
@@ -31,6 +34,12 @@ class Settings(Deployment):
     authserver_sync_seconds: float = Field(60, gt=0)
     access_log_required: bool = True
     access_log_days: int = Field(90, gt=0, le=36500)
+
+    def parsed_enabled_backends(self) -> tuple[str, ...]:
+        backends = tuple(dict.fromkeys(item.strip() for item in self.enabled_backends.split(",")))
+        if any(item not in BACKEND_PREFIX for item in backends):
+            raise ValueError("AUTHZ_ENABLED_BACKENDS requires a nonempty list of dap, weknora or ojw")
+        return backends
 
     @field_validator("authserver_url", "authserver_token_env", "identity_url", "membership_key", mode="before")
     @classmethod

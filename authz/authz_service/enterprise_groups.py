@@ -1,8 +1,8 @@
-"""Tenant-local DA group and creation policies. Call under the store lock."""
+"""Tenant-local group and creation policies. Call under the store lock."""
 
 from fastapi import HTTPException
 
-from .enterprise_schemas import GroupChange, SpaceChange
+from .enterprise_schemas import MANAGED_BACKENDS, GroupChange, SpaceChange
 
 
 async def groups(conn, tenant):
@@ -30,7 +30,7 @@ async def spaces(conn, tenant, allowed):
     )
     by_id = {r["space_id"]: dict(r, create_users=[], create_groups=[]) for r in rows}
     for space in by_id.values():
-        space["create_all"] = bool(space["create_all"]) and space["backend_id"] == "dap"
+        space["create_all"] = bool(space["create_all"]) and space["backend_id"] in MANAGED_BACKENDS
     for row in await conn.fetch(
         """SELECT space_id, user_id FROM enterprise_space_users JOIN enterprise_active_members
            USING (tenant_id, user_id)
@@ -126,8 +126,9 @@ async def save_space(conn, body):
     key = (body.tenant_id, body.space_id)
     await conn.execute(
         """INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id, name, create_all)
-           VALUES($1,$2,'dap',$3,$4) ON CONFLICT (tenant_id, space_id)
-           DO UPDATE SET name=EXCLUDED.name, create_all=EXCLUDED.create_all""", *key, body.name, body.create_all,
+           VALUES($1,$2,$3,$4,$5) ON CONFLICT (tenant_id, space_id)
+           DO UPDATE SET name=EXCLUDED.name, create_all=EXCLUDED.create_all""",
+        *key, body.backend_id, body.name, body.create_all,
     )
     await conn.execute("DELETE FROM enterprise_space_users WHERE tenant_id=$1 AND space_id=$2", *key)
     await conn.execute("DELETE FROM enterprise_space_groups WHERE tenant_id=$1 AND space_id=$2", *key)
