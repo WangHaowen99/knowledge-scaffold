@@ -353,8 +353,11 @@ class DaTurnState:
                 return arguments
         return {}
 
-    def _output_id(self, channel: str) -> str:
+    def output_id(self, channel: str) -> str:
         return f"{self.task_id}:{self.seg}:{channel}:{self.turn}"
+
+    def _output_id(self, channel: str) -> str:
+        return self.output_id(channel)
 
     @staticmethod
     def _provider_event(event: str, data: dict[str, Any]) -> Mapped:

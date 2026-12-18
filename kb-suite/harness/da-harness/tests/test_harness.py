@@ -50,8 +50,10 @@ class FakeDA:
         self.run_body: bytes = b""
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, str]]] = []
         self.run_stream: Any = b""
-        self.reconnect_stream: bytes = b""
+        self.reconnect_stream: Any = b""
+        self.reconnect_status: int = 200
         self.status = "running"
+        self.status_payload: dict[str, Any] | None = None
         # onto-hub's session context: None = not there (404)
         self.session_context: dict[str, Any] | None = None
         self.knowledge_context: dict[str, Any] | None = None
@@ -66,9 +68,13 @@ class FakeDA:
             stream = self.run_stream.pop(0) if isinstance(self.run_stream, list) else self.run_stream
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream)
         if path.startswith("/api/agents/stream/"):
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=self.reconnect_stream)
+            if self.reconnect_status >= 400:
+                return httpx.Response(self.reconnect_status, json={"error": "stream unavailable"})
+            stream = self.reconnect_stream.pop(0) if isinstance(self.reconnect_stream, list) else self.reconnect_stream
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream)
         if path.startswith("/api/agents/status/"):
-            return httpx.Response(200, json={"taskId": TASK, "status": self.status})
+            payload = dict(self.status_payload) if self.status_payload is not None else {"taskId": TASK, "status": self.status}
+            return httpx.Response(200, json=payload)
         if path.startswith(("/api/agents/answer/", "/api/agents/cancel/", "/api/agents/inject/")):
             return httpx.Response(200, json={"taskId": TASK, "status": "ok"})
         if path.startswith("/v1/sessions/") and path.endswith("/knowledge-context"):
@@ -481,6 +487,112 @@ async def test_reconnects_with_last_event_id(monkeypatch: pytest.MonkeyPatch) ->
     await harness.stop()
 
 
+async def test_completed_task_disconnect_replays_remaining_events_without_duplication(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN[:3])  # start, content_start, delta("你")
+    fake.reconnect_stream = sse(TEXT_TURN[3:], start_id=4)
+    fake.status_payload = {"taskId": TASK, "status": "completed", "output": "你好", "lastEventId": f"{TASK}-9"}
+    harness = make(fake, monkeypatch)
+    await harness.start(context())
+    events = await run_turn(harness)
+    reconnect = [c for c in fake.calls if c[1] == f"/api/agents/stream/{TASK}"]
+    assert len(reconnect) == 1 and reconnect[0][3]["last-event-id"] == f"{TASK}-3"
+    assert sum(1 for c in fake.calls if c[1].endswith("/run-stream")) == 1
+    deltas = [
+        str(e.content) for e in payloads(events, OutputEvent)
+        if e.channel is OutputChannel.ANSWER and e.operation.value == "delta"
+    ]
+    assert deltas == ["你", "好"]
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FINISHED and terminal.result.final_output == "你好"
+    await harness.stop()
+
+
+async def test_completed_task_disconnect_after_start_recovers_via_replay_or_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Case 1: disconnect right after start, recover via replay
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN[:1])  # only start
+    fake.reconnect_stream = sse(TEXT_TURN[1:], start_id=2)
+    fake.status_payload = {"taskId": TASK, "status": "completed", "output": "你好", "lastEventId": f"{TASK}-9"}
+    harness = make(fake, monkeypatch)
+    await harness.start(context())
+    events = await run_turn(harness)
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FINISHED and terminal.result.final_output == "你好"
+    assert sum(1 for c in fake.calls if c[1].endswith("/run-stream")) == 1
+    await harness.stop()
+
+    # Case 2: replay unavailable (404), reconcile from status snapshot output
+    fake2 = FakeDA()
+    fake2.run_stream = sse(TEXT_TURN[:3])  # only "你"
+    fake2.reconnect_status = 404
+    fake2.status_payload = {"taskId": TASK, "status": "completed", "output": "你好", "lastEventId": f"{TASK}-9"}
+    harness2 = make(fake2, monkeypatch)
+    await harness2.start(context())
+    events2 = await run_turn(harness2)
+    terminal2 = payloads(events2, TurnLifecycleEvent)[-1]
+    assert terminal2.kind is TurnEventKind.FINISHED and terminal2.result.final_output == "你好"
+    snapshots = [
+        str(e.content) for e in payloads(events2, OutputEvent)
+        if e.channel is OutputChannel.ANSWER and e.operation.value == "snapshot"
+    ]
+    assert snapshots == ["你好"]
+    assert sum(1 for c in fake2.calls if c[1].endswith("/run-stream")) == 1
+    await harness2.stop()
+
+
+async def test_completed_task_disconnect_fails_when_completeness_cannot_be_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN[:3])  # only "你" (ids 1..3)
+    fake.reconnect_stream = b"event: reconnect_done\ndata: {}\n\n"  # replay had no remaining events/done
+    fake.status_payload = {"taskId": TASK, "status": "completed", "lastEventId": f"{TASK}-9"}  # no output snapshot
+    harness = make(fake, monkeypatch)
+    await harness.start(context())
+    events = await run_turn(harness)
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FAILED
+    assert terminal.result.error is not None and terminal.result.error.code == "STREAM_INCOMPLETE"
+    assert sum(1 for c in fake.calls if c[1].endswith("/run-stream")) == 1
+    await harness.stop()
+
+
+async def test_failed_and_cancelled_task_disconnect_preserve_terminal_status_and_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Failed task keeps FAILED and recovers error message from replay or snapshot without rerunning
+    fake_fail = FakeDA()
+    fake_fail.run_stream = sse([("start", {"taskId": TASK}), ("tool_call", {"id": "c1", "toolName": "kb_search", "input": {}})])
+    fake_fail.reconnect_status = 404
+    fake_fail.status_payload = {"taskId": TASK, "status": "failed", "error": "model timeout"}
+    harness_fail = make(fake_fail, monkeypatch)
+    await harness_fail.start(context())
+    events_fail = await run_turn(harness_fail)
+    terminal_fail = payloads(events_fail, TurnLifecycleEvent)[-1]
+    assert terminal_fail.kind is TurnEventKind.FAILED
+    assert terminal_fail.result.error is not None and "model timeout" in terminal_fail.result.error.message
+    assert sum(1 for c in fake_fail.calls if c[1].endswith("/run-stream")) == 1
+    await harness_fail.stop()
+
+    # Cancelled task keeps ABORTED without rerunning
+    fake_cancel = FakeDA()
+    fake_cancel.run_stream = sse([("start", {"taskId": TASK})])
+    fake_cancel.reconnect_status = 404
+    fake_cancel.status_payload = {"taskId": TASK, "status": "cancelled"}
+    harness_cancel = make(fake_cancel, monkeypatch)
+    await harness_cancel.start(context())
+    events_cancel = await run_turn(harness_cancel)
+    terminal_cancel = payloads(events_cancel, TurnLifecycleEvent)[-1]
+    assert terminal_cancel.kind is TurnEventKind.ABORTED
+    assert sum(1 for c in fake_cancel.calls if c[1].endswith("/run-stream")) == 1
+    await harness_cancel.stop()
+
+
 async def test_abort_cancels_and_ends_aborted(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeDA()
     cancelled = asyncio.Event()
@@ -512,6 +624,140 @@ async def test_abort_cancels_and_ends_aborted(monkeypatch: pytest.MonkeyPatch) -
     terminal = payloads(events, TurnLifecycleEvent)[-1]
     assert terminal.kind is TurnEventKind.ABORTED and fake.posted("cancel")
     assert harness.state is HarnessState.IDLE
+    await harness.stop()
+
+
+async def test_abort_during_busy_retry_wait_does_not_submit_second_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    first_returned = asyncio.Event()
+    original = fake.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/run-stream") and not first_returned.is_set():
+            first_returned.set()
+            body = json.loads(request.content) if request.content else {}
+            fake.calls.append((request.method, request.url.path, body, dict(request.headers)))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse([
+                    ("start", {"taskId": TASK}),
+                    ("error", {"code": "ENGINE_BUSY", "message": "Conversation busy"}),
+                    ("done", {"status": "failed"}),
+                ]),
+            )
+        return original(request)
+
+    fake.run_stream = sse(TEXT_TURN)
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_poll_s": 5.0,
+            "busy_retry_s": 30.0,
+            "abort_wait_s": 0.2,
+        }),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context())
+    receipt = await harness.send(HarnessInput(content="retry-me"))
+    await asyncio.wait_for(first_returned.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)  # allow first _run_task to finish and enter busy wait
+    await harness.abort()
+    events = [event async for event in harness.turn_events(receipt.turn_id)]
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.ABORTED
+    assert sum(1 for _, path, _, _ in fake.calls if path.endswith("/run-stream")) == 1
+    assert harness._abort_timer is None
+    await harness.stop()
+
+
+async def test_abort_on_failed_first_turn_does_not_close_next_turn_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    first_in_flight = asyncio.Event()
+    release_first = asyncio.Event()
+    run_count = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal run_count
+        body = json.loads(request.content) if request.content else {}
+        fake.calls.append((request.method, request.url.path, body, dict(request.headers)))
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            run_count += 1
+            if run_count == 1:
+                first_in_flight.set()
+                await release_first.wait()
+                return httpx.Response(400, json={"error": "bad request"})
+
+            async def second_stream():
+                yield sse(TEXT_TURN[:3])
+                await asyncio.sleep(0.35)
+                yield sse(TEXT_TURN[3:], start_id=4)
+
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=second_stream())
+        if request.url.path.startswith("/api/agents/status/"):
+            return httpx.Response(200, json={"taskId": TASK, "status": "completed", "output": "你好"})
+        return httpx.Response(200, json={"status": "ok"})
+
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "abort_wait_s": 0.15,
+        }),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context())
+
+    first = await harness.send(HarnessInput(content="turn-1"))
+    await asyncio.wait_for(first_in_flight.wait(), timeout=2.0)
+    await harness.abort()
+    release_first.set()
+    first_events = [event async for event in harness.turn_events(first.turn_id)]
+    assert payloads(first_events, TurnLifecycleEvent)[-1].kind in (TurnEventKind.FAILED, TurnEventKind.ABORTED)
+    assert harness._abort_timer is None
+
+    second_events = await run_turn(harness, "turn-2")
+    terminal = payloads(second_events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FINISHED
+    assert terminal.result.final_output == "你好"
+    assert not any(path.startswith("/api/agents/status/") for _, path, _, _ in fake.calls)
+    assert not any(path.startswith("/api/agents/stream/") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_abort_on_network_error_leaves_no_dangling_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    in_flight = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        in_flight.set()
+        await release.wait()
+        raise httpx.ConnectError("network down")
+
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "abort_wait_s": 0.15,
+        }),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context())
+    receipt = await harness.send(HarnessInput(content="net-err"))
+    await asyncio.wait_for(in_flight.wait(), timeout=2.0)
+    await harness.abort()
+    release.set()
+    events = [event async for event in harness.turn_events(receipt.turn_id)]
+    assert payloads(events, TurnLifecycleEvent)[-1].kind is TurnEventKind.ABORTED
+    assert harness._abort_timer is None
     await harness.stop()
 
 
@@ -575,6 +821,236 @@ async def test_engine_busy_is_retried_before_output(monkeypatch: pytest.MonkeyPa
     assert terminal.kind is TurnEventKind.FINISHED and terminal.result.final_output == "你好"
     assert sum(1 for c in fake.calls if c[1].endswith("/run-stream")) == 2
     assert [e.kind for e in payloads(events, TurnLifecycleEvent)] == [TurnEventKind.STARTED, TurnEventKind.FINISHED]
+    await harness.stop()
+
+
+async def test_http_503_engine_busy_retries_respecting_retry_after_and_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as real_time
+
+    calls = 0
+    timestamps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            calls += 1
+            timestamps.append(real_time.monotonic())
+            if calls == 1:
+                return httpx.Response(
+                    503,
+                    headers={"Retry-After": "0.15"},
+                    json={"code": "ENGINE_BUSY", "error": "internal pool saturated", "retryAfterSeconds": 0.15},
+                )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse(TEXT_TURN))
+        return httpx.Response(404)
+
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_retry_s": 5.0,
+            "busy_poll_s": 0.01,
+        }),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context())
+    events = await run_turn(harness, "hello")
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FINISHED and terminal.result.final_output == "你好"
+    assert calls == 2
+    assert timestamps[1] - timestamps[0] >= 0.12
+    await harness.stop()
+
+    # Budget exceeded by Retry-After: stop without retrying and preserve ENGINE_BUSY + retry_after_s
+    calls2 = 0
+
+    def handler_over_budget(request: httpx.Request) -> httpx.Response:
+        nonlocal calls2
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            calls2 += 1
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "10"},
+                json={"code": "ENGINE_BUSY", "error": "secret pool detail", "retryAfterSeconds": 10},
+            )
+        return httpx.Response(404)
+
+    harness2 = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_retry_s": 1.0,
+            "busy_poll_s": 0.05,
+        }),
+        transport=httpx.MockTransport(handler_over_budget),
+    )
+    await harness2.start(context())
+    events2 = await run_turn(harness2, "over-budget")
+    terminal2 = payloads(events2, TurnLifecycleEvent)[-1]
+    assert terminal2.kind is TurnEventKind.FAILED
+    assert calls2 == 1
+    assert terminal2.result.error is not None
+    assert terminal2.result.error.code == "ENGINE_BUSY"
+    assert terminal2.result.error.category == "rate_limited"
+    assert terminal2.result.error.retryable is True
+    assert terminal2.result.error.provider_data["retry_after_s"] == 10.0
+    assert "secret pool detail" not in terminal2.result.error.message
+    await harness2.stop()
+
+
+async def test_http_503_engine_degraded_and_unknown_503_are_distinguished_and_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. ENGINE_DEGRADED is preserved distinctly without misreporting as busy or auto-retrying
+    degraded_calls = 0
+
+    def handler_degraded(request: httpx.Request) -> httpx.Response:
+        nonlocal degraded_calls
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            degraded_calls += 1
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "12"},
+                json={
+                    "code": "ENGINE_DEGRADED",
+                    "error": "sensitive upstream trace",
+                    "degraded": True,
+                    "retryable": True,
+                    "state": "OPEN",
+                    "retryAfterSeconds": 12,
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_retry_s": 10.0,
+            "busy_poll_s": 0.05,
+        }),
+        transport=httpx.MockTransport(handler_degraded),
+    )
+    await harness.start(context())
+    events = await run_turn(harness, "check-degraded")
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert degraded_calls == 1
+    assert terminal.kind is TurnEventKind.FAILED
+    err = terminal.result.error
+    assert err is not None
+    assert err.code == "ENGINE_DEGRADED"
+    assert err.category == "server_unavailable"
+    assert err.retryable is True
+    assert "degraded" in err.message.lower() and "busy" not in err.message.lower()
+    assert "sensitive upstream trace" not in err.message
+    assert err.provider_data["degraded"] is True
+    assert err.provider_data["degradation_state"] == "OPEN"
+    assert err.provider_data["retry_after_s"] == 12.0
+    await harness.stop()
+
+    # 2. Unknown 503 is NOT retried and maps to HTTP_503 / server_unavailable
+    unknown_calls = 0
+
+    def handler_unknown(request: httpx.Request) -> httpx.Response:
+        nonlocal unknown_calls
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            unknown_calls += 1
+            return httpx.Response(503, text="upstream proxy error html")
+        return httpx.Response(404)
+
+    harness2 = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_retry_s": 10.0,
+            "busy_poll_s": 0.05,
+        }),
+        transport=httpx.MockTransport(handler_unknown),
+    )
+    await harness2.start(context())
+    events2 = await run_turn(harness2, "check-unknown-503")
+    terminal2 = payloads(events2, TurnLifecycleEvent)[-1]
+    assert unknown_calls == 1
+    assert terminal2.kind is TurnEventKind.FAILED
+    err2 = terminal2.result.error
+    assert err2 is not None
+    assert err2.code == "HTTP_503"
+    assert err2.category == "server_unavailable"
+    assert "upstream proxy error html" not in err2.message
+    await harness2.stop()
+
+
+async def test_http_503_engine_busy_abort_during_retry_after_stops_without_resubmit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_seen = asyncio.Event()
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"status": "UP"})
+        if request.url.path.endswith("/run-stream"):
+            calls += 1
+            first_seen.set()
+            return httpx.Response(
+                503,
+                headers={"Retry-After": "5"},
+                json={"code": "ENGINE_BUSY", "retryAfterSeconds": 5},
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping({
+            "base_url": "https://da.example.com",
+            "tenant_id": "t1",
+            "busy_retry_s": 30.0,
+            "busy_poll_s": 0.1,
+        }),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context())
+    receipt = await harness.send(HarnessInput(content="abort-during-503-wait"))
+    await asyncio.wait_for(first_seen.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)
+    await harness.abort()
+    events = [event async for event in harness.turn_events(receipt.turn_id)]
+    assert payloads(events, TurnLifecycleEvent)[-1].kind is TurnEventKind.ABORTED
+    assert calls == 1
+    await harness.stop()
+
+
+async def test_engine_busy_after_tool_side_effect_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = [
+        sse([
+            ("start", {"taskId": TASK}),
+            ("tool_call", {"id": "c1", "toolName": "write_file", "input": {"path": "a.txt"}}),
+            ("error", {"code": "ENGINE_BUSY", "message": "busy after tool"}),
+            ("done", {"status": "failed"}),
+        ]),
+        sse(TEXT_TURN),
+    ]
+    harness = make(fake, monkeypatch, busy_poll_s=0.01)
+    await harness.start(context())
+    events = await run_turn(harness)
+    terminal = payloads(events, TurnLifecycleEvent)[-1]
+    assert terminal.kind is TurnEventKind.FAILED
+    assert terminal.result.error is not None and terminal.result.error.code == "ENGINE_BUSY"
+    assert sum(1 for c in fake.calls if c[1].endswith("/run-stream")) == 1
     await harness.stop()
 
 

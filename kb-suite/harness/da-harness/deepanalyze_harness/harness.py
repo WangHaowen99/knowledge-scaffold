@@ -49,6 +49,7 @@ from openjiuwen.harness_protocol import (
     OutputChannel,
     OutputEvent,
     OutputKind,
+    OutputOperation,
     ResumePolicy,
     ToolApprovalDecision,
     ToolApprovalRequest,
@@ -172,8 +173,38 @@ def _option_labels(options: Any) -> list[str]:
     return labels
 
 
-def _error(message: str, *, code: str, category: str, retryable: bool | None = None) -> TurnError:
-    return TurnError(message=message[:500], code=code, category=category, retryable=retryable)
+def _error(
+    message: str,
+    *,
+    code: str,
+    category: str,
+    retryable: bool | None = None,
+    provider_data: dict[str, Any] | None = None,
+) -> TurnError:
+    return TurnError(
+        message=message[:500],
+        code=code,
+        category=category,
+        retryable=retryable,
+        provider_data=provider_data or {},
+    )
+
+
+def _retry_after_seconds(response: httpx.Response, payload: dict[str, Any] | None) -> float | None:
+    """Parse engine retry hint from Retry-After header or structured JSON field."""
+    raw = response.headers.get("retry-after")
+    if raw is not None:
+        try:
+            value = float(raw.strip())
+            if value >= 0:
+                return value
+        except ValueError:
+            pass
+    if isinstance(payload, dict):
+        body_val = payload.get("retryAfterSeconds")
+        if isinstance(body_val, (int, float)) and not isinstance(body_val, bool) and body_val >= 0:
+            return float(body_val)
+    return None
 
 
 def _http_error(exc: httpx.HTTPStatusError, engine: str) -> TurnError:
@@ -181,7 +212,50 @@ def _http_error(exc: httpx.HTTPStatusError, engine: str) -> TurnError:
     if status in (401, 403):
         return _error(f"{engine} rejected the engine secret", code=f"HTTP_{status}", category="auth_required")
     if status == 503:
-        return _error(f"{engine} is busy", code="HTTP_503", category="rate_limited", retryable=True)
+        payload: dict[str, Any] | None = None
+        try:
+            parsed = exc.response.json()
+            if isinstance(parsed, dict):
+                payload = parsed
+        except ValueError:
+            payload = None
+        code = str((payload or {}).get("code") or "").strip()
+        retry_after = _retry_after_seconds(exc.response, payload)
+        if code == "ENGINE_BUSY":
+            extra: dict[str, Any] = {"http_status": 503}
+            if retry_after is not None:
+                extra["retry_after_s"] = retry_after
+            return _error(
+                f"{engine} is busy",
+                code="ENGINE_BUSY",
+                category="rate_limited",
+                retryable=True,
+                provider_data=extra,
+            )
+        if code == "ENGINE_DEGRADED":
+            extra = {"http_status": 503, "degraded": True}
+            if retry_after is not None:
+                extra["retry_after_s"] = retry_after
+            state = (payload or {}).get("state")
+            if isinstance(state, str) and state.strip():
+                extra["degradation_state"] = state.strip()[:64]
+            return _error(
+                f"{engine} is degraded",
+                code="ENGINE_DEGRADED",
+                category="server_unavailable",
+                retryable=True,
+                provider_data=extra,
+            )
+        extra = {"http_status": 503}
+        if retry_after is not None:
+            extra["retry_after_s"] = retry_after
+        return _error(
+            f"{engine} is unavailable (HTTP 503)",
+            code="HTTP_503",
+            category="server_unavailable",
+            retryable=True,
+            provider_data=extra,
+        )
     return _error(f"{engine} HTTP {status}", code=f"HTTP_{status}", category="unknown")
 
 
@@ -205,7 +279,9 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._task_id: str | None = None
         self._last_event_id: str | None = None
         self._stream: httpx.Response | None = None
+        self._stream_turn_id: str | None = None
         self._abort_timer: asyncio.Task[None] | None = None
+        self._abort_events: dict[str, asyncio.Event] = {}
         self._task_started = asyncio.Event()
         self._bridge: McpBridge | None = None
         self._runtime_mcp: list[dict[str, Any]] = []
@@ -391,7 +467,12 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             self._model_config = updated
 
     async def _close_session(self) -> None:
+        self._cancel_abort_timer()
+        for event in self._abort_events.values():
+            event.set()
+        self._abort_events.clear()
         stream, self._stream = self._stream, None
+        self._stream_turn_id = None
         if stream is not None:
             await stream.aclose()
         bridge, self._bridge = self._bridge, None
@@ -566,7 +647,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             if line == "":
                 if data_lines:
                     self._current_event_id = event_id
-                    if event_id:
+                    if event_id and event != "reconnect_done":
                         self._last_event_id = event_id
                     raw = "\n".join(data_lines)
                     try:
@@ -653,25 +734,77 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             response.raise_for_status()
         return response
 
+    async def _wait_for_retry_or_abort(self, turn: PendingTurn, delay_s: float) -> bool:
+        """Sleep up to ``delay_s`` seconds, returning False early if ``turn`` is aborted."""
+        if turn.abort_requested:
+            return False
+        if delay_s <= 0:
+            return not turn.abort_requested
+        abort_event = self._abort_events.get(turn.turn_id)
+        if abort_event is None:
+            await asyncio.sleep(delay_s)
+            return not turn.abort_requested
+        try:
+            await asyncio.wait_for(abort_event.wait(), timeout=delay_s)
+            return False
+        except asyncio.TimeoutError:
+            return not turn.abort_requested
+
+    @staticmethod
+    def _is_unaccepted_stream_busy(state: DaTurnState) -> bool:
+        """True when DA returned stream-level ENGINE_BUSY before any output, tool call, or ask."""
+        is_busy_error = (
+            state.status == "failed"
+            and state.error is not None
+            and state.error.code == "ENGINE_BUSY"
+        )
+        has_no_progress = not state.answer and state.tool_calls == 0 and state.asks == 0
+        return is_busy_error and has_no_progress
+
+    def _cancel_abort_timer(self) -> None:
+        timer, self._abort_timer = self._abort_timer, None
+        if timer is not None and not timer.done():
+            timer.cancel()
+
     async def _execute_turn(self, turn: PendingTurn) -> tuple[TurnEventKind, TurnResult]:
         timing = TurnTiming()
-        text = self._text(turn.content)
-        if self._system_prompt:
-            # DA takes no system prompt per request; the host's (e.g. a team
-            # member's role and team-tool instructions) leads the first input.
-            text = f"{self._system_prompt}\n\n---\n\n{text}"
-            self._system_prompt = ""
+        raw_text = self._text(turn.content)
+        pending_prompt = self._system_prompt
+        text = f"{pending_prompt}\n\n---\n\n{raw_text}" if pending_prompt else raw_text
+        abort_event = asyncio.Event()
+        if turn.abort_requested:
+            abort_event.set()
+        self._abort_events[turn.turn_id] = abort_event
         deadline = time.monotonic() + self._config.busy_retry_s
-        while True:
-            kind, result, state = await self._run_task(turn, text, timing)
-            busy = (
-                kind is TurnEventKind.FAILED and result.error is not None and result.error.code == "ENGINE_BUSY"
-                and not state.answer and state.tool_calls == 0 and state.asks == 0
-            )
-            if not busy or turn.abort_requested or time.monotonic() >= deadline:
-                return kind, result
-            logger.info("deepanalyze conversation busy, retrying turn %s", turn.turn_id)
-            await asyncio.sleep(self._config.busy_poll_s)
+        try:
+            while True:
+                if turn.abort_requested:
+                    state = DaTurnState(user_text=text, engine=self.engine_name, items=self._items)
+                    return state.result(
+                        started_at=timing.started_at, started_monotonic=timing.started_monotonic,
+                        aborted=not turn.stop_requested, stopped=turn.stop_requested,
+                    )
+                kind, result, state = await self._run_task(turn, text, timing)
+                busy = (
+                    kind is TurnEventKind.FAILED and result.error is not None and result.error.code == "ENGINE_BUSY"
+                    and not state.answer and state.tool_calls == 0 and state.asks == 0
+                )
+                if not busy or turn.abort_requested or time.monotonic() >= deadline:
+                    return kind, result
+                logger.info("deepanalyze conversation busy, retrying turn %s", turn.turn_id)
+                retry_hint = result.error.provider_data.get("retry_after_s") if result.error else None
+                poll_s = float(retry_hint) if isinstance(retry_hint, (int, float)) and retry_hint > 0 else self._config.busy_poll_s
+                remaining_s = deadline - time.monotonic()
+                if remaining_s <= 0 or poll_s > remaining_s:
+                    return kind, result
+                if not await self._wait_for_retry_or_abort(turn, poll_s):
+                    return state.result(
+                        started_at=timing.started_at, started_monotonic=timing.started_monotonic,
+                        aborted=not turn.stop_requested, stopped=turn.stop_requested,
+                    )
+        finally:
+            self._cancel_abort_timer()
+            self._abort_events.pop(turn.turn_id, None)
 
     async def _run_task(
         self, turn: PendingTurn, text: str, timing: TurnTiming,
@@ -685,6 +818,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         attempts = 0
         full_content_events: set[str] = set()
         full_content_budget = {"attempts": 0, "bytes": 0}
+        prompt_for_run = self._system_prompt
 
         def finish(**kwargs: Any) -> tuple[TurnEventKind, TurnResult, DaTurnState]:
             kind, result = state.result(
@@ -693,100 +827,182 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             return kind, result, state
 
         try:
-            response = await self._open_run(turn, text)
-        except TrustFailed as exc:
-            return finish(failure=_error(str(exc), code="TRUST_REFUSED", category="auth_required"))
-        except _ScopeMissing as exc:
-            return finish(failure=_error(str(exc), code="KB_SCOPE_REQUIRED", category="config"))
-        except httpx.HTTPStatusError as exc:
-            return finish(failure=_http_error(exc, self.engine_name))
-        except httpx.HTTPError as exc:
-            if turn.abort_requested:
-                return finish(aborted=not turn.stop_requested, stopped=turn.stop_requested)
-            return finish(failure=_error(f"{self.engine_name} request failed: {type(exc).__name__}",
-                                         code=type(exc).__name__, category="server_unavailable", retryable=True))
-
-        while True:
-            self._stream = response
             try:
-                async for name, data in self._events(response):
-                    attempts = 0
-                    if name == "start" and data.get("taskId"):
-                        self._task_id = str(data["taskId"])
-                        self._task_started.set()
-                        if turn.abort_requested:
-                            await self._cancel_task()  # abort arrived before the task id
-                    if name == "ask_user":
-                        if not await self._handle_ask(turn, state, data):
-                            await self._cancel_task()
-                        continue
-                    content_key = self._current_event_id
-                    if content_key is None or content_key not in full_content_events:
-                        if await self._preserve_full_content(turn, name, data, full_content_budget) and content_key:
-                            full_content_events.add(content_key)
-                    for mapped in state.consume(name, data):
-                        payload = mapped.payload
-                        if isinstance(payload, FileFetch):
-                            payload = await self._deliver_file(turn, payload)
-                            if payload is None:
-                                continue
-                        await self._emit(payload, turn=turn, item_id=mapped.item_id)
-                    if name == "done":
-                        break
-                if state.status is None:
-                    raise _StreamBroken("stream closed before done")
-            except Exception as exc:  # noqa: BLE001 - every stream failure takes the same path
-                await response.aclose()
+                response = await self._open_run(turn, text)
+            except TrustFailed as exc:
+                return finish(failure=_error(str(exc), code="TRUST_REFUSED", category="auth_required"))
+            except _ScopeMissing as exc:
+                return finish(failure=_error(str(exc), code="KB_SCOPE_REQUIRED", category="config"))
+            except httpx.HTTPStatusError as exc:
+                return finish(failure=_http_error(exc, self.engine_name))
+            except httpx.HTTPError as exc:
+                # Acceptance on the engine is unknown after a transport error; do not replay the role prompt.
+                self._system_prompt = ""
                 if turn.abort_requested:
                     return finish(aborted=not turn.stop_requested, stopped=turn.stop_requested)
-                if not isinstance(exc, (httpx.HTTPError, httpx.StreamError, _StreamBroken)):
-                    raise
-                logger.info("deepanalyze stream interrupted (%s), task=%s", type(exc).__name__, self._task_id)
-                status = await self._task_status()
-                if status in {"completed", "failed", "cancelled"}:
-                    state.status = state.status or status
-                    break
-                reconnected = await self._reconnect(attempts)
-                if reconnected is None:
-                    return finish(failure=_error(f"{self.engine_name} stream lost: {type(exc).__name__}",
-                                                 code="STREAM_LOST", category="network_timeout", retryable=True))
-                attempts, response = reconnected
-                continue
-            finally:
-                if self._stream is response:
-                    self._stream = None
-            await response.aclose()
-            break
+                return finish(failure=_error(f"{self.engine_name} request failed: {type(exc).__name__}",
+                                             code=type(exc).__name__, category="server_unavailable", retryable=True))
 
-        if self._abort_timer is not None:
-            self._abort_timer.cancel()
-            self._abort_timer = None
-        await self._publish_checkpoint(self._checkpoint_data(), reason=CheckpointReason.TURN_COMPLETED)
-        return finish(aborted=turn.abort_requested and state.status != "completed" and not turn.stop_requested,
-                      stopped=turn.stop_requested and state.status != "completed")
+            # The engine accepted the HTTP request (2xx stream opened); consume the one-shot role prompt
+            # unless the stream immediately reports ENGINE_BUSY without running anything.
+            self._system_prompt = ""
 
-    async def _reconnect(self, attempts: int) -> tuple[int, httpx.Response] | None:
+            replayed_terminal = False
+            while True:
+                self._stream = response
+                self._stream_turn_id = turn.turn_id
+                try:
+                    async for name, data in self._events(response):
+                        attempts = 0
+                        if name == "start" and data.get("taskId"):
+                            self._task_id = str(data["taskId"])
+                            self._task_started.set()
+                            if turn.abort_requested:
+                                await self._cancel_task()  # abort arrived before the task id
+                        if name == "ask_user":
+                            if not await self._handle_ask(turn, state, data):
+                                await self._cancel_task()
+                            continue
+                        content_key = self._current_event_id
+                        if content_key is None or content_key not in full_content_events:
+                            if await self._preserve_full_content(turn, name, data, full_content_budget) and content_key:
+                                full_content_events.add(content_key)
+                        for mapped in state.consume(name, data):
+                            payload = mapped.payload
+                            if isinstance(payload, FileFetch):
+                                payload = await self._deliver_file(turn, payload)
+                                if payload is None:
+                                    continue
+                            await self._emit(payload, turn=turn, item_id=mapped.item_id)
+                        if name == "done":
+                            break
+                    if state.status is None:
+                        raise _StreamBroken("stream closed before done")
+                except Exception as exc:  # noqa: BLE001 - every stream failure takes the same path
+                    await response.aclose()
+                    if turn.abort_requested:
+                        return finish(aborted=not turn.stop_requested, stopped=turn.stop_requested)
+                    if not isinstance(exc, (httpx.HTTPError, httpx.StreamError, _StreamBroken)):
+                        raise
+                    logger.info("deepanalyze stream interrupted (%s), task=%s", type(exc).__name__, self._task_id)
+                    snapshot = await self._task_snapshot()
+                    status = snapshot["status"] if snapshot else None
+                    if status in {"completed", "failed", "cancelled"}:
+                        if not replayed_terminal and self._task_id:
+                            replayed = await self._open_reconnect_once()
+                            if replayed is not None:
+                                replayed_terminal = True
+                                response = replayed
+                                continue
+                        if status == "completed":
+                            if not await self._reconcile_completed_snapshot(turn, state, snapshot):
+                                return finish(failure=_error(
+                                    f"{self.engine_name} stream ended before final output could be recovered",
+                                    code="STREAM_INCOMPLETE", category="network_timeout", retryable=False,
+                                ))
+                        elif status == "failed" and state.error is None:
+                            snap_error = snapshot.get("error") if snapshot else None
+                            if isinstance(snap_error, str) and snap_error.strip():
+                                state.error = _error(snap_error.strip(), code="TASK_FAILED", category="sdk_error")
+                        state.status = state.status or status
+                        break
+                    reconnected = await self._reconnect(turn, attempts)
+                    if reconnected is None:
+                        if turn.abort_requested:
+                            return finish(aborted=not turn.stop_requested, stopped=turn.stop_requested)
+                        return finish(failure=_error(f"{self.engine_name} stream lost: {type(exc).__name__}",
+                                                     code="STREAM_LOST", category="network_timeout", retryable=True))
+                    attempts, response = reconnected
+                    continue
+                finally:
+                    if self._stream is response:
+                        self._stream = None
+                        self._stream_turn_id = None
+                await response.aclose()
+                break
+
+            if prompt_for_run and self._is_unaccepted_stream_busy(state):
+                # Stream-level ENGINE_BUSY before any execution: engine did not accept the turn into history.
+                self._system_prompt = prompt_for_run
+
+            await self._publish_checkpoint(self._checkpoint_data(), reason=CheckpointReason.TURN_COMPLETED)
+            return finish(aborted=turn.abort_requested and state.status != "completed" and not turn.stop_requested,
+                          stopped=turn.stop_requested and state.status != "completed")
+        finally:
+            self._cancel_abort_timer()
+
+    async def _reconnect(self, turn: PendingTurn, attempts: int) -> tuple[int, httpx.Response] | None:
         """Reopen the task stream from the last event id, with backoff."""
 
         while self._task_id and attempts < self._config.reconnect_max_attempts:
             attempts += 1
-            await asyncio.sleep(self._config.reconnect_backoff_s * attempts)
+            if not await self._wait_for_retry_or_abort(turn, self._config.reconnect_backoff_s * attempts):
+                return None
+            if turn.abort_requested:
+                return None
             try:
                 return attempts, await self._open_reconnect()
             except httpx.HTTPError:
                 logger.info("deepanalyze reconnect attempt %s failed", attempts)
         return None
 
-    async def _task_status(self) -> str | None:
+    async def _open_reconnect_once(self) -> httpx.Response | None:
+        """Try one immediate replay from ``Last-Event-ID`` for a task already in a terminal state."""
+        if not self._task_id:
+            return None
+        try:
+            return await self._open_reconnect()
+        except httpx.HTTPError:
+            logger.info("deepanalyze terminal stream replay failed for task=%s", self._task_id)
+            return None
+
+    async def _reconcile_completed_snapshot(
+        self, turn: PendingTurn, state: DaTurnState, snapshot: dict[str, Any] | None,
+    ) -> bool:
+        """Confirm or repair final answer from the status snapshot after replay could not reach ``done``."""
+        if state.final_output is not None:
+            return True
+        if snapshot is None:
+            return False
+        if "output" in snapshot and isinstance(snapshot["output"], str):
+            output = snapshot["output"]
+            state.final_output = output
+            emitted = "".join(state.answer)
+            if output and output != emitted:
+                await self._emit(OutputEvent(
+                    output_id=state.output_id("a"), kind=OutputKind.TEXT, content=output,
+                    operation=OutputOperation.SNAPSHOT, channel=OutputChannel.ANSWER,
+                ), turn=turn)
+            return True
+        last_event_id = snapshot.get("lastEventId")
+        if isinstance(last_event_id, str) and last_event_id and self._last_event_id == last_event_id:
+            return True
+        return False
+
+    async def _task_snapshot(self) -> dict[str, Any] | None:
         if self._http is None or not self._task_id:
             return None
         try:
             resp = await self._http.get(f"{API}/status/{self._task_id}")
             if resp.status_code >= 400:
                 return None
-            return str(resp.json().get("status") or "") or None
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                return None
+            status = str(payload.get("status") or "") or None
+            if status is None:
+                return None
+            result: dict[str, Any] = {"status": status}
+            for key in ("output", "error", "lastEventId"):
+                if key in payload:
+                    result[key] = payload[key]
+            return result
         except (httpx.HTTPError, ValueError):
             return None
+
+    async def _task_status(self) -> str | None:
+        snapshot = await self._task_snapshot()
+        return snapshot["status"] if snapshot else None
 
     async def _preserve_full_content(
         self, turn: PendingTurn, event: str, data: dict[str, Any], budget: dict[str, int],
@@ -1065,14 +1281,18 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             raise RuntimeError(f"{self.engine_name} rejected the steering input")
 
     async def _interrupt_turn(self, turn: PendingTurn, mode: AbortMode) -> None:
-        _ = turn, mode
+        _ = mode
+        abort_event = self._abort_events.get(turn.turn_id)
+        if abort_event is not None:
+            abort_event.set()
         await self._cancel_task()
+        target_turn_id = turn.turn_id
 
         async def _deadline() -> None:
             await asyncio.sleep(self._config.abort_wait_s)
-            stream = self._stream
-            if stream is not None:
-                await stream.aclose()
+            if self._stream_turn_id == target_turn_id and self._stream is not None:
+                await self._stream.aclose()
 
-        if self._abort_timer is None or self._abort_timer.done():
+        self._cancel_abort_timer()
+        if turn.turn_id in self._abort_events:
             self._abort_timer = asyncio.create_task(_deadline(), name="deepanalyze_abort_deadline")
