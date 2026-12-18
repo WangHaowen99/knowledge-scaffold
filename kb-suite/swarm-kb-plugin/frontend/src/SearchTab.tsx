@@ -6,7 +6,7 @@ import SchemaForm, { schemaDefaults } from './SchemaForm';
 import { has, offers, useKbScope, type JsonSchema } from './backend';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
-import { canOpenOriginal, hitSources, readableHits } from './permissions';
+import { canOpenOriginal, hitSources, isManagedBackend, readableHits } from './permissions';
 import { locatorText, typeTag } from './format';
 import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
 import { accessDenied, rpc } from './rpc';
@@ -657,7 +657,7 @@ export default function SearchTab({
       notify(errorText(err), true);
     }
   }, [kb.id, hits, removeHits, notify]);
-  usePolling(recheck, 15000, rpc.enterprise && kb.backend?.id === 'dap' && Boolean(hits?.length) && !busy);
+  usePolling(recheck, 15000, rpc.enterprise && isManagedBackend(kb) && Boolean(hits?.length) && !busy);
 
   const run = useCallback(async () => {
     if (!query.trim()) return;
