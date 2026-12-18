@@ -9,6 +9,7 @@ COPY dependencies /opt/baseline/dependencies
 RUN --mount=type=bind,from=enterprise-sources,target=/archives python pinned_sources.py
 
 FROM ${NATIVE_IMAGE} AS providers
+ARG UV_DEFAULT_INDEX
 USER root
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system pytest pytest-asyncio
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
