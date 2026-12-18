@@ -11,13 +11,13 @@
 
 在 `kb-suite/deploy/compose` 下操作。准备 [企业版外部部署包、企业账号和模型配置](README.md)，使用支持 `configs.content`、`!reset` 和 `up --wait` 的 Docker Compose。外部部署包需提供已初始化的企业数据库、管理端及用户端发布端口。执行端和用户端从固定源码构建。模型地址和凭据由仓库外的 `secrets.env` 提供。初次启用请用独立项目、空授权卷及合成数据。在已有部署启用前先备份数据库、记录原镜像和配置。不要同时启动占用相同项目或端口的两套环境。
 
-1. 在 `$KBS_SECRETS_DIR/enterprise-start.json` 中保留原有部署包路径，增加后端选择。例如仅启用 DA 时使用以下内容。
+1. 在 `$KBS_SECRETS_DIR/enterprise-start.json` 中保留原有部署包路径，增加后端选择。以下示例同时启用 DA 和 WeKnora。
 
 ```json
-{"bundle":"enterprise","knowledge_backends":["dap"]}
+{"bundle":"enterprise","knowledge_backends":["dap","weknora"]}
 ```
 
-2. 可选值为 `["dap"]`、`["ojw"]`、`["dap","ojw"]`。双后端优先 DA，OJW 保持只读。启用后不拉起 WeKnora，无需其环境文件。旧部署未设置该字段且没有 `enterprise-authz.env` 时保留 #732 原行为。空数组、未知后端或只有权限凭据而缺少后端选择会停止启动。
+2. 从 `dap`、`weknora`、`ojw` 中任选一个或多个，不能重复。只用 WeKnora 时填 `["weknora"]`。网关按 DA、WeKnora、OJW 的顺序选择第一个已启用的后端作为默认后端。DA 和 WeKnora 由平台管理，OJW 始终只读。空数组、未知后端或已有 `enterprise-authz.env` 却未指定后端都会阻止启动。旧部署两项都没有时保留原有行为。
 3. 运行以下命令。初始化只补齐缺项，服务密钥保存在仓库外，禁止提交。已有数据库沿用其原密码。按 [RC2 镜像核验说明](README.md) 先验收带权限补丁的三个管理镜像并更新部署副本的 `dependencies/control-plane/images.json`。原生镜像的 ID 不能用于已打补丁的镜像。启动脚本会在启动前和启动后分别核验本机镜像与实际容器，发现不一致就停止。
 
 ```bash
@@ -27,7 +27,7 @@
 ```
 
 4. `up` 自动计划缺失的标准镜像。修改源码或补丁后主动运行 `./kbsuite.sh build-enterprise-authz` 重建 Identity、Manager、权限服务和网关，运行 `./kbsuite.sh build-enterprise-plugins` 重建执行端、知识插件和用户端，然后再执行 `up`。两项构建都沿用 !746 的固定版本。管理面使用 [control-plane](dependencies/control-plane/BASE)，执行端使用 [agent-runtime](dependencies/agent-runtime/BASE)。管理镜像使用上游 Dockerfile 和 [管理补丁装配脚本](prepare_manager.py)。镜像默认使用独立的 `knowledge` 标签。自定义标签请提前构建。原生包若挂载自己的 Manager Nginx 模板，请确保已合入[同源配置](patches/manager-web/README.md)。
-5. 启动过程先检查两个项目的网络、挂载和密钥，再启动身份服务、权限数据库、迁移、OpenFGA、授权服务和管理页。首次启动 DA 会初始化表、模型、自动处理和中文检索。已有模型的数据库保留原配置。网关在 `enforce` 模式下启动，使用独立网关状态卷。切换后端前先按旧配置运行 `./kbsuite.sh stop`，再修改选择并启动，避免遗留运行中的后端。停止不会删除卷。
+5. 启动过程先检查两个项目的网络、挂载和密钥，再启动身份服务、权限数据库、迁移、OpenFGA、授权服务和管理页。首次启动 DA 会初始化表、模型、自动处理和中文检索。已有模型的数据库保留原配置。WeKnora 的初始化见[接入 WeKnora](#接入-weknora)。网关使用 `enforce` 模式和独立状态卷。切换后端前先按旧配置运行 `./kbsuite.sh stop`，再修改后端列表、重跑 `bootstrap-enterprise-authz` 并启动，避免遗留运行中的后端。停止不会删除卷。
 6. 在 Manager 检查「知识权限管理」和角色分配，在 Swarm 核对组织切换、授权、检索和下载，按下文的步骤复验。回退时先停止本次部署，恢复升级前匹配的镜像、配置与卷。升级前没有归属登记的库仍需人工确认。请勿把旧数据库直接当作新的授权数据源。
 
 维护补丁时更新 [PATCHES.md](PATCHES.md)。在 Compose 目录运行 `python3 -m pytest -q tests` 对照台账、基线和部署行为。确认上游版本原生覆盖后，按台账逐份移除补丁并保留回归用例。
@@ -45,7 +45,7 @@ python3 swarm/enterprise/prepare_manager.py --archives "$work/archives" --checko
 
 2. 重新构建或安装三个组件。按 [Manager 集成说明](patches/manager-web/README.md) 配置同源代理与角色。Identity 新增内部只读接口 `POST /v1/internal/knowledge/members`，只供授权服务和管理服务访问。在外部入口禁止转发该路径。只提交一个组织及 1 到 128 个候选用户 ID，返回有效在组用户的 ID 和状态。未配置服务密钥时接口拒绝请求。不要把服务密钥交给浏览器或写入日志。
 3. 用独立卷启动 [企业授权服务](../../../../../authz/deploy/compose.yaml) 和 PostgreSQL、OpenFGA。不要共用个人版的授权数据库。授权服务启动时执行数据库迁移并检查模式。配置独立的 access、admin 两类密钥，使用受保护的网络连接。
-4. 按 [企业构建说明](README.md) 构建执行镜像和用户 Web。执行镜像应用插件补丁，用户 Web 应用知识库发现补丁。网关启用可信委托和企业授权。仅登记需要的 OJW 或 DA 后端，按后端分配唯一的 ID 前缀。持久化企业专用状态目录，避免复用旧网关数据库。
+4. 按 [企业构建说明](README.md) 构建执行镜像和用户 Web。执行镜像应用插件补丁，用户 Web 应用知识库发现补丁。网关启用可信委托和企业授权。在 `enterprise-backends.json` 中只登记已启用的后端，DA、WeKnora、OJW 的前缀分别为 `dap_`、`wk_`、`ojw_`。持久化企业专用状态目录，避免复用旧网关数据库。
 5. 部署 [管理服务](../../../../service/authz-admin/README.md) 和 Manager Web。将 `/admin/authz/` 转发到管理服务，使用 HTTPS 同源页面和受信代理。使用 `platform_admin` 或显式指定的知识管理角色识别平台管理员。给只管理部分资源的用户分配 `scope=user` 的 `knowledge:read` 入口，再由平台知识管理员指派组织范围、由组织知识管理员指派 DA 空间范围。请勿使用 admin 范围角色代替入口权限。
 
 ## 配置对应关系
@@ -54,14 +54,23 @@ python3 swarm/enterprise/prepare_manager.py --archives "$work/archives" --checko
 | --- | --- | --- |
 | Identity | `IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY` | 只读成员核验密钥。与下面两个 membership 配置使用同一份服务凭据 |
 | authz | `AUTHZ_ENTERPRISE=true`、`AUTHZ_IDENTITY_URL`、`AUTHZ_MEMBERSHIP_KEY` | Identity 根地址不含 /v1。企业模式缺少有效配置会阻止启动 |
+| authz | `AUTHZ_ENABLED_BACKENDS` | 启动器把 `knowledge_backends` 用逗号连接后注入，例如 `dap,weknora`。只为启用的后端创建默认空间并显示空间和知识库 |
 | authz | `AUTHZ_KEYS` | `gateway=AUTHZ_ACCESS_KEY:access;admin=AUTHZ_ADMIN_KEY:admin`。两个环境变量分别注入不同凭据 |
 | kb-gateway | `KBGW_ENTERPRISE=true`、`KBGW_AUTHZ_MODE=enforce`、`KBGW_AUTHZ_URL`、`KBGW_AUTHZ_KEY` | 指向企业 authz，使用 access 密钥 |
 | kb-gateway | `KBGW_TRUST_MODE=required`、`KBGW_TRUST_JWKS_URL` | 指向企业 web-server 的公钥集。签发者和受众与企业委托一致 |
 | kb-gateway | `KBGW_BACKENDS_FILE`、`KBGW_KEYS`、`KBGW_STATE_DIR` | 后端前缀、插件密钥和任务绑定见 [网关说明](../../../../service/kb-gateway/README.md) |
 | authz-admin | `AUTHZ_ADMIN_ENTERPRISE=true`、`AUTHZ_ADMIN_MANAGER_URL`、`AUTHZ_ADMIN_IDENTITY_URL`、`AUTHZ_ADMIN_MEMBERSHIP_KEY` | 以管理面会话核验身份及入口权限。受限账号通过内部接口核验授权候选人 |
 | authz-admin | `AUTHZ_ADMIN_AUTHZ_URL`、`AUTHZ_ADMIN_AUTHZ_ADMIN_KEY`、`AUTHZ_ADMIN_PLATFORM_ROLE_IDS` | 指向企业 authz，使用 admin 密钥。上游预置平台角色可填 `platform_admin` |
+| authz-admin | `AUTHZ_ADMIN_WEKNORA_ADAPTER_URL`、`AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY` | 仅启用 WeKnora 时注入。通过默认网络访问 `weknora-adapter:8080`，使用与 `KBGW_WEKNORA_ADAPTER_KEY` 相同的普通适配器密钥 |
 
 `off` 和 `shadow` 仍要求有效企业委托及组织成员资格。它们只使用本地已登记的私有库所有权决定是否可读。切换模式前核对资源归属。停机回退时恢复对应镜像和独立数据卷，不能把企业请求转给个人版服务。
+
+## 接入 WeKnora
+
+1. 先选中 `weknora`，再运行 `bootstrap-enterprise-authz`。脚本在 `gateway.env` 中补齐普通适配器密钥，在 `weknora.env` 中生成数据库、Redis、应用和服务账号所需的凭据。未选中时不需要 `weknora.env`，管理页也不显示「WeKnora 模型」。
+2. 首次 `up` 使用独立的 WeKnora 实例。脚本创建服务账号，生成一个全权限 `WEKNORA_API_KEY`，注册 Chat 和 Embedding 模型，将密钥、`WEKNORA_CHAT_MODEL_ID` 和 `WEKNORA_EMBEDDING_MODEL_ID` 写入 `weknora.env`。模型地址和密钥默认取自 `secrets.env` 的 `KBS_LLM_BASE_URL` 和 `KBS_LLM_API_KEY`。脚本写入 `WEKNORA_DISABLE_REGISTRATION=true` 关闭自助注册，重新加载应用配置，再启动适配器。重试会复用已有密钥和模型 ID。不要把全权限密钥交给管理页或网关。
+3. 网关登记 `weknora`，设置 `id_prefix` 为 `wk_`、`authz` 为 `true`。平台 `authz` 统一管理空间、建库和内容权限。企业编排忽略 `weknora-authz.env`，强制关闭旧版只读权限同步和多租户密钥通道。适配器只在内部网络提供服务。
+4. 平台知识管理员在 Manager 的「知识权限管理 → WeKnora 模型」配置 Chat 和 Embedding 模型，分别测试连通性。分块和 Wiki 仍按知识库配置。在工作台建库并上传合成资料，核对授权前后检索、下载和撤权结果。
 
 ## 接入 DA 知识管线
 
@@ -80,7 +89,8 @@ python3 swarm/enterprise/prepare_manager.py --archives "$work/archives" --checko
 | 管理入口 | 可操作范围 |
 | --- | --- |
 | 知识库授权 | 选择组织、空间和库。按成员或授权组分配、变更和移除管理员授权。三级知识管理员均可在管理范围内逐条收回所有者共享。「查个人权限」列出整库动作、组路径和可建库空间。单篇例外单独判定 |
-| 知识空间 | 平台或组织管理员维护 DA 空间，空间管理员仅设置受管空间的建库范围 |
+| 知识空间 | 平台或组织管理员维护 DA 和 WeKnora 空间，空间管理员仅设置受管空间的建库范围 |
+| WeKnora 模型 | 仅启用 WeKnora 时向平台知识管理员开放 |
 | 知识角色 | 平台维护通用模板，组织可复制模板或自建角色。分配时保存角色 ID 与版本。编辑不改变旧授权，停用收回该角色各版本授权，重新启用须重新分配 |
 | 授权组 | 平台或组织管理员维护本组织成员和子组。移出组后失去该路径的授权，其他授权仍有效 |
 | 共享策略 | 初始关闭所有者共享。组织设置接收对象、权限点和可用角色。空间可继承或收窄。先预览影响，再确认保存。共享变化后需重新预览 |

@@ -58,6 +58,13 @@ python3 -B migrate_plugins.py --source "$repos/plugins" \
 | kb-gateway | 28320 | 企业模式、`KBGW_TRUST_MODE=required`、`KBGW_AUTHZ_MODE=enforce`，仅登记 `dap`，前缀 `dap_`，`authz: true` |
 | DA 适配器、引擎、模型服务 | 28322、28325、28328 | 独立 DA 数据库，开启自动处理 |
 
+### 可选接入 WeKnora
+
+1. 按[接入 WeKnora](knowledge-authz.md#接入-weknora)准备独立实例、单个全权限 API 密钥和两个模型 ID，关闭自助注册。单机运行的 `weknora-adapter` 只监听回环地址。设置 `WEKNORA_ID_PREFIX=wk_` 和 `WEKNORA_AUTHZ_SYNC_ENABLED=false`，不加载 `weknora-authz.env`。清空 `WEKNORA_TENANT_KEYS`、`WEKNORA_ADMIN_TENANT_KEYS` 和 `WEKNORA_AUTHZ_ADMIN_KEY`。
+2. 在 `authz` 设置 `AUTHZ_ENABLED_BACKENDS=dap,weknora`。只用 WeKnora 时填 `weknora`，只用上表的 DA 时填 `dap`。网关的 `KBGW_BACKENDS_FILE` 指向 `enterprise-backends.json`，后端列表与授权服务保持一致。
+3. 在该文件的 `backends` 数组中登记 `id` 为 `weknora` 的条目。`id_prefix` 填 `wk_`，`base_url` 填适配器的本机地址，`credential_env` 填 `KBGW_WEKNORA_ADAPTER_KEY`，`authz` 设为 `true`。只保留一个 `default: true`，有 DA 时默认用 DA，否则优先用 WeKnora。
+4. 在 `authz-admin` 将 `AUTHZ_ADMIN_WEKNORA_ADAPTER_URL` 设为上一步的地址。`AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY`、网关的 `KBGW_WEKNORA_ADAPTER_KEY` 和适配器的 `WEKNORA_ADAPTER_KEY` 共用普通适配器密钥。平台知识管理员在 Manager 的「知识权限管理 → WeKnora 模型」测试 Chat 和 Embedding 连通性。
+
 ## 3. 启动与绑定
 
 下列每条命令单独启动一个组件或执行一次初始化。由服务管理器或独立终端运行，保留相同的 `LITE_WORK` 与 `LITE_PYTHON`。在对应进程的私有环境里提供配置，不把口令写进仓库或启动参数。

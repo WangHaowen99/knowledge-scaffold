@@ -8,6 +8,7 @@
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
 #   ./kbsuite.sh build-enterprise  build identity, management, execution and both web interfaces
+#   ./kbsuite.sh bootstrap-enterprise-authz  prepare credentials for an external knowledge permission bundle
 #   ./kbsuite.sh build-manager     build the management backend and console only
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
@@ -90,6 +91,10 @@ gen_env() {
   for var in "$@"; do
     if ! grep -q "^$var=." "$file"; then
       value="$(openssl rand -hex 16)"
+      # Match the account password complexity used by the built-in installer.
+      if [ "$cmd" = bootstrap-enterprise-authz ] && [ "$var" = WEKNORA_ADMIN_PASSWORD ]; then
+        value="Aa1!${value}"
+      fi
       printf '%s=%s\n' "$var" "$value" >>"$file"
     fi
   done
@@ -217,6 +222,11 @@ bootstrap() {
   gen_env keys.env KBS_PLUGIN_KEY KBS_MCP_KEY KBS_DA_KEY
 }
 
+bootstrap_weknora() {
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
+  gen_env weknora.env WEKNORA_DB_PASSWORD WEKNORA_REDIS_PASSWORD WEKNORA_AES_KEY WEKNORA_JWT_SECRET WEKNORA_ADMIN_PASSWORD
+}
+
 # Only the retired services in this Compose project are removed on upgrade.
 # Leave named volumes and other profiles alone.
 retire_old_backend() {
@@ -242,6 +252,10 @@ load_sources() {
 
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
+python_bin="${PYTHON:-python3}"
+if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
+  python_bin=python
+fi
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
@@ -250,10 +264,6 @@ case "$cmd" in
       [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
       if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
         echo "Unexpected argument for $cmd" >&2; exit 1
-      fi
-      python_bin="${PYTHON:-python3}"
-      if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
-        python_bin=python
       fi
       export PYTHON="$python_bin"
       [ "$cmd" != down ] || cmd=stop
@@ -454,8 +464,7 @@ build_gateway() {
 
 up_weknora() {
   require_secrets
-  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
-  gen_env weknora.env WEKNORA_DB_PASSWORD WEKNORA_REDIS_PASSWORD WEKNORA_AES_KEY WEKNORA_JWT_SECRET WEKNORA_ADMIN_PASSWORD
+  bootstrap_weknora
   compose --profile weknora up -d weknora-postgres weknora-redis weknora-docreader weknora-app
   wait_healthy weknora-app
   (
@@ -620,11 +629,18 @@ case "$cmd" in
   build-enterprise-plugins) KBS_BUILD_TARGETS="execution user-web" ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
   build-enterprise-authz) build_enterprise_authz ;;
   bootstrap-enterprise-authz)
+    backends=""
+    if [ -f "$KBS_SECRETS_DIR/enterprise-start.json" ]; then
+      backends="$("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR" knowledge-backends)"
+    fi
     mkdir -p "$KBS_SECRETS_DIR"
     bootstrap
     gen_env enterprise-authz.env AUTHZ_DB_PASSWORD AUTHZ_MEMBERSHIP_KEY AUTHZ_ACCESS_KEY AUTHZ_ADMIN_KEY
     gen_env da-platform.env DAP_DB_PASSWORD
     gen_env gateway.env KBGW_DAP_ADAPTER_KEY KBGW_OJW_ADAPTER_KEY
+    if [[ ",$backends," == *,weknora,* ]]; then
+      bootstrap_weknora
+    fi
     ;;
   build-swarm-dev) echo 'Personal development builds retired; use ./kbsuite.sh build-enterprise.' >&2; exit 1 ;;
   up)
