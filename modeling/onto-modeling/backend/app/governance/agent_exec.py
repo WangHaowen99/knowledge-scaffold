@@ -4,7 +4,7 @@
 两种用法（由 bin/ 下的两个薄壳选择）：
 
 - `cli`：Claude 引擎的 CLI 入口（SDK 的 cli_path 指向 bin/onto-agent-cli）。环境里只留运行 CLI 必需的
-  变量与模型网关配置，去掉后端的 ONTO_WEB_*、JWT、管理令牌等；再设 CLAUDE_CODE_SHELL_PREFIX，
+  变量与模型网关配置，后端 ONTO_WEB_* 只放行无凭据的脚本验证网关；再设 CLAUDE_CODE_SHELL_PREFIX，
   让 CLI 里 agent 执行的每条 bash、每个 hook 都经下面的 `shell` 再筛一次；
 - `shell`：agent 执行的 bash 命令（Claude 的 shell 前缀、Jiuwen 的命令执行）。只给最小环境，凭据类
   变量（含模型 Key）一律不带。
@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sys
+from urllib.parse import urlsplit
 
 # 两种模式都保留的基础变量
 BASE_KEEP = frozenset({
@@ -37,6 +38,7 @@ SHELL_PREFIXES = ("CLAUDE_", "GIT_", "ONTO_RUN_")
 # 凭据类变量名：bash 环境里一律不带（模型 Key、令牌、口令、cookie……）
 SECRET_NAME = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH|SESSION_ID)")
 _USERINFO_URL = re.compile(r"://[^/@\s]+@")
+SANDBOX_GATEWAY_ENV = "ONTO_WEB_SANDBOX_GATEWAY_URL"
 
 # 包装器自己用的控制变量：读完就从环境里去掉
 REAL_CLI_ENV = "ONTO_AGENT_REAL_CLI"
@@ -51,17 +53,31 @@ def _base(name: str) -> bool:
     return name in BASE_KEEP or name.startswith(BASE_PREFIXES)
 
 
+def sandbox_env(env) -> dict[str, str]:
+    value = (env.get(SANDBOX_GATEWAY_ENV) or "").strip()
+    if not value or _USERINFO_URL.search(value) or any(char.isspace() for char in value):
+        return {}
+    try:
+        url = urlsplit(value)
+        if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+                or url.port == 0 or url.query or url.fragment):
+            return {}
+    except ValueError:
+        return {}
+    return {SANDBOX_GATEWAY_ENV: value}
+
+
 def cli_env(env: dict[str, str]) -> dict[str, str]:
     """CLI 进程的环境：基础变量 + 模型网关配置 + CLI 开关。"""
     return {
         name: value for name, value in env.items()
         if name not in CONTROL and (_base(name) or name in CLI_KEEP or name.startswith(CLI_PREFIXES))
-    }
+    } | sandbox_env(env)
 
 
 def shell_env(env: dict[str, str]) -> dict[str, str]:
     """agent 执行的 bash 的环境：基础变量 + 非密钥的 CLAUDE_* / GIT_*；凭据类变量一律去掉。"""
-    result = {}
+    result = sandbox_env(env)
     for name, value in env.items():
         if name in CONTROL or SECRET_NAME.search(name):
             continue

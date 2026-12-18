@@ -54,7 +54,7 @@ def _agent_ids() -> tuple[int, int] | None:
 
 
 def _control_env() -> dict[str, str]:
-    env = {"ONTO_AGENT_PYTHON": sys.executable}
+    env = {"ONTO_AGENT_PYTHON": sys.executable, **agent_exec.sandbox_env(os.environ)}
     if agent_user():
         env[agent_exec.AGENT_USER_ENV] = agent_user()
     return env

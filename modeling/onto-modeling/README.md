@@ -149,7 +149,7 @@ cd backend && ONTO_WEB_AUTH_URL=http://127.0.0.1:5056 ONTO_WEB_AUTH_ISSUER=http:
 ```
 
 - 打开 `http://127.0.0.1:8100`，用 `admin` 和初始密码登录；模型网关在「系统设置 → 模型接入」或 `.env` 里配。
-- 脚本验证与脚本节点要沙箱网关（`ONTO_WEB_SANDBOX_GATEWAY_URL`），本机没有时这两项报沙箱不可用，其余不受影响；
+- 脚本验证与脚本节点使用 `ONTO_WEB_SANDBOX_GATEWAY_URL`。助手只接收不带账号、口令、查询参数或片段的 HTTP(S) 网关地址。网关不可用时，脚本验证标记为本地执行，脚本节点报不可用；
   要全套（含网关）用 `docker compose up --build`。
 - PDF、Word、Excel 转文本要连接器网关（`ONTO_WEB_CONNECTOR_GATEWAY_URL`，ADR-0073），本机没有时这些资料停在「等待转换」；
   本机单独起网关：`cd backend && pip install -r connector-requirements.txt && ONTO_CONNECTOR_CONVERTERS_DIR=../assets/packs

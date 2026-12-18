@@ -88,7 +88,17 @@ def test_cli_env_keeps_model_gateway_but_not_backend_secrets():
                 "SOME_SERVICE_PASSWORD", "ONTO_WEB_DATA_DIR", agent_exec.REAL_CLI_ENV} & set(clean)
 
 
-def test_shell_shim_runs_command_with_minimal_env():
+@pytest.mark.parametrize("value", [proxy_url(), "https://example.org/?token=synthetic", "https://[", "unix:///tmp/demo"])
+def test_gateway_must_be_a_credential_free_http_endpoint(value, monkeypatch):
+    name = agent_exec.SANDBOX_GATEWAY_ENV
+    monkeypatch.setenv(name, value)
+    assert name not in agent_exec.cli_env({name: value})
+    assert name not in agent_exec.shell_env({name: value})
+    assert name not in agent_identity.jiuwen_env({"LANG": "C"})
+
+
+def test_shell_shim_runs_command_with_minimal_env(monkeypatch):
+    monkeypatch.delenv(agent_exec.SANDBOX_GATEWAY_ENV, raising=False)
     result = proc.run(
         [str(agent_identity.SHELL_SHIM), "env"], capture_output=True, text=True, timeout=30,
         env={**os.environ, **SECRET_ENV, "ONTO_AGENT_PYTHON": sys.executable},
@@ -110,13 +120,17 @@ def test_shell_shim_runs_bash_syntax():
     assert result.stdout.strip() == "--scope global --scope a --scope b"
 
 
-def test_claude_cli_wrapper_hands_cli_only_gateway_env_and_shell_prefix(tmp_path):
+def test_claude_cli_wrapper_hands_cli_only_gateway_env_and_shell_prefix(tmp_path, monkeypatch):
     """SDK 起 CLI 时并进后端的完整环境；包装之后 CLI 只拿到模型网关配置，bash 前缀指向 shell 包装。"""
+    gateway = "https://service.example.net/verify"
+    monkeypatch.setenv(agent_exec.SANDBOX_GATEWAY_ENV, gateway)
     fake_cli = tmp_path / "fake-claude"
     fake_cli.write_text("#!/bin/sh\nenv\n", encoding="utf-8")
     fake_cli.chmod(0o755)
     options = agent_identity.claude_options({"ANTHROPIC_API_KEY": "synthetic-anthropic-key"})
     assert options["cli_path"] == str(agent_identity.CLI_SHIM)
+    assert options["env"][agent_exec.SANDBOX_GATEWAY_ENV] == gateway
+    assert agent_identity.jiuwen_env({"LANG": "C"})[agent_exec.SANDBOX_GATEWAY_ENV] == gateway
     env = {**os.environ, **SECRET_ENV, **options["env"], agent_exec.REAL_CLI_ENV: str(fake_cli)}
     result = proc.run([options["cli_path"], "--version"], capture_output=True, text=True, timeout=30, env=env)
     assert result.returncode == 0, result.stderr
@@ -130,6 +144,7 @@ def test_claude_cli_wrapper_hands_cli_only_gateway_env_and_shell_prefix(tmp_path
     prefixed = proc.run([cli_env["CLAUDE_CODE_SHELL_PREFIX"], "env"], capture_output=True, text=True,
                         timeout=30, env=cli_env)
     assert prefixed.returncode == 0, prefixed.stderr
+    assert f"{agent_exec.SANDBOX_GATEWAY_ENV}={gateway}" in prefixed.stdout.splitlines()
     assert not _env_names(prefixed.stdout) & CREDENTIAL_NAMES
 
 
