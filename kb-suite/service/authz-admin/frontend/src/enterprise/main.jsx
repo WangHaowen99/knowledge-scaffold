@@ -1,7 +1,7 @@
 import { Alert, Button, Select, Spin, message } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderApp } from '../bootstrap.jsx';
-import { ACCESS_KEY, ROLE, errorText, requestManagement, resourceNames } from './management.js';
+import { ACCESS_KEY, ROLE, errorText, isManagedBackend, requestManagement, resourceNames } from './management.js';
 import { Theme } from './Controls.jsx';
 import { libraryScope } from './overview.js';
 import Icon from './Icon.jsx';
@@ -11,6 +11,7 @@ import Roles from './Roles.jsx';
 import Sharing from './Sharing.jsx';
 import Administrators from './Administrators.jsx';
 import Activity from './Activity.jsx';
+import WeKnoraModels from './WeKnoraModels.jsx';
 import './styles.css';
 
 const pages = {
@@ -20,16 +21,17 @@ const pages = {
   groups: ['授权组', 'UsersRound', Groups],
   policy: ['共享策略', 'SlidersHorizontal', Sharing],
   scopes: ['管理范围', 'UserRound', Administrators],
+  models: ['WeKnora 模型', 'Cpu', WeKnoraModels],
   events: ['操作审计', 'ListChecks', Activity],
 };
-const sections = { 资源管理: ['libraries', 'spaces'], 权限设置: ['roles', 'groups', 'policy'], 管理与审计: ['scopes', 'events'] };
+const sections = { 资源管理: ['libraries', 'spaces'], 权限设置: ['roles', 'groups', 'policy'], 管理与审计: ['scopes', 'models', 'events'] };
 
 function Workspace({ data, page, navigate, busy, change, denied }) {
   const names = useMemo(() => resourceNames(data), [data]);
   const [spaceId, setSpaceId] = useState();
   const [selection, setSelection] = useState({});
   const space = data.spaces.find((s) => s.space_id === spaceId)
-    || data.spaces.find((s) => s.backend_id === 'dap' && data.kbs.some((k) => k.space_id === s.space_id))
+    || data.spaces.find((s) => isManagedBackend(s.backend_id) && data.kbs.some((k) => k.space_id === s.space_id))
     || data.spaces[0];
   const scope = useMemo(() => libraryScope(data, selection), [data, selection]);
   const selectSpaces = (spaces) => {
@@ -132,18 +134,24 @@ function Management() {
   const tenants = data?.tenants || [];
   const ready = data?.tenant_id && Object.hasOwn(ROLE, data.scope)
     && (data.scope !== 'space' || data.spaces.length > 0);
-  const unavailable = error?.noScope || (data && !ready && (data.tenant_id || !tenants.length));
+  const canConfigure = data?.scope === 'platform' && data.weknora_settings_enabled;
+  const showModels = canConfigure && (page === 'models' || !tenants.length);
+  const activePage = showModels ? 'models' : page === 'models' ? 'libraries' : page;
+  const navigation = Object.entries(sections).map(([section, keys]) => [
+    section, keys.filter((key) => key === 'models' ? canConfigure : ready),
+  ]).filter(([, keys]) => keys.length);
+  const unavailable = error?.noScope || (data && !showModels && !ready && (data.tenant_id || !tenants.length));
 
   return (
     <div className="knowledge-admin">
       {context}
       <aside>
         <div className="brand controls"><span><Icon name="LibraryBig" size={21} /></span><h1>知识权限管理</h1></div>
-        {ready && <nav aria-label="知识权限管理">
-          {Object.entries(sections).map(([section, keys]) => (
+        {navigation.length > 0 && <nav aria-label="知识权限管理">
+          {navigation.map(([section, keys]) => (
             <section key={section}>
               <h3>{section}</h3>
-              {keys.map((key) => <button key={key} disabled={busy} aria-current={key === page ? 'page' : undefined}
+              {keys.map((key) => <button key={key} disabled={busy} aria-current={key === activePage ? 'page' : undefined}
                 onClick={() => navigate(key)}><Icon name={pages[key][1]} />{pages[key][0]}</button>)}
             </section>
           ))}
@@ -163,7 +171,7 @@ function Management() {
               showSearch optionFilterProp="label" value={data.tenant_id ?? undefined} disabled={busy}
               onChange={(id) => load(id)} options={tenants.map((t) => ({ value: t.tenant_id, label: t.name || t.tenant_id }))} />}
           </div>
-          {ready && <div className="person"><span className="avatar square green">我</span>{ROLE[data.scope]}</div>}
+          {(ready || canConfigure) && <div className="person"><span className="avatar square green">我</span>{ROLE[data.scope]}</div>}
         </header>
         <main>
           {!data && busy && <div className="empty"><Spin /><p>正在获取管理范围…</p></div>}
@@ -175,7 +183,8 @@ function Management() {
             </section>
           ) : error && <Alert type="error" message={error.message} showIcon
             action={<Button size="small" onClick={() => load()}>重新加载</Button>} />}
-          {data && !data.tenant_id && tenants.length > 0 && (
+          {showModels && <WeKnoraModels denied={denied} />}
+          {data && !showModels && !data.tenant_id && tenants.length > 0 && (
             <section className="tenant-picker">
               <h2>选择要管理的组织 <span className="count">{tenants.length} 个</span></h2>
               <div className="tenant-options">
@@ -185,8 +194,8 @@ function Management() {
               </div>
             </section>
           )}
-          {ready && <Workspace key={JSON.stringify([data.tenant_id, data.scope])}
-            {...{ data, page, navigate, busy, change, denied }} />}
+          {ready && !showModels && <Workspace key={JSON.stringify([data.tenant_id, data.scope])}
+            page={activePage} {...{ data, navigate, busy, change, denied }} />}
         </main>
       </div>
     </div>

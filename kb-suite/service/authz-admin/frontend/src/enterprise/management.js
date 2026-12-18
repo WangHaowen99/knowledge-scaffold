@@ -2,7 +2,19 @@ import { ApiError, apiFetch } from '../lib/api.js';
 
 export const ACCESS_KEY = 'openjiuwen_access_token';
 export const ROLE = { platform: '平台知识管理员', tenant: '组织知识管理员', space: '空间管理员' };
-export const BACKEND = { dap: 'DA', ojw: 'OJW-Knora' };
+export const BACKEND = { dap: 'DA', weknora: 'WeKnora', ojw: 'OJW-Knora' };
+export const MANAGED_BACKENDS = new Set(['dap', 'weknora']);
+export const isManagedBackend = (id) => MANAGED_BACKENDS.has(id);
+
+export function creationBackends(enabled) {
+  return enabled?.length ? enabled.filter(isManagedBackend) : ['dap'];
+}
+
+export function spaceLabel(space, names, showBackend = true) {
+  const name = names.space(space.space_id);
+  return showBackend ? name + ' · ' + BACKEND[space.backend_id ?? 'dap'] : name;
+}
+
 export const ACCESS = { viewer: '阅读与检索', reader: '阅读、检索与下载' };
 export const ID_PATTERN = /^[A-Za-z0-9_./:@%~+-]{1,220}$/;
 
@@ -28,6 +40,13 @@ export async function requestManagement(action, body, signal) {
   if (action === 'policy-preview' && (!data?.revision || !Array.isArray(data.impacts))) {
     throw new ApiError(502, '未获取到有效的影响预览，请重试。');
   }
+  if (['weknora-settings/get', 'weknora-settings/put'].includes(action)
+    && (!data?.chat || !data.embedding || !Array.isArray(data.providers))) {
+    throw new ApiError(502, '未获取到完整的模型配置，请刷新后重试。');
+  }
+  if (action === 'weknora-settings/test' && (typeof data?.ok !== 'boolean' || data.kind !== body.kind)) {
+    throw new ApiError(502, '未获取到有效的模型测试结果，请重试。');
+  }
   return data;
 }
 
@@ -42,7 +61,7 @@ export function errorText(error) {
 export function scopeRoles(scope, spaces) {
   const roles = [];
   if (scope === 'platform') roles.push('tenant');
-  if (['platform', 'tenant'].includes(scope) && spaces.some((s) => s.backend_id === 'dap')) {
+  if (['platform', 'tenant'].includes(scope) && spaces.some((s) => isManagedBackend(s.backend_id))) {
     roles.push('space');
   }
   return roles;
@@ -81,12 +100,14 @@ export function newResourceId(prefix) {
 }
 
 export function resourceNames(data) {
+  const defaults = new Map([
+    ['ojw_default', '只读空间'], ['dap_default', '默认空间'], ['wk_default', 'WeKnora 默认空间'],
+  ]);
   const labels = (items, key, fallback) => {
     const counts = new Map();
     return new Map(items.map((item) => {
       const name = item.name && item.name !== item[key] ? item.name
-        : item.space_id === 'ojw_default' && key === 'space_id' ? '只读空间'
-          : item.space_id === 'dap_default' && key === 'space_id' ? '默认空间' : fallback;
+        : key === 'space_id' ? defaults.get(item.space_id) || fallback : fallback;
       const count = (counts.get(name) || 0) + 1;
       counts.set(name, count);
       return [item[key], count > 1 ? name + '（' + count + '）' : name];

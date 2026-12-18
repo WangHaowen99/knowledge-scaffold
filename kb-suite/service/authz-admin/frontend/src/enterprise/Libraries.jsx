@@ -1,6 +1,6 @@
 import { Button, Select } from 'antd';
 import { useMemo, useState } from 'react';
-import { BACKEND, canManageOrganization, groupRoster, matches } from './management.js';
+import { BACKEND, canManageOrganization, groupRoster, isManagedBackend, matches } from './management.js';
 import { ROLE_SCOPE, SOURCES, actionLabels, libraryAssignments } from './access.js';
 import { policyFor, shareableRoles } from './sharing.js';
 import { Badge, Editor, Heading, Panel, Person, Search, SpacePicker } from './Controls.jsx';
@@ -124,15 +124,15 @@ export default function Libraries(props) {
   const { data, names, busy, space, spaceIds, selectSpaces, libraries, library, selectLibrary, go } = props;
   const [dialog, setDialog] = useState(null);
   const close = () => setDialog(null);
-  const da = library?.backend_id === 'dap';
+  const managed = isManagedBackend(library?.backend_id);
   const organization = canManageOrganization(data.scope);
   const multiple = !organization && data.spaces.length > 1;
-  const options = libraries.map((k) => ({ value: k.kb_id, label: names.kb(k.kb_id) }));
+  const options = libraries.map((k) => ({ value: k.kb_id, label: names.kb(k.kb_id) + ' · ' + BACKEND[k.backend_id] }));
   if (libraries.length && space?.backend_id !== 'ojw') options.unshift({ value: '', label: '全部知识库' });
   return (
     <>
       <Heading title="知识库授权">
-        {da && !data.directory_warning && <>
+        {managed && !data.directory_warning && <>
           <Button icon={<Icon name="UserRoundSearch" />} disabled={busy}
             onClick={() => setDialog({ mode: 'lookup' })}>查个人权限</Button>
           <Button type="primary" icon={<Icon name="UserRoundPlus" />} disabled={busy}
@@ -153,24 +153,24 @@ export default function Libraries(props) {
           <Select size="large" aria-label="切换知识库" prefix={<Icon name="BookOpen" />}
             showSearch optionFilterProp="label" value={library?.kb_id ?? options[0]?.value} onChange={selectLibrary}
             placeholder="暂无知识库" disabled={!libraries.length || busy}
-            labelRender={library ? ({ label }) => (
-              <>{label} <span className="count">{BACKEND[library.backend_id]}</span></>
+            labelRender={library ? () => (
+              <>{names.kb(library.kb_id)} <span className="count">{BACKEND[library.backend_id]}</span></>
             ) : undefined}
             options={options} />
         </div>
-        {space?.backend_id === 'dap' && <Button icon={<Icon name="FolderClosed" />} disabled={busy}
+        {isManagedBackend(space?.backend_id) && <Button icon={<Icon name="FolderClosed" />} disabled={busy}
           onClick={() => go('spaces')}>管理空间</Button>}
       </section>
       {!libraries.length ? (
         <section className="panel empty">
           <Icon name="BookOpen" size={32} />
           <h3>{space ? '这个空间还没有知识库' : data.spaces.length ? '当前范围还没有知识库' : '当前组织暂无知识空间'}</h3>
-          {space?.backend_id === 'dap' && <p>有建库权限的成员可在工作台知识插件中选择此空间创建私有知识库。创建后请刷新名单。</p>}
+          {isManagedBackend(space?.backend_id) && <p>有建库权限的成员可在工作台知识插件中选择此空间创建私有知识库。创建后请刷新名单。</p>}
           {!space && canManageOrganization(data.scope) && <Button type="primary" onClick={() => go('spaces')}>前往知识空间</Button>}
         </section>
       ) : !library ? (
         <AccessOverview key={JSON.stringify(spaceIds)} {...props} />
-      ) : da ? (
+      ) : managed ? (
         <AccessList key={library.kb_id} {...props} open={setDialog} />
       ) : (
         <Panel title="访问名单" tools={<span className="badge sand">OJW 只读</span>}>
@@ -178,9 +178,9 @@ export default function Libraries(props) {
             <p>登记所有者 · 此知识库使用原生权限，暂不支持分配角色和共享。</p></div>
         </Panel>
       )}
-      {da && dialog?.mode === 'lookup' && <Lookup {...props} close={close} />}
-      {da && dialog?.mode === 'revoke-share' && <RevokeShare {...props} row={dialog.row} close={close} />}
-      {da && ['assign', 'edit', 'remove'].includes(dialog?.mode) && <Permissions {...props} {...dialog} close={close} />}
+      {managed && dialog?.mode === 'lookup' && <Lookup {...props} close={close} />}
+      {managed && dialog?.mode === 'revoke-share' && <RevokeShare {...props} row={dialog.row} close={close} />}
+      {managed && ['assign', 'edit', 'remove'].includes(dialog?.mode) && <Permissions {...props} {...dialog} close={close} />}
     </>
   );
 }

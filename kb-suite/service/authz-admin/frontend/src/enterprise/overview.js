@@ -1,4 +1,4 @@
-import { canManageOrganization, groupMembers, matches } from './management.js';
+import { BACKEND, canManageOrganization, groupMembers, isManagedBackend, matches } from './management.js';
 
 // The server returns one organization, restricted to this administrator's spaces.
 // Recheck selections against each fresh response, including removed spaces and libraries.
@@ -33,7 +33,7 @@ export function accessIndex(data, libraries) {
     entry.personal.get(user).push(grant);
   };
   for (const library of libraries) {
-    if (library.backend_id !== 'dap') continue;
+    if (!isManagedBackend(library.backend_id)) continue;
     const entry = { library, personal: new Map(), everyone: [] };
     add(entry, library.owner, { source: 'ownership' });
     index.set(library.kb_id, entry);
@@ -59,7 +59,7 @@ export function accessPage(index, names, search, page, size) {
   let total = 0;
   const start = (page - 1) * size;
   for (const { library, personal, everyone, users } of index) {
-    const whole = matches(search, names.kb(library.kb_id), names.space(library.space_id));
+    const whole = matches(search, names.kb(library.kb_id), names.space(library.space_id), BACKEND[library.backend_id]);
     const count = users ? users.size : personal.size;
     if (whole && (total + count <= start || rows.length === size)) {
       total += count;

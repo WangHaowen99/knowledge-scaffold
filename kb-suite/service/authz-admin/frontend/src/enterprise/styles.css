@@ -167,7 +167,7 @@ button:focus-visible { outline: 3px solid #60b2e1; outline-offset: 2px; }
   gap: 3px;
   min-width: 0;
 }
-.library-space-sub { line-height: 1.4; }
+.library-space-sub { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; line-height: 1.4; }
 .grant-origin { line-height: 1.45; }
 .grant-origin + .grant-origin { margin-top: 9px; padding-top: 8px; border-top: 1px dashed #e6edf0; }
 .origin-head {
@@ -322,7 +322,7 @@ main > .ant-alert { margin-bottom: 18px; }
   white-space: nowrap;
   flex: none;
 }
-.sharing-space-control .space-picker { width: clamp(190px, 19vw, 290px); }
+.sharing-space-control .space-picker { width: clamp(320px, 24vw, 380px); }
 .inset { padding: 18px var(--inset) 22px; }
 .panel .ant-table { line-height: 1.7; }
 .panel .ant-table .ant-table-thead > tr > th {
@@ -481,7 +481,6 @@ main > .ant-alert { margin-bottom: 18px; }
   .person, .brand { gap: 8px; }
   .badge { padding: 3px 6px; }
   .scope { padding: 16px; }
-  .sharing-space-control .space-picker { width: clamp(170px, 21vw, 240px); }
 }
 @media (max-width: 920px) {
   .knowledge-admin { grid-template-columns: 155px minmax(0, 1fr); }
@@ -503,6 +502,9 @@ main > .ant-alert { margin-bottom: 18px; }
   nav { order: 1; overflow: auto; }
   nav button { white-space: nowrap; }
   header, .scope { flex-wrap: wrap; height: auto; gap: 8px; }
+  .heading:has(.sharing-space-control) .controls { width: 100%; }
+  .sharing-space-label { display: none; }
+  .sharing-space-control { padding: 4px; }
   .scope > div { flex-basis: 100%; }
   .scope > svg { display: none; }
   .scope > button { margin-top: 20px; }
@@ -511,3 +513,19 @@ main > .ant-alert { margin-bottom: 18px; }
   .row-summary dt { width: 86px; flex: none; color: var(--muted); }
   .row-summary dd { margin: 0; }
 }
+
+.model-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 368px), 1fr));
+  gap: 20px;
+}
+.model-card { display: flex; flex-direction: column; }
+.model-card .panel-title { border-bottom: 1px solid var(--line); background: #f8fbfb; flex-wrap: wrap; }
+.model-card .panel-footer { margin-top: auto; flex-wrap: wrap; }
+.model-card .panel-footer .controls { margin-left: auto; }
+.model-fields { display: grid; gap: 16px; padding: 18px var(--inset) 22px; }
+.model-fields .field { min-width: 0; }
+.model-fields small { margin-top: 5px; font-size: 12px; }
+.model-fields .ant-alert { overflow-wrap: anywhere; }
+.model-card .ant-alert-success { background: #ecf8f4; border-color: #cfe7e0; }
+.model-card .ant-alert-error { background: #fff5f3; border-color: #f2d0cb; }
