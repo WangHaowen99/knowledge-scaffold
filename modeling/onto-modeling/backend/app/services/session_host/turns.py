@@ -159,9 +159,11 @@ def _resume(session, exec_id: str) -> None:
 def _supersede(session, current: dict, root: Path, flow: dict) -> None:
     """又开始了一条新命令：前一条命令锁已释放就算做完，否则记为被你打断（不出续跑卡，界面上能续跑）。"""
     if exec_records.lock_phase(root, current.get("command_name") or "") is None:
-        record = exec_records.update(session.project_id, current["id"], state="done",
-                                     ended_at=time.time(),
-                                     saved=exec_records.saved(root, current.get("base_commit") or ""))
+        if current.get("command_name") == "scenario-builder-build":
+            record = exec_records.finish_turn(session.project_id, current["id"], root, flow=flow, wrap_up=True)
+        else:
+            record = exec_records.update(session.project_id, current["id"], state="done", ended_at=time.time(),
+                                         saved=exec_records.saved(root, current.get("base_commit") or ""))
     else:
         record = exec_records.interrupt(session.project_id, current["id"], "user", root=root, flow=flow,
                                         reason_text="开始了另一条命令，这一步没做完")
@@ -192,6 +194,22 @@ def observe(session) -> dict | None:
     return None
 
 
+def prepare_progress(session) -> dict | None:
+    from . import scenario_progress
+
+    if session.turn is None or not session.exec_id:
+        return None
+    record = exec_records.get(session.project_id, session.exec_id)
+    if scenario_progress.applies(record):
+        title, prefix = scenario_progress.progress(record, session.cwd)
+        if title != session.turn.title and session.turn.open_steps:
+            return None
+        sealed = session.turn.seal() if title != session.turn.title else None
+        session.turn.title, session.turn.desc_prefix = title, prefix
+        return sealed
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 一轮结束、打断、中断
 # ---------------------------------------------------------------------------
@@ -201,6 +219,7 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
              handoff_after_research: bool = False) -> list[dict]:
     """一轮出 result 之后：执行记录记为等待或完成，任务收尾，项目流重算流程；返回要广播的下一步建议。"""
     bound: set[str] = set()
+    update_notice = None
     handoff_after_research = handoff_after_research and not getattr(session, "interrupt_requested", False)
     followup = (not session.exec_id and handoff_after_research and not failed and not waiting_user
                 and getattr(session, "kind", "chat") == "chat")
@@ -210,6 +229,11 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
                        waiting_user=waiting_user, flow=flow, wrap_up=not failed,
                        handoff_after_research=handoff_after_research)
         if record is not None:
+            if record.get("outcome") and record.get("command_name") == "scenario-builder-build":
+                update_notice = {"type": "notice", "payload": {
+                    "kind": "update_outcome", "text": record["outcome_reason"],
+                    "version_label": None, "changeset_id": None, "align": "left",
+                }}
             if record.get("state") == "done" and not failed and not waiting_user:
                 from ...api import deps
                 from . import completion
@@ -219,7 +243,7 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
             if record.get("task_id"):
                 bound.add(record["task_id"])
             _safe("发执行记录", publish_exec, session.project_id, record, session.cwd)
-            if record.get("state") == "done":
+            if record.get("state") in ("done", "blocked"):
                 if record.get("autobuild_handoff_pending"):
                     session.autobuild_handoff_exec = record["id"]
                 session.exec_id = None
@@ -236,6 +260,8 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
     _safe("重算流程", project_events.schedule_flow_refresh, session.project_id)
     record = suggestions_record(session)
     records = [record] if record is not None else []
+    if update_notice:
+        records.insert(0, update_notice)
     from . import injection
 
     if session.cwd is not None and _safe("检查对照合入状态", injection.reconciliation_conflict, session.cwd):

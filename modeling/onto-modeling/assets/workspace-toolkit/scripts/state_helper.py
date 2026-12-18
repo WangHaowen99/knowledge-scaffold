@@ -474,10 +474,10 @@ def force_release(command: str) -> int:
     return 0
 
 
-def _record_empty_update() -> bool:
+def _record_empty_update(command: str = 'update') -> bool:
     """Bind an explicit empty analysis result to the current host execution."""
     try:
-        if (_read_lock(_lock_path('update')) or {}).get('phase') != 'analyze':
+        if (_read_lock(_lock_path(command)) or {}).get('phase') != 'analyze':
             return False
         plan = STATE_DIR / 'update-plan.json'
         if json.loads(plan.read_text(encoding='utf-8')) != []:
@@ -486,6 +486,8 @@ def _record_empty_update() -> bool:
         if marker_path.exists():
             marker = json.loads(marker_path.read_text(encoding='utf-8'))
             if not isinstance(marker, dict) or not marker.get('exec_id'):
+                return False
+            if marker.get('command_name', command) != command:
                 return False
             if plan.stat().st_mtime < marker_path.stat().st_mtime:
                 return False
@@ -833,7 +835,7 @@ def main():
         rest = args[1:]
         stamps = [rest[i + 1] for i, item in enumerate(rest[:-1]) if item == '--stamp']
         if '--no-changes' in rest:
-            if name != 'update' or not _record_empty_update():
+            if name not in ('update', 'scenario-builder-build') or not _record_empty_update(name):
                 _output('需要本次分析的空变更清单，且更新仍在分析阶段。', stream=sys.stderr)
                 return 1
         return release(name, stamps)

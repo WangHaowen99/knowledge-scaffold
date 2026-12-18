@@ -97,8 +97,10 @@ fi
 
 # --- Protected paths（受保护目录第 3 层：提交时拦，改动进不了版本）-------------
 # .claude、CLAUDE.md、README.md 是装配出来的能力包，.onto 是能力包锁文件，只能由平台改。
+# 对象覆盖记录由受信脚本维护，须与对象一起进入版本；其余 .onto 文件继续受保护。
 PROTECTED_STAGED=$(git diff --cached --name-only -z 2>/dev/null | tr '\0' '\n' \
-    | grep -E '^(\.claude|\.onto)(/|$)|^(CLAUDE|README)\.md$' || true)
+    | grep -E '^(\.claude|\.onto)(/|$)|^(CLAUDE|README)\.md$' \
+    | grep -v -x '\.onto/object-coverage\.json' || true)
 if [ -n "$PROTECTED_STAGED" ]; then
     REASON=$(printf '能力包与锁文件只能由平台修改，模型禁止提交这些路径的改动：\n%s\n\n请取消暂存这些文件（git restore --staged <文件>）。' "$PROTECTED_STAGED")
     block_error "$REASON"

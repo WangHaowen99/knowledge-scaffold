@@ -324,6 +324,10 @@ def _start_node(counts: dict) -> dict | None:
     present = {directory for key, directory in _COUNT_DIRS.items() if counts.get(key)}
     probes = {name: "files" in spec and any(str(item) in present for item in spec["files"])
               for name, spec in (flow.get("probes") or {}).items()}
+    # Published packages carry completed objects, without research candidates or a coverage ledger.
+    for name, spec in (flow.get("probes") or {}).items():
+        if spec.get("object_coverage"):
+            probes[name] = bool(counts.get("objects"))
     hits = contracts.default().load("flow_state").node_hits(flow, Path("."), probes)
     return overlay.first_open(flow, hits)
 

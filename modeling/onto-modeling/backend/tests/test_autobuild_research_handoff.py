@@ -54,6 +54,7 @@ def test_verified_research_outputs_on_mainline_trigger_the_next_node(ab, workspa
     from threading import Event
     from app.services.packs import contracts
     from tests.autobuild_helpers import gate, main_write
+    from tests.test_changesets import obj
     from tests.test_research_review import GOOD_ROWS, make_report
 
     client, workspaces, pid, root = ab
@@ -73,6 +74,17 @@ def test_verified_research_outputs_on_mainline_trigger_the_next_node(ab, workspa
         copy = Path(ctx.cwd)
         result = contracts.for_project(copy).load("research_checker").run_check(copy)
         assert result["status"] == "passed", result
+
+    candidates = [entry.name for entry in GOOD_ROWS if entry.category == "对象"]
+
+    def extract_report_objects(ctx):
+        copy = Path(ctx.cwd)
+        for name in candidates:
+            (copy / f"ontology/object/{name}.md").write_text(obj(name, "合成对象"), encoding="utf-8")
+        assert contracts.for_project(copy).load("object_coverage").save(copy)["complete"]
+
+    # The handoff must finish the report's candidates, not just create unrelated default objects.
+    AutoEngine.hooks["/ontology-extract-object"] = [extract_report_objects]
 
     if verification == "followup":
         checked = Event()
@@ -116,6 +128,8 @@ def test_verified_research_outputs_on_mainline_trigger_the_next_node(ab, workspa
     wait_state(client, pid, run["run_id"], "completed")
     assert (root / "research/report.md").is_file()
     assert list((root / "ontology/object").glob("*.md"))
+    assert all((root / f"ontology/object/{name}.md").is_file() for name in candidates)
+    assert contracts.for_project(root).load("object_coverage").status(root)["complete"]
     assert plan.node_states(root, plan.flow(root))["core.research"] == "confirmed"
 
 

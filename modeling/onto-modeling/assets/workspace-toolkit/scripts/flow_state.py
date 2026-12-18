@@ -768,5 +768,9 @@ def main(argv: list) -> int:
     return 0
 
 
+import object_coverage  # noqa: E402 - install after function definitions
+object_coverage.install_flow_checks(globals())
+
+
 if __name__ == '__main__':
     sys.exit(main(sys.argv))

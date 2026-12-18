@@ -5,7 +5,7 @@ ADR-0078、ADR-0090）。
   「规则」一步没了；`core.model` 按别名认成提取操作，没升级的包写的旧锚点、老包里的 `slice_steps` 照样能装配；
 - 记录迁移（`state.migrate_split`）：F8 项目、残留 0.2 记录、带需复核标记、跳过过规则四类数据，顺序不能乱，只做一次；
 - 老的执行记录、变更集、FL-03～FL-05 请求里带的分段与步骤照样能读，不报错；
-- 写入范围：提取对象只能写对象，提取操作还能写规则、逻辑、指标、对象；
+- 写入范围：提取对象只能写对象和对象覆盖记录，提取操作还能写规则、逻辑、指标、对象；
 - 下一步：蓝图草案不用确认，资料分析做完直接往下建；目标问题没答时先推荐去回答，不拦着。
 
 测试数据全部为合成内容；假引擎不起真实 CLI。
@@ -101,8 +101,9 @@ def test_modeling_is_two_nodes_and_the_rule_step_is_gone():
     by_id = {node["id"]: node for node in bare["nodes"]}
     found = by_id["core.object"]
     assert (found["title"], found["after"], found["done"], found["stale_on"]) == (
-        "提取对象", "core.research", ["object"], ["research"])
-    assert found["produces"] == ["ontology/object/*"] and "writes" not in found
+        "提取对象", "core.research", ["object_complete"], ["research"])
+    assert found["produces"] == ["ontology/object/*"]
+    assert found["writes"] == [".onto/object-coverage.json"]
     found = by_id["core.operation"]
     assert (found["title"], found["after"], found["done"], found["stale_on"]) == (
         "提取操作", "core.reconcile", ["operation"], ["research", "object_set"])
@@ -544,7 +545,7 @@ def _running(record: dict):
 
 def test_scope_of_each_extraction_node(env, monkeypatch):
     _client, workspaces, _manager, project_id, _root = env
-    object_only = ["ontology/object/*"]
+    object_only = [".onto/object-coverage.json", "ontology/object/*"]
     with_rules = ["ontology/operation/*", "ontology/rule/*", "ontology/logic/*", "ontology/metric/*",
                   "ontology/object/*"]
     for node_id, wanted in (("core.object", object_only), ("core.operation", with_rules)):
@@ -562,6 +563,8 @@ def test_scope_of_each_extraction_node(env, monkeypatch):
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="需要 bash")
 def test_guard_keeps_extract_object_to_objects_and_ignores_old_protect(env):
+    from tests.test_guard_bypass import denied, run_guard, write
+
     _client, workspaces, _manager, project_id, root = env
     main_write(root, "ontology/object/客户.md", obj("客户", "合成客户"))
     copy = changesets.copy_for_turn(workspaces, project_id, root)
@@ -580,7 +583,11 @@ def test_guard_keeps_extract_object_to_objects_and_ignores_old_protect(env):
     proc.run([*helper, "acquire", "extract-object", "objects"], cwd=copy, check=True, capture_output=True)
     active = copy / ".onto" / "run" / "active.json"
     spec = json.loads(active.read_text(encoding="utf-8"))["commands"]["extract-object"]
-    assert spec["node"] == "core.object" and spec["allow"] == ["ontology/object/*"] and "protect" not in spec
+    assert spec["node"] == "core.object" and "protect" not in spec
+    assert spec["allow"] == ["ontology/object/*", ".onto/object-coverage.json"]
+    assert not guard(".onto/object-coverage.json")
+    assert denied(run_guard(copy, "toolset", write(".onto/packs.lock")))
+    assert denied(run_guard(copy, "toolset", write(".onto/object-coverage.json/other")))
     assert not guard("ontology/object/订单.md") and guard("ontology/operation/受理订单.md")
     assert guard("ontology/rule/取严规则.md")
     # 分段时代的 state_helper 记过 protect（段外已有的条目）：守卫不再看

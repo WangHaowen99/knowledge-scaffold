@@ -6,6 +6,7 @@
 2. 先占一个变更集（`source=autobuild`、`build_mode=L4`），注入台账摘要，以项目所有者的身份发节点的主命令
    （`/ontology-extract-object` 等），按条件等这一轮出 result；
 3. 查执行记录：做完了就往下走；没做完也没挂起就说「继续」，最多 `CONTINUE_LIMIT` 次；出错按执行记录续跑；
+   对象候选未全部处理时保留草稿并暂停，续跑先补齐对象，再推进下游；
 4. 自动合入（`changesets.merge(source="autobuild", needs_review=True)`）；合入前检查有新错误时让助手修，最多策略
    里的轮数，还有就照样合入（F3：检查只提示，发布时才拦），标需复核；要删除已确认的内容时挂起这一步、撤回这一步的
    修改；合入冲突停下（冲突进待处理）；
@@ -130,6 +131,20 @@ def _blueprint_unanswered(ws, project_id: str) -> int:
     except Exception:  # noqa: BLE001 - 预览的提示是增强信息
         return 0
     return sum(1 for question in (doc or {}).get("questions") or [] if not question.get("answer"))
+
+
+def _object_step(step: dict) -> bool:
+    return step["command"].split()[0] == "/ontology-extract-object"
+
+
+def _object_coverage_pending(project_id: str, *, mainline: bool = False) -> bool:
+    from ...kernel.changesets import service as changesets
+    from ..packs import contracts
+
+    root = _ws().project_root(project_id)
+    target = root if mainline else changesets.existing_copy(root) or root
+    coverage = contracts.for_project(target).load("object_coverage").status(target)
+    return coverage["applicable"] and not coverage["complete"]
 
 
 class AutobuildRunner:
@@ -559,12 +574,12 @@ class AutobuildRunner:
                     await self._pause(project_id, run_id)
                     return
                 outcome = await self._run_unit(project_id, run_id, unit)
-                if outcome == "quota" and self._ending(store.get(project_id, run_id) or run):
-                    # 叫停或转为陪伴之后撞上配额：这个单元做不完，按叫停的方式结束（已有的修改照样合入）
+                if outcome in ("quota", "object_coverage") and self._ending(store.get(project_id, run_id) or run):
+                    # 叫停或转为陪伴之后这一步仍做不完：按叫停的方式结束（已有的修改照样合入）。
                     await self._finish(project_id, run_id, self._ending(store.get(project_id, run_id) or run))
                     return
-                if outcome in ("paused", "quota"):
-                    await self._pause(project_id, run_id, reason="quota" if outcome == "quota" else None)
+                if outcome in ("paused", "quota", "object_coverage"):
+                    await self._pause(project_id, run_id, reason=None if outcome == "paused" else outcome)
                     return
                 if outcome == "failed":
                     await self._finish(project_id, run_id, "failed")
@@ -589,8 +604,13 @@ class AutobuildRunner:
     @staticmethod
     def _next_unit(run: dict) -> dict | None:
         for unit in run.get("units") or []:
-            if store.unit_info(run, unit["id"]).get("state") not in ("done", "partial", "skipped"):
+            info = store.unit_info(run, unit["id"])
+            if info.get("coverage_blocked") or info.get("state") not in ("done", "partial", "skipped"):
                 return unit
+            # 升级前或停机前留下的完成标记不能覆盖当前事实。
+            if info.get("state") in ("done", "partial") and any(_object_step(step) for step in unit["steps"]):
+                if _object_coverage_pending(run["project_id"]):
+                    return unit
         return None
 
     @staticmethod
@@ -632,7 +652,8 @@ class AutobuildRunner:
             await self._new_context(run, unit)
         else:
             merged = self._merged_already(project_id, run, unit)
-            if merged is not None:
+            needs_objects = any(_object_step(step) for step in unit["steps"]) and _object_coverage_pending(project_id)
+            if merged is not None and not needs_objects:
                 # 合入刚做完就停了机（审查 C）：这个单元已经在主线上，接回它的合入提交，不再另开变更集
                 return self._unit_done(project_id, run_id, unit, record=merged,
                                        merged={"commit": (merged.get("merged") or {}).get("commit"),
@@ -654,7 +675,9 @@ class AutobuildRunner:
                      lambda record: store.unit_entry(record, unit["id"]).update(changeset_id=slot["id"]))
         for step in unit["steps"]:
             run = store.get(project_id, run_id)
-            if (store.unit_info(run, unit["id"]).get("steps") or {}).get(step["id"]) in ("done", "partial", "skipped"):
+            step_state = (store.unit_info(run, unit["id"]).get("steps") or {}).get(step["id"])
+            needs_objects = _object_step(step) and _object_coverage_pending(project_id)
+            if step_state in ("done", "partial", "skipped") and not needs_objects:
                 continue
             try:
                 outcome = await self._run_step(project_id, run_id, unit, step)
@@ -663,6 +686,10 @@ class AutobuildRunner:
             if outcome == "failed":
                 return "failed"
             run = store.get(project_id, run_id)
+            if _object_step(step) and _object_coverage_pending(project_id):
+                if self._ending(run):
+                    break  # 停下或转为陪伴仍收好草稿，不再派发后续步骤。
+                return self._hold_for_object_coverage(project_id, run_id, unit)
             last = step is unit["steps"][-1]
             if not last and (run.get("flags") or {}).get("pause"):
                 return "paused"
@@ -670,6 +697,15 @@ class AutobuildRunner:
             return await self._merge(project_id, run_id, unit)
         except _Stop as stop:
             return self._stopped(project_id, run_id, stop)
+
+    def _hold_for_object_coverage(self, project_id: str, run_id: str, unit: dict) -> str:
+        """保留当前变更集；续跑时回到对象提取，不能跳到依赖它的步骤。"""
+        run = store.update(project_id, run_id,
+                           lambda record: store.unit_entry(record, unit["id"]).update(
+                               state="partial", coverage_blocked=True))
+        self._unit_card(run, unit)
+        self._updated(run)
+        return "object_coverage"
 
     def _stopped(self, project_id: str, run_id: str, stop: _Stop) -> str:
         """发不出去的一步：会话出错记为失败原因；配额用完不算失败，运行暂停。"""
@@ -779,6 +815,7 @@ class AutobuildRunner:
 
         def mark_running(record: dict) -> None:
             info = store.unit_entry(record, unit["id"])
+            info.update(state="running", coverage_blocked=False)
             info["steps"][step["id"]] = "running"
             info["current_step"] = step["id"]
             if not any(item.get("type") == "step" and item.get("id") == step["id"] for item in info["timeline"]):
@@ -839,6 +876,8 @@ class AutobuildRunner:
         return None
 
     def _step_done(self, project_id: str, run_id: str, unit: dict, step: dict, state: str) -> str:
+        if state == "done" and _object_step(step) and _object_coverage_pending(project_id):
+            state = "partial"
         now = time.time()
 
         def mark(record: dict) -> None:
@@ -847,7 +886,7 @@ class AutobuildRunner:
             info["current_step"] = None
             for item in info["timeline"]:
                 if item.get("type") == "step" and item.get("id") == step["id"]:
-                    item["state"] = "done"
+                    item["state"] = state
                     item["duration_ms"] = int((now - float(item.get("started_at") or now)) * 1000)
                     item["meta"] = f"{max(1, round(item['duration_ms'] / 60000))} 分"
             record["cursor"] = {"unit": unit["id"], "step": None, "exec_id": None, "continues": 0}
@@ -994,11 +1033,14 @@ class AutobuildRunner:
                     produced[kind] += 1
         state = mainline.state(_ws().project_root(project_id))
         checks = (record or {}).get("checks") or {}
+        coverage_pending = any(_object_step(step) for step in unit["steps"]) and _object_coverage_pending(
+            project_id, mainline=True)
 
         def mark(run: dict) -> None:
             info = store.unit_entry(run, unit["id"])
-            partial = any(value == "partial" for value in (info.get("steps") or {}).values())
-            info.update(state="partial" if partial else "done", ended_at=time.time(), produced=produced,
+            partial = coverage_pending or any(value == "partial" for value in (info.get("steps") or {}).values())
+            info.update(state="partial" if partial else "done", coverage_blocked=coverage_pending,
+                        ended_at=time.time(), produced=produced,
                         commit=(merged or {}).get("commit"),
                         version_label=(merged or {}).get("version_label") or state.get("version_label"),
                         checks={"errors": int(checks.get("errors") or 0), "warnings": int(checks.get("warnings") or 0)})
@@ -1007,7 +1049,7 @@ class AutobuildRunner:
         self._consume_carried(project_id, run_id, unit)
         self._unit_card(run, unit)
         self._updated(run)
-        return "merged"
+        return "object_coverage" if coverage_pending and not self._ending(run) else "merged"
 
     def _already_done(self, project_id: str, run_id: str, unit: dict) -> str:
         """可选节点走到时上游已经顺带做完（`_done_by_upstream`）：不开上下文、不开变更集，记为做完接着往下。"""
@@ -1069,7 +1111,7 @@ class AutobuildRunner:
     # ------------------------------------------------------------------
 
     async def _pause(self, project_id: str, run_id: str, *, reason: str | None = None) -> None:
-        """暂停在当前位置；reason=quota 是配额用完（补足后续跑），其余是用户或维护要求的暂停。"""
+        """暂停在当前位置：配额、对象覆盖不足，或用户与维护要求；草稿留待续跑。"""
         def change(record: dict) -> None:
             record["state"] = "paused"
             record["pause_reason"] = reason
@@ -1083,6 +1125,10 @@ class AutobuildRunner:
         self._updated(run)
         self._post_controls(run)
         self._refresh(project_id)
+        if reason == "object_coverage":
+            self._post(run, {"type": "notice", "payload": {
+                "kind": "info", "text": "对象候选尚未全部处理，自主构建已暂停。续跑将补齐剩余对象，再提取操作。",
+                "version_label": None, "changeset_id": None, "align": "center"}})
         if reason == "quota":
             self._notify(run, "autobuild_stopped")  # 人不在页面上也要知道运行停了、等着补配额
         await self.admit()

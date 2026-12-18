@@ -84,7 +84,7 @@ def backfill_ids(flow: dict, hits: dict) -> set[str]:
     out = set()
     for index, node in enumerate(order):
         later = [item for item in order[index + 1:] if hits.get(item["id"])]
-        if hits.get(node["id"]) or not later:
+        if hits.get(node["id"]) or not later or node.get('coverage_required'):
             continue
         if node.get("placement", "spine") == "spine":
             kinds = produced_kinds(node)

@@ -10,7 +10,7 @@ from app import config
 from app.kernel.writepath import ChangeTx, Origin
 from app.services.dependencies import UpdateStore, base_writes, dump_lock
 from app.services.dependencies.integration import require_unpaused, tree_findings
-from app.services.dependencies.protection import OVERRIDES_REL, compare_blob
+from app.services.dependencies.protection import OVERRIDES_REL, compare_blob, reverse_overrides
 from app.services.packs import contracts, lockfile
 from app.services.workspace import WorkspaceManager, WorkspaceError, _git
 
@@ -85,6 +85,128 @@ def test_customization_records_and_keeps_equal_override(protected):
         with ChangeTx(manager, pid, Origin("web", "operator_a")) as tx:
             tx.remove(REL)
             tx.commit("test: rejected deletion")
+
+
+def _custom_round(protected, rel, description, *, source="studio"):
+    from app.kernel.changesets import store
+
+    manager, pid, root, _ = protected
+    with ChangeTx(manager, pid, Origin(source, "operator_a")) as tx:
+        tx.write(rel, OBJECT.replace("合成编号", description))
+        result = tx.commit("test: synthetic customization")
+    return store.record_closed(root, state="merged", merged={"commit": result.commit}, purpose="synthetic round")
+
+
+def _custom_mode(protected):
+    from app.services.packs import project_settings
+
+    manager, pid, _, manifest = protected
+    project_settings.update(manager, pid, manifest, {"mode": "custom"}, actor="operator_a", request_id="customize")
+
+
+def test_revert_keeps_later_other_object_and_its_override(protected):
+    from app.kernel.changesets import service
+
+    manager, pid, root, _ = protected
+    other = "ontology/object/item_b.md"
+    for rel in (other, ".onto/base/public/object/item_b.md"):
+        (root / rel).write_text(OBJECT, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "test: second synthetic inherited object")
+    _custom_mode(protected)
+    first = _custom_round(protected, REL, "first round")
+    _custom_round(protected, other, "second round")
+    service.revert_merged(manager, pid, first["id"], actor="operator_a")
+    assert (root / REL).read_text(encoding="utf-8") == OBJECT
+    assert "second round" in (root / other).read_text(encoding="utf-8")
+    records = json.loads((root / OVERRIDES_REL).read_bytes())["overrides"]
+    assert [item["path"] for item in records.values()] == [other]
+    assert not _git(root, "status", "--porcelain").strip()
+    with pytest.raises(WorkspaceError, match="已经撤回"):
+        service.revert_merged(manager, pid, first["id"], actor="operator_a")
+
+
+def test_revert_same_object_remains_conflicting_and_atomic(protected):
+    from app.kernel.changesets import service
+
+    manager, pid, root, _ = protected
+    _custom_mode(protected)
+    first = _custom_round(protected, REL, "first round")
+    _custom_round(protected, REL, "second round")
+    head = _git(root, "rev-parse", "HEAD")
+    records = (root / OVERRIDES_REL).read_bytes()
+    with pytest.raises(WorkspaceError) as caught:
+        service.revert_merged(manager, pid, first["id"], actor="operator_a")
+    assert caught.value.code == "merge_conflict"
+    assert caught.value.details["entities"][0]["kind"] == "object"
+    assert "second round" in (root / REL).read_text(encoding="utf-8")
+    assert (root / OVERRIDES_REL).read_bytes() == records
+    assert _git(root, "rev-parse", "HEAD") == head
+    assert not _git(root, "status", "--porcelain").strip()
+
+
+def test_revert_restores_previous_override_even_with_nondefault_origin(protected):
+    from app.kernel.changesets import service
+
+    manager, pid, root, _ = protected
+    _custom_mode(protected)
+    _custom_round(protected, REL, "first round")
+    previous = (root / OVERRIDES_REL).read_bytes()
+    second = _custom_round(protected, REL, "second round", source="mcp")
+    service.revert_merged(manager, pid, second["id"], actor="operator_a", source="web")
+    assert (root / OVERRIDES_REL).read_bytes() == previous
+    assert "first round" in (root / REL).read_text(encoding="utf-8")
+
+
+def _override_blob(items):
+    return json.dumps({"format": 1, "overrides": {
+        key: {"dependency": "public", "path": f"ontology/object/{key}.md", "member": "body", "source": value}
+        for key, value in items.items()
+    }}).encode()
+
+
+@pytest.mark.parametrize("before,after,current,expected", [
+    (None, {"item_a": "studio"}, {"item_a": "studio", "item_b": "mcp"}, {"item_b": "mcp"}),
+    ({"item_a": "studio"}, None, {"item_b": "mcp"}, {"item_a": "studio", "item_b": "mcp"}),
+    ({"item_a": "web"}, {"item_a": "mcp"}, {"item_a": "mcp", "item_b": "web"},
+     {"item_a": "web", "item_b": "web"}),
+    (None, {"item_a": "studio"}, {"item_a": "studio"}, None),
+])
+def test_reverse_member_record_three_way(before, after, current, expected):
+    blobs = [None if item is None else _override_blob(item) for item in (before, after, current)]
+    restored, conflicts = reverse_overrides(*blobs)
+    assert not conflicts
+    if expected is None:
+        assert restored is None
+    else:
+        assert json.loads(restored) == json.loads(_override_blob(expected))
+
+
+@pytest.mark.parametrize("current", [{"item_a": "agent"}, {}])
+def test_reverse_member_record_rejects_later_changes(current):
+    _, conflicts = reverse_overrides(None, _override_blob({"item_a": "studio"}), _override_blob(current))
+    assert conflicts[0]["path"] == REL
+
+
+@pytest.mark.parametrize("invalid", [b"not json", b'{"format":2,"overrides":{}}',
+                                      b'{"format":1,"overrides":{"item_a":{}}}'])
+def test_revert_invalid_member_records_is_atomic(protected, invalid):
+    from app.kernel.changesets import service
+
+    manager, pid, root, _ = protected
+    _custom_mode(protected)
+    first = _custom_round(protected, REL, "first round")
+    (root / OVERRIDES_REL).write_bytes(invalid)
+    _git(root, "add", OVERRIDES_REL)
+    _git(root, "commit", "-q", "-m", "test: invalid synthetic records")
+    head = _git(root, "rev-parse", "HEAD")
+    with pytest.raises(WorkspaceError) as caught:
+        service.revert_merged(manager, pid, first["id"], actor="operator_a")
+    assert caught.value.code == "base_protection_unavailable"
+    assert "first round" in (root / REL).read_text(encoding="utf-8")
+    assert (root / OVERRIDES_REL).read_bytes() == invalid
+    assert _git(root, "rev-parse", "HEAD") == head
+    assert not _git(root, "status", "--porcelain").strip()
 
 
 def test_new_base_member_omission_rejected_even_without_ontology_changes(protected):
