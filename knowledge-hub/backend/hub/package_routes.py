@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Header, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
@@ -182,16 +182,30 @@ def create_router(get_store, stream_file):
             response.headers['Content-Length'] = str(receipt['size'])
             return response
 
+    category_pattern = r'^(objects|operations|solver|rules|metrics|scripts|mappings|manifest|index|other)$'
+
+    def _change_files_filters(
+        status: str | None = Query(None, pattern=r'^(added|deleted|modified)$'),
+        category: str | None = Query(None, pattern=category_pattern),
+        search: str = Query('', alias='query', max_length=128),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=100),
+    ):
+        return {'status': status, 'category': category, 'query': search, 'offset': offset, 'limit': limit}
+
+    def _release_files_filters(
+        category: str | None = Query(None, pattern=category_pattern),
+        search: str = Query('', alias='query', max_length=128),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=100),
+    ):
+        return {'category': category, 'query': search, 'offset': offset, 'limit': limit}
+
     @router.get('/api/package-metadata/{ontology_id}/changes/{release_id}/files')
     def package_change_files(ontology_id: str, release_id: str, request: Request,
-                             status: str | None = Query(None, pattern=r'^(added|deleted|modified)$'),
-                             category: str | None = Query(
-                                 None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
-                             search: str = Query('', alias='query', max_length=128),
-                             offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+                             filters: dict = Depends(_change_files_filters)):
         with query(request) as (store, actor):
-            return store.change_files(ontology_id, release_id, actor.subject, status=status, category=category,
-                                      query=search, offset=offset, limit=limit)
+            return store.change_files(ontology_id, release_id, actor.subject, **filters)
 
     @router.get('/api/package-metadata/{ontology_id}/changes/{release_id}/file')
     def package_change_file(ontology_id: str, release_id: str, request: Request,
@@ -201,13 +215,9 @@ def create_router(get_store, stream_file):
 
     @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/files')
     def package_release_files(ontology_id: str, release_id: str, request: Request,
-                              category: str | None = Query(
-                                  None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
-                              search: str = Query('', alias='query', max_length=128),
-                              offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+                              filters: dict = Depends(_release_files_filters)):
         with query(request) as (store, actor):
-            return store.release_files(ontology_id, release_id, actor.subject, category=category,
-                                       query=search, offset=offset, limit=limit)
+            return store.release_files(ontology_id, release_id, actor.subject, **filters)
 
     @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/file')
     def package_release_file(ontology_id: str, release_id: str, request: Request,

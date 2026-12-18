@@ -1993,8 +1993,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 `GET /api/v1/projects/{id}/execs` · 所有者 · 旧：— · 审计：否 · 依据：8.4、方案 B5 · 页面：chat-states（第 5 项续跑卡）、inbox（续跑）、ops-obs（链路里看）
 
-- 查询参数：`state?`（`running|waiting|interrupted|done|abandoned`，多值）、`conversation_id?`；分页。
+- 查询参数：`state?`（`running|waiting|interrupted|done|blocked|abandoned`，多值）、`conversation_id?`；分页。
 - 响应：`{items: ExecRecord[], next_cursor}`。
+- 场景构建预检未进入更新或改动尚未应用时，以 `blocked` 结束（有待答问题或命令锁时仍为 `waiting`），附 `outcome=not_updated` 及 `outcome_reason`。工具步骤完成不代表本体更新完成；已应用本体改动为 `applied`，经本次空计划确认无需改动为 `no_changes`。
 
 #### S-16 续跑
 
@@ -2880,12 +2881,15 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 `POST /api/v1/projects/{id}/deps/{name}/restore-member` 接收 `{path, member, expected_head}`，恢复当前底座定义并显式清除覆盖。`member` 是 `body`、`file` 或属性／关系身份的 JSON 字符串。返回 `{commit, path, member}`。Studio 只对存在明确覆盖的成员显示入口。
 
+Studio 条目的 `base_protection.parse_valid` 同时检查底座与当前对象；`base_parse_valid` 单独表示底座解析结果。歧义时附 `parse_errors`（最多 20 项，含 `source=base|local`、`code`、一基 `line` 和 `message`）及 `parse_error_count`，并返回依赖 `pack` 和可用的 `source_project_id` 供处理入口使用。底座无效须先由上游修正、发布并更新，普通写入仍拒绝猜测性修改。
+
 #### PL-37 固定版本更新
 
 - `GET .../deps/{name}/versions?offset=0&limit=100`：已发布版本及 `recommendation`、`selectable`、停止推荐原因。
 - `POST .../deps/{name}/updates`：`{request_id, release_id}`，返回唯一有效 `update`；固定主线、模式、插件、解析器与目标摘要。
 - `POST .../deps/updates/{update_id}/preview`：`{choices?, edits?}`。不传时恢复保存的选择；`choices` 接受 `upstream`、`local`、`manual` 或 `{action:"rename", key}`，按冲突与模式限制；`edits` 为本体相对路径到完整候选文本的映射，最多 100 个文件、单文件 512 KiB、总计 2 MiB。响应含冲突、三方比较、保护检查及已保存选择；每次展示至多 20 个冲突，未处理项优先，重新检查后展示后续未处理项。
   人工文本只用于最终选择 `manual` 的冲突。整文件冲突使用完整人工候选；对象成员或正文冲突只从中读取选中的部分，其余内容沿用正常合并结果。
+  旧底座或当前对象解析存在歧义时，定制模式在目标上游对象可唯一解析的前提下允许整文件 `manual` 核对，以保留本地扩展；候选须可唯一解析，并通过目标底座保护及完整本体检查。目标上游仍有歧义时不开放人工绕过。
 - `POST .../deps/updates/{update_id}/complete`：`{request_id}`，重新计算并全量检查，通过后原子保存且解除暂停，重复成功请求返回原提交。
 - `DELETE .../write-pause`：`{request_id, update_id}`，仅取消对应有效批次；旧任务永久失效，不能解除其他批次暂停。提交正在恢复时保持暂停。
 
@@ -5539,7 +5543,9 @@ type ExecRecord = {
   run_id: string | null;
   command_label: string;          // 业务名，如「操作提取」
   phase: { index: number; total: number; label: string };   // 「写入即查（步骤 3 / 4）」
-  state: "running" | "waiting" | "interrupted" | "done" | "abandoned";
+  state: "running" | "waiting" | "interrupted" | "done" | "blocked" | "abandoned";
+  outcome?: "not_updated" | "applied" | "no_changes"; // 场景构建的业务结果，与本轮工具步骤区分
+  outcome_reason?: string;
   input_fingerprint: string;
   started_at: time; heartbeat_at: time; ended_at: time | null;
   interrupted: { at: time; reason: "user" | "restart" | "recycled" | "engine_exit" | "shutdown" | "ops"; reason_text: string } | null;

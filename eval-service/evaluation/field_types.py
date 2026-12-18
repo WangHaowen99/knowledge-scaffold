@@ -8,7 +8,7 @@ from .core import Failure
 from .declared_types import declaration_tokens, parse_declared_type
 
 
-TYPE_RULE_VERSION = 'declared-scalars-v4'
+TYPE_RULE_VERSION = 'declared-scalars-v5'
 KINDS = {
     '字符串': 'string', '枚举': 'string', '对象引用': 'string', '整数': 'integer',
     '小数': 'number', '数字': 'number', '布尔': 'boolean', '日期': 'date',

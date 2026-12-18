@@ -2717,9 +2717,17 @@ class SessionManager:
                     self._maybe_start_autobuild(session)
                 continue
             # 宿主拆开引擎事件：助手正文、每个工具调用、「工作过程」组各一条记录（session_host/timeline）
+            if session.exec_id:
+                session.current_turn()
+                progress = await asyncio.to_thread(turns.prepare_progress, session)
+                if progress is not None:
+                    session.broadcast(progress)
             for record, transient in timeline.ingest(session.current_turn(), event):
                 session.broadcast(record, transient=transient)
             if kind in ("assistant_message", "tool_results"):
+                progress = await asyncio.to_thread(turns.prepare_progress, session)
+                if progress is not None:
+                    session.broadcast(progress)
                 progress = await asyncio.to_thread(turns.observe, session)
                 if progress is not None:
                     session.broadcast(progress)

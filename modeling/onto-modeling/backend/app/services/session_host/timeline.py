@@ -268,6 +268,7 @@ def _duration_text(ms: int | None) -> str:
 class Turn:
     turn_id: str
     title: str = "工作过程"
+    desc_prefix: str = ""
     started: float = field(default_factory=time.time)
     # 用时按单调时钟算：墙上时钟会被校时往回拨，算出过负数（「-8 秒」）
     started_mono: float = field(default_factory=time.monotonic)
@@ -357,6 +358,8 @@ class Turn:
             "interrupted": f"已打断 · 完成了 {done} 步",
             "waiting": f"等你回答 · 已完成 {done} 步",
         }.get(self.state, "")
+        if self.desc_prefix:
+            desc = f"{self.desc_prefix} · {desc}"
         duration = None if running else max(0, int((time.monotonic() - self.started_mono) * 1000))
         return {
             "group_id": self.group_id,

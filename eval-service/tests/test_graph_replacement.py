@@ -11,6 +11,23 @@ from evaluation.graph_import import GraphImports, graph_scope, import_state
 from test_evaluation import environment, wait
 
 
+def _edge_properties(edge):
+    return edge[2] if edge and len(edge) > 2 else {}
+
+
+def _classify_scoped_edges(edges, scoped):
+    internal, boundary = set(), set()
+    for key, edge in edges.items():
+        left, right = edge[0], edge[1]
+        left_in = left in scoped
+        right_in = right in scoped
+        if left_in and right_in:
+            internal.add(key)
+        elif left_in != right_in:
+            boundary.add(key)
+    return internal, boundary
+
+
 class Graph:
     """Transactional in-memory Neo4j boundary; never connects to a database."""
     def __init__(self):
@@ -20,7 +37,18 @@ class Graph:
             'other_workspace': {'evaluation_scope': 'workspace_other', 'knowledge_package_id': 'knowledge_package_demo', 'id': 'other_0001'},
             'other_ontology': {'evaluation_scope': 'workspace_demo', 'knowledge_package_id': 'knowledge_package_other', 'id': 'other_0002'},
         }
-        self.edges = {'old_edge': ('old_a', 'old_b'), 'other_edge': ('other_workspace', 'other_ontology')}
+        demo_edge_scope = {
+            'evaluation_scope': 'workspace_demo',
+            'knowledge_package_id': 'knowledge_package_demo',
+        }
+        other_edge_scope = {
+            'evaluation_scope': 'workspace_other',
+            'knowledge_package_id': 'knowledge_package_other',
+        }
+        self.edges = {
+            'old_edge': ('old_a', 'old_b', demo_edge_scope),
+            'other_edge': ('other_workspace', 'other_ontology', other_edge_scope),
+        }
         self.marker = None
         self.calls = []
         self.commits = self.rollbacks = 0
@@ -83,16 +111,27 @@ class Graph:
                                    'data_fingerprint': params['data_fingerprint'],
                                    'type_rule_version': params['type_rule_version']}
                     return Result()
-                scoped = {key for key, node in self.nodes.items()
-                          if node.get('evaluation_scope') == params['workspace'] and node.get('knowledge_package_id') == params['ontology']}
-                internal = {key for key, (a, b) in self.edges.items() if a in scoped and b in scoped}
-                boundary = {key for key, (a, b) in self.edges.items() if (a in scoped) != (b in scoped)}
+                workspace = params.get('workspace')
+                ontology = params.get('ontology')
+                scoped = set()
+                for key, node in self.nodes.items():
+                    if node.get('evaluation_scope') == workspace and node.get('knowledge_package_id') == ontology:
+                        scoped.add(key)
+                internal, boundary = _classify_scoped_edges(self.edges, scoped)
                 if 'count(n)' in query: return Result([{'total': len(scoped)}])
                 if 'count(r)' in query: return Result([{'total': len(boundary if 'coalesce' in query else internal)}])
                 if 'RETURN elementId(n)' in query:
-                    return Result([{'id': key, 'kind': [], 'properties': self.nodes[key]} for key in sorted(scoped)])
+                    rows = [
+                        {'id': key, 'kind': [], 'properties': self.nodes.get(key)}
+                        for key in sorted(scoped)
+                    ]
+                    return Result(rows)
                 if 'RETURN elementId(r)' in query:
-                    return Result([{'id': key, 'kind': 'related', 'properties': {}} for key in sorted(internal)])
+                    rows = [
+                        {'id': key, 'kind': 'related', 'properties': _edge_properties(self.edges.get(key))}
+                        for key in sorted(internal)
+                    ]
+                    return Result(rows)
                 if 'DELETE r' in query:
                     assert 'a.`evaluation_scope`=$workspace AND a.`knowledge_package_id`=$ontology' in query
                     assert 'b.`evaluation_scope`=$workspace AND b.`knowledge_package_id`=$ontology' in query
@@ -107,9 +146,13 @@ class Graph:
                     if graph.fail_import: raise ServiceUnavailable('Synthetic write failure')
                     for row in params['rows']:
                         self.nodes['new_' + row['id']] = {**row, 'evaluation_scope': params['workspace'], 'knowledge_package_id': params['ontology']}
-                elif 'MERGE (a)-[:`related`]->(b)' in query:
-                    assert 'a.`knowledge_package_id`=$ontology' in query and 'b.`knowledge_package_id`=$ontology' in query
-                    for key in scoped: self.edges['related_' + key] = (key, key)
+                elif 'MERGE (a)-[r:`related`' in query:
+                    assert 'a.`knowledge_package_id`=$ontology' in query
+                    assert 'b.`knowledge_package_id`=$ontology' in query
+                    assert '{`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}' in query
+                    edge_scope = {'evaluation_scope': workspace, 'knowledge_package_id': ontology}
+                    for key in scoped:
+                        self.edges['related_' + key] = (key, key, edge_scope)
                 else: raise AssertionError(query)
                 return Result()
 
@@ -196,7 +239,11 @@ def test_confirmed_import_only_replaces_the_exact_pair_and_is_idempotent(environ
     assert set(graph.nodes) == {'other_workspace', 'other_ontology', 'new_item_0001'}
     assert graph.nodes['new_item_0001']['evaluation_scope'] == 'workspace_demo'
     assert graph.nodes['new_item_0001']['knowledge_package_id'] == 'knowledge_package_demo'
-    assert graph.edges == {'other_edge': ('other_workspace', 'other_ontology')}
+    other_edge_scope = {
+        'evaluation_scope': 'workspace_other',
+        'knowledge_package_id': 'knowledge_package_other',
+    }
+    assert graph.edges == {'other_edge': ('other_workspace', 'other_ontology', other_edge_scope)}
     assert graph.commits == 1
     assert consumed[0]['config']['workspace_value'] == 'workspace_demo'
     assert consumed[0]['config']['ontology_value'] == 'knowledge_package_demo'

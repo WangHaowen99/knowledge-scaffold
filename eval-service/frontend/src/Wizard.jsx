@@ -9,6 +9,7 @@ import {
   needsScope,
   packageReference,
   requiresSourcePreview,
+  solverNeedsGraph,
   sourceSummary,
   sourceWorkspace,
 } from './domain.js';
@@ -39,7 +40,7 @@ const STEPS = {
   ],
   solver: [
     ['知识包版本', '固定本轮版本'],
-    ['选择数据源', 'Neo4j 业务数据'],
+    ['选择数据源', '业务数据'],
     ['求解验证集', '可编辑后执行'],
     ['准备与确认', '确认后启动'],
   ],
@@ -447,6 +448,8 @@ export function Wizard({
     setConcurrency(concurrencyLimits(type).default);
     setCaseDirty(false);
   }
+  const solverGraphRequired = solver && solverNeedsGraph(operations);
+  const needsGraphAlert = solverGraphRequired && source?.provider !== 'neo4j';
   if (sourceEditor)
     return (
       <div className="wizard-page" ref={pageRef}>
@@ -628,7 +631,7 @@ export function Wizard({
                 </div>
                 <p className="help-text">选择已有配置，或新建后重复使用。</p>
                 {source?.mode === 'dataset' && source?.provider !== 'neo4j' && <DatasetSettings key={sourceId} compact />}
-                {solver && source?.provider !== 'neo4j' && (
+                {needsGraphAlert && (
                   <Alert tone="amber" title="求解验证需要 Neo4j 业务数据源">
                     求解验证需要 Neo4j。请选择 Neo4j 连接，按需导入图数据或使用已有的 Workspace 隔离范围。
                   </Alert>
@@ -738,6 +741,7 @@ export function Wizard({
                     key={`${solverSet.id || 'new'}-${operations ? 'ready' : 'loading'}`}
                     record={solverSet}
                     operations={operations}
+                    packageRef={packageId && releaseId ? { packageId, releaseId } : null}
                     onDirty={setCaseDirty}
                     onSaved={(item) => {
                       setSolverSet(item);

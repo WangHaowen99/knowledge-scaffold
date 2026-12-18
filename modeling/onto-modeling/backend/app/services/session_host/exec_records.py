@@ -6,6 +6,7 @@
     running ──一轮结束、命令没做完──→ waiting ──下一条消息──→ running
     running / waiting ──打断、引擎结束、回收、停机、启动时还开着──→ interrupted ──续跑──→ running
     running / waiting ──命令做完──→ done          interrupted ──放弃──→ abandoned
+    running ──场景构建仅预检或更新未应用──→ blocked
 
 - 「命令做完」按工具箱的命令锁判断：state_helper 在命令开头 acquire、结束 release，锁文件
   `.ontology-state/lock-<命令>.json` 还在就是没做完（一个命令常跨几轮问答，不能一轮结束就算完成）；
@@ -30,7 +31,7 @@ from typing import Callable
 from ... import config
 
 
-STATES = ("running", "waiting", "interrupted", "done", "abandoned")
+STATES = ("running", "waiting", "interrupted", "done", "blocked", "abandoned")
 OPEN_STATES = ("running", "waiting")
 REASONS = ("user", "restart", "recycled", "engine_exit", "shutdown", "ops")
 REASON_TEXT = {
@@ -338,9 +339,12 @@ def start(project_id: str, conversation_id: str, *, root: Path, flow: dict, comm
     """开一份执行记录。command_label 和对话气泡、排队条同一个名字：发消息时已经按名字表取好的（label）优先，
     没有时按这条消息取（`names.py`，「/ontology-research 追加」叫追加资料分析）。"""
     from ..flow import names
+    from . import scenario_progress
 
     node = _node(flow, (flow.get("commands") or {}).get(command_name, {}).get("node")) or {}
     label = label or names.lookup(flow, text or command) or node.get("title") or command_name
+    if command_name == scenario_progress.COMMAND:
+        label = scenario_progress.PREFLIGHT
     now = time.time()
     record = {
         "id": f"ex-{uuid.uuid4().hex[:8]}",
@@ -431,6 +435,7 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
     整个判断持锁做：打断（interrupt）可能在别的线程同时改这份记录，已经中断的不能被改回等待。
     """
     from ...kernel.changesets import worktree
+    from . import scenario_progress
 
     with _lock:
         record, _ = observe_phase(project_id, exec_id, root)
@@ -456,13 +461,14 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
 
                 if prerun.applies(root, record):
                     record["autobuild_handoff_pending"] = True
-            if wrap_up and command == "update" and record["saved"]["files"] == 0:
+            if wrap_up and command in ("update", scenario_progress.COMMAND) and record["saved"]["files"] == 0:
                 try:
                     receipt = json.loads((Path(root) / ".ontology-state/update-no-changes.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     receipt = None
                 if receipt == {"exec_id": exec_id}:
                     record["outcome"] = "no_changes"
+        scenario_progress.finish(record, root, waiting_user=waiting_user, succeeded=wrap_up)
         _write(record)
         return record
 
@@ -473,6 +479,9 @@ def continue_running(project_id: str, exec_id: str) -> dict | None:
         record = get(project_id, exec_id)
         if record is None or record.get("state") != "waiting":
             return None
+        if record.get("outcome") == "not_updated":
+            record.pop("outcome", None)
+            record.pop("outcome_reason", None)
         record.update(state="running", heartbeat_at=time.time())
         _write(record)
         return record
@@ -504,7 +513,7 @@ def interrupt(project_id: str, exec_id: str, reason: str, *, root: Path | None =
 
 def not_resumable_reason(record: dict, root: Path | None, flow: dict | None) -> str | None:
     """续跑前的检查：已结束、输入被改过、节点升级了。"""
-    if record.get("state") in ("done", "abandoned"):
+    if record.get("state") in ("done", "blocked", "abandoned"):
         return "already_finished"
     if record.get("state") != "interrupted" or root is None or flow is None:
         return None
@@ -575,6 +584,8 @@ def view(record: dict, *, root: Path | None = None, flow: dict | None = None) ->
         "saved": {"files": int(saved_info.get("files") or 0), "version_label": saved_info.get("version_label")},
         "resumable": record.get("state") == "interrupted" and reason is None,
         "not_resumable_reason": reason if reason in ("inputs_changed", "node_upgraded") else None,
+        **({"outcome": record["outcome"], "outcome_reason": record.get("outcome_reason") or ""}
+           if record.get("command_name") == "scenario-builder-build" and record.get("outcome") else {}),
     }
 
 

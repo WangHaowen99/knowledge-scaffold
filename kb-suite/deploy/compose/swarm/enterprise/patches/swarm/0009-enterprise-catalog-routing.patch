@@ -1,11 +1,28 @@
 diff --git a/jiuwenswarm/server/worker/execution_requests.py b/jiuwenswarm/server/worker/execution_requests.py
-index 4ec35d5..29f629c 100644
+index f6ae845..3fa0e66 100644
 --- a/jiuwenswarm/server/worker/execution_requests.py
 +++ b/jiuwenswarm/server/worker/execution_requests.py
-@@ -3958,10 +3958,29 @@ class ExecutionRequests:
+@@ -559,7 +559,7 @@ class ExecutionRequests:
+                 # its exact identity is checked even if the Session archived.
+                 "session.detach",
+             }
+-            # 仅广场/目录只读 RPC 跳过会话存活校验（#5886）。不要复用
++            # 仅指定的目录读取和无任务的连接器安装流程免查会话。不要复用
+             # _is_stateless_method_request：其前缀含 skills.toggle / rebuild 等写操作。
+             if (
+                 guarded_method not in unguarded_methods
+@@ -3956,15 +3956,55 @@ class ExecutionRequests:
+         Narrower than ``_is_stateless_method_request``: that predicate only
+         means "skip adapter rebuild", and includes write methods under
+         ``skills.*`` / ``plugins.*``. This one is the session-lifecycle
+-        bypass for plaza/catalog reads only.
++        exception for catalog reads and task-free connector setup.
+         """
          if request.req_method is None:
              return False
          method = request.req_method.value
++        if method in cls._ROUTED_CONNECTOR_SETUP:
++            return cls._is_user_connector_route(request)
 +        if method in cls._ROUTED_CATALOG_READS:
 +            params = request.params if isinstance(request.params, dict) else {}
 +            return (
@@ -17,6 +34,25 @@ index 4ec35d5..29f629c 100644
              return True
          return method.startswith(cls._SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES)
  
++    # Only the installation/connection flow is user-scoped here. Never match
++    # mcp_app tool calls or other writes by prefix.
++    _ROUTED_CONNECTOR_SETUP = frozenset({
++        "mcp.install", "mcp.connect", "mcp.save_credentials",
++        "mcp.oauth.start", "mcp.wait_auth", "mcp.cancel_connect",
++    })
++
++    @staticmethod
++    def _is_user_connector_route(request: AgentRequest) -> bool:
++        params = request.params
++        if not isinstance(params, dict) or params.get("session_id") or params.get("project_id"):
++            return False
++        user = str(request.user_id or "").strip()
++        if request.channel_id != "web" or not user or params.get("user_id", user) != user:
++            return False
++        # Mirror the gateway's _shared_user_route_session_id using the authenticated user.
++        route = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in user)
++        return request.session_id == f"shared_user_{route}"
++
 +    # The gateway uses these envelopes for placement only. Keep real task and
 +    # project checks, tenant binding and owner checks in the normal pipeline.
 +    _ROUTED_CATALOG_READS = frozenset({

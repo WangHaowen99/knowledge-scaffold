@@ -6,7 +6,7 @@ export const HUB_FILE_STATUS = {
 };
 
 export const HUB_FILE_CATEGORY = {
-  objects: '对象', operations: '操作', rules: '规则', metrics: '指标',
+  objects: '对象', operations: '操作', solver: '求解器', rules: '规则', metrics: '指标',
   scripts: '脚本', mappings: '数据映射', manifest: '包清单', index: '索引', other: '其他',
 };
 

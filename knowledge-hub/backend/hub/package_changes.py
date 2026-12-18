@@ -24,10 +24,10 @@ SUMMARY_TEXT_CHARS = 1000
 MAX_SUMMARY_POINTS = 5
 MAX_ASPECTS_PER_POINT = 3
 TEXT_SUFFIXES = {'.md', '.json', '.yaml', '.yml', '.py', '.txt', '.csv'}
-CATEGORY_ORDER = ('objects', 'operations', 'rules', 'metrics', 'scripts', 'mappings',
+CATEGORY_ORDER = ('objects', 'operations', 'solver', 'rules', 'metrics', 'scripts', 'mappings',
                   'manifest', 'index', 'other')
 CATEGORY_LABELS = {
-    'objects': '对象', 'operations': '操作', 'rules': '规则', 'metrics': '指标',
+    'objects': '对象', 'operations': '操作', 'solver': '求解器', 'rules': '规则', 'metrics': '指标',
     'scripts': '脚本', 'mappings': '对象数据映射', 'manifest': '包清单',
     'index': '包索引', 'other': '其他文件',
 }
