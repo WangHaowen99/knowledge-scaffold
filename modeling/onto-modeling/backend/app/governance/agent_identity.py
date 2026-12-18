@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from .. import config
-from . import agent_exec
+from . import agent_exec, project_scope
 
 _log = logging.getLogger(__name__)
 
@@ -53,8 +53,11 @@ def _agent_ids() -> tuple[int, int] | None:
     return entry.pw_uid, entry.pw_gid
 
 
-def _control_env() -> dict[str, str]:
-    env = {"ONTO_AGENT_PYTHON": sys.executable}
+def _control_env(cwd=None) -> dict[str, str]:
+    env = {"ONTO_AGENT_PYTHON": sys.executable, **agent_exec.sandbox_env(os.environ)}
+    scope = project_scope.ProjectScope.for_root(Path(cwd)) if cwd else None
+    if scope:
+        env[project_scope.SCOPE_ENV] = str(scope.root)
     if agent_user():
         env[agent_exec.AGENT_USER_ENV] = agent_user()
     return env
@@ -82,7 +85,7 @@ def real_cli_path() -> str:
     return shutil.which("claude") or ""
 
 
-def claude_options(env: dict[str, str]) -> dict:
+def claude_options(env: dict[str, str], cwd=None) -> dict:
     """SDK 选项里替换 cli_path 与 env：CLI 经包装启动，环境只留模型网关配置与 CLI 开关。
 
     SDK 会把后端的 os.environ 并进子进程环境，筛选因此放在包装里做（agent_exec.cli_env）。
@@ -94,7 +97,7 @@ def claude_options(env: dict[str, str]) -> dict:
     os.environ.setdefault(agent_exec.REAL_CLI_ENV, real)
     return {
         "cli_path": str(CLI_SHIM),
-        "env": {**env, agent_exec.REAL_CLI_ENV: real, **_control_env()},
+        "env": {**env, agent_exec.REAL_CLI_ENV: real, **_control_env(cwd)},
     }
 
 
@@ -148,7 +151,7 @@ def identity_for_cwd(cwd) -> dict[str, str]:
 
 def jiuwen_env(env: dict[str, str] | None, cwd=None) -> dict[str, str]:
     identity = identity_for_cwd(cwd) if cwd is not None else {}
-    return {**agent_exec.shell_env(dict(env or os.environ)), **identity, **_control_env()}
+    return {**agent_exec.shell_env(dict(env or os.environ)), **identity, **_control_env(cwd)}
 
 
 def install_jiuwen_shell_isolation() -> bool:
@@ -163,7 +166,9 @@ def install_jiuwen_shell_isolation() -> bool:
     original = shell_operation.ShellOperation._create_subprocess
 
     async def isolated(self, command, cwd, env, **kwargs):
-        return await original(self, jiuwen_command(command), cwd, jiuwen_env(env, cwd), **kwargs)
+        roots = self._get_sandbox_roots()
+        root = roots[0] if roots else cwd
+        return await original(self, jiuwen_command(command), cwd, jiuwen_env(env, root), **kwargs)
 
     isolated.__wrapped__ = original  # type: ignore[attr-defined]
     shell_operation.ShellOperation._create_subprocess = isolated

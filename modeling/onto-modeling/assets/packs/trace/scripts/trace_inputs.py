@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -119,6 +120,19 @@ def verify_results(payload: dict, results: list) -> None:
             raise ValueError(f'场景 {case_id} 实际初始输入不一致，不能计为通过')
 
 
+def source_anchor(source: Path) -> str:
+    cwd = Path.cwd()
+    for root in (cwd, *cwd.parents):
+        if root.parent.name == 'workspaces' or (root.name == 'assistant' and root.parent.parent.name == 'changesets'):
+            target = source.resolve()
+            if not target.is_relative_to(root / 'ontology' / 'testcase'):
+                raise ValueError('场景必须来自当前项目的 ontology/testcase 目录')
+            return target.relative_to(root).as_posix()
+    if os.environ.get('ONTO_RUN_PROJECT'):
+        raise ValueError('请从当前项目工作区执行场景验证')
+    return source.name
+
+
 def main() -> int:
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
@@ -132,6 +146,7 @@ def main() -> int:
     output = logging.Logger('trace_inputs.json', logging.INFO)
     output.addHandler(logging.StreamHandler(sys.stdout))
     try:
+        source = source_anchor(args.source)
         result = (verify(args.source, json.loads(args.actual.read_text(encoding='utf-8')))
                   if args.actual else parse_source(args.source))
         if args.results:
@@ -141,7 +156,7 @@ def main() -> int:
                 raise ValueError('不能覆盖场景确认稿')
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-        output.info(json.dumps({'status': 'passed', 'source_sha256': result['source_sha256'],
+        output.info(json.dumps({'status': 'passed', 'source': source, 'source_sha256': result['source_sha256'],
                           'scenarios': len(result['scenarios']),
                           'fields': sum(len(s['inputs']) for s in result['scenarios'])}, ensure_ascii=False))
         return 0

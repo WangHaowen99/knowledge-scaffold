@@ -227,6 +227,7 @@ def test_both_engines_read_the_plugin_rules_and_the_offline_tool_works(env):
     loader = JiuwenAssetLoader.for_workspace(workspace)
     prompt = loader.system_prompt()
     assert prompt.startswith("# 插件开发助手") and "state_helper" not in prompt and "research" not in prompt
+    assert "禁止枚举" in prompt
     assert {pattern.pattern for pattern, _ in loader.pre_tool_use_hooks()} == {
         "^(?:Bash)$", "^(?:Read|NotebookRead)$", "^(?:Edit|Write|MultiEdit|NotebookEdit)$"}
     assert loader.expand_command("/ontology-research 合成") == "/ontology-research 合成"

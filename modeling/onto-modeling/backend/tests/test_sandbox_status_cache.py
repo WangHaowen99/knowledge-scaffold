@@ -5,6 +5,22 @@ import threading
 from app.services import sandbox_status
 
 
+def test_gateway_change_invalidates_green_badge_without_probing_rejected_address(monkeypatch):
+    calls = []
+
+    def probe(gateway):
+        calls.append(gateway)
+        return {"connected": bool(gateway)}
+
+    monkeypatch.setattr(sandbox_status.client, "gateway_status", probe)
+    monkeypatch.setattr(sandbox_status, "_cache", None)
+    monkeypatch.setenv("ONTO_WEB_SANDBOX_GATEWAY_URL", "https://service.example.net")
+    assert sandbox_status.cached_status()["connected"]
+    monkeypatch.setenv("ONTO_WEB_SANDBOX_GATEWAY_URL", "https://service.example.net/?synthetic")
+    assert not sandbox_status.cached_status()["connected"]
+    assert calls == ["https://service.example.net", ""]
+
+
 def _probe_counter(monkeypatch, results):
     calls = []
 
