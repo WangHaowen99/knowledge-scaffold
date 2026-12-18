@@ -180,7 +180,7 @@ function SectionField({ title, text, disabled, origin, known, entry, onChange })
 
 export default function EntryEditor({ id, rows, onChanged, tick }) {
   const { api } = useApp();
-  const { pid, scope, meta } = useProject();
+  const { pid, scope } = useProject();
   const inheritanceNoteId = useId();
   const lockFor = useLockCopy();
   const [entry, setEntry] = useState(null);
@@ -193,6 +193,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const [loadedDraftAt, setLoadedDraftAt] = useState(null);
   const [save, setSave] = useState({ kind: 'idle', at: null });
   const [result, setResult] = useState(null);
+  const [loadedVersion, setLoadedVersion] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [raw, setRaw] = useState(false);
@@ -209,7 +210,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const hasDraftRef = useRef(false);
   const [, setNow] = useState(0);
 
-  const load = useCallback(async ({ keepResult, preserveEdits = false, notifySync = false } = {}) => {
+  const load = useCallback(async ({ keepResult, preserveEdits = false } = {}) => {
     try {
       await saveQueue.current; // 排着的暂存先落地，再读
       const e = await api.studioEntry(pid, id);
@@ -231,6 +232,8 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         setEntry((previous) => ({ ...previous, write_pause: e.write_pause, base_protection: e.base_protection }));
         return;
       }
+      const project = await api.project(pid);
+      setLoadedVersion(project.version_label || '');
       draftUpdate.accept(e.draft);
       setEntry(e);
       setError(null);
@@ -247,7 +250,6 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       dirty.current = false;
       localEdits.current = !!d;
       if (!keepResult) setResult(null);
-      if (notifySync && sync?.action === 'reload') toast('已同步最新修改', 'refresh');
     } catch (e) {
       setError(e);
     }
@@ -363,8 +365,12 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   const discard = async () => {
     setDiscardOpen(false);
-    if (draftUpdate.blocked.current) return;
     try {
+      if (draftUpdate.blocked.current || externalUpdate) {
+        // 冲突窗口只能放弃自己的输入，不能删除其他窗口的草稿。
+        await load();
+        return;
+      }
       dirty.current = false;
       localEdits.current = false;
       await saveQueue.current; // 等正在存的那次落地，免得放弃之后又被它存回来
@@ -380,12 +386,12 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     }
   };
 
-  // 别处改了这个条目（助手、MCP、另一会话）：无本地改动时自动同步，有未保存编辑时保留表单并提醒
+  // 别处改了这个条目（助手、MCP、另一会话）：保留当前表单并提醒，由用户明确重新加载
   const mountTick = useRef(tick);
   useEffect(() => {
     if (tick === mountTick.current) return;
     mountTick.current = tick;
-    if (!raw) load({ preserveEdits: true, notifySync: true });
+    if (!raw) load({ preserveEdits: true });
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
@@ -441,7 +447,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       ) : (
         <>
           <div className="stt-bar">
-            <span className="row g4"><Icon name="history" size={12} />{loadedDraftAt ? `已载入上次未保存的草稿（${hhmm(loadedDraftAt)}）` : `当前版本 ${meta?.version_label || ''}`}</span>
+            <span className="row g4"><Icon name="history" size={12} />{loadedDraftAt ? `已载入上次未保存的草稿（${hhmm(loadedDraftAt)}）` : `当前版本 ${loadedVersion}`}</span>
             {saveText ? (
               <>
                 <span>·</span>
@@ -455,13 +461,13 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             </div>
           ) : null}
           <div className={cx('bd', lockInfo && 'stt-lock')}>
-            {draftUpdate.conflict ? <DraftConflictNote content={JSON.stringify(form, null, 2)} onReload={() => load()} /> : null}
+            {draftUpdate.conflict ? <DraftConflictNote onReload={() => load()} /> : null}
             {baseProtection || updatePaused ? <Note tone="gray" icon="lock" className="mb12"><span id={inheritanceNoteId}>{editState.notice}</span></Note> : null}
             <InheritanceRecovery entry={entry} />
             {externalUpdate ? (
               <div className="note amber mb12">
                 <Icon name="alert" />
-                <div className="grow">该条目已被助手或其他会话更新，当前表单仍基于旧版本</div>
+                <div className="grow">其他窗口或会话已保存新版本，当前内容未更新，请重新加载</div>
                 <Button size="xs" kind="primary" onClick={() => setDiscardOpen(true)}>放弃并加载最新</Button>
               </div>
             ) : staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
@@ -585,6 +591,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       )}
       <Modal
         open={discardOpen}
+        className="studio-draft-discard-dialog"
         onClose={() => setDiscardOpen(false)}
         icon="trash"
         danger

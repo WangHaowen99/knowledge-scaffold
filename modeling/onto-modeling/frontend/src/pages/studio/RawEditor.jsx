@@ -44,7 +44,7 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
   const saveQueue = useRef(Promise.resolve());
   const baseRef = useRef('');
 
-  const load = useCallback(async ({ preserveEdits = false, notifySync = false } = {}) => {
+  const load = useCallback(async ({ preserveEdits = false } = {}) => {
     try {
       await saveQueue.current;
       const [f, d] = await Promise.all([api.fileContent(pid, entry.path), api.studioDraft(pid, entry.id).then((r) => r.draft)]);
@@ -69,18 +69,17 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
       setSaveNote(null);
       dirty.current = false;
       localEdits.current = !!restored;
-      if (notifySync && sync?.action === 'reload') toast('已同步最新修改', 'refresh');
     } catch (e) {
       setError(e);
     }
   }, [api, pid, entry.path, entry.id]);
   useEffect(() => { load(); }, [load]);
-  // 别处改了这个文件（助手、另一会话）：无本地改动时自动同步，有未保存编辑时保留内容并提示
+  // 别处改了这个文件（助手、另一会话）：保留当前内容并提示，由用户明确重新加载
   const mountTick = useRef(tick);
   useEffect(() => {
     if (tick === mountTick.current) return;
     mountTick.current = tick;
-    load({ preserveEdits: true, notifySync: true });
+    load({ preserveEdits: true });
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const notes = rawNotices(file, draft);
@@ -181,7 +180,7 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
 
   return (
     <div className="stt-raw" data-draft-conflict-editor>
-      {draftUpdate.conflict ? <DraftConflictNote content={text} onReload={() => load()} /> : null}
+      {draftUpdate.conflict ? <DraftConflictNote onReload={() => load()} /> : null}
       <div className="fl-ptb">
         <span>{chip}</span>
         <span className="sp" />

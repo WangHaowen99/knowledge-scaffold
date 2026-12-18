@@ -20,7 +20,7 @@ export function useDraftUpdate() {
     const unload = (event) => { event.preventDefault(); event.returnValue = ''; };
     const click = (event) => {
       const target = event.target.closest('a,button,tr');
-      if (!target || target.closest('[data-draft-conflict-editor]')) return;
+      if (!target || target.closest('[data-draft-conflict-editor], .studio-draft-discard-dialog')) return;
       if (!window.confirm('本窗口有尚未暂存的修改，离开将丢失这些修改。是否离开？')) {
         event.preventDefault(); event.stopPropagation();
       }
