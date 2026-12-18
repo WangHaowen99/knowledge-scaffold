@@ -179,13 +179,13 @@ def test_claude_engine_options_use_wrapper(monkeypatch):
     assert options.env[agent_exec.REAL_CLI_ENV]
 
 
-def test_jiuwen_commands_run_through_shell_wrapper(monkeypatch):
-    pytest.importorskip("openjiuwen")
-    from openjiuwen.core.sys_operation.local import shell_operation
-
+def test_jiuwen_commands_run_through_shell_wrapper(jiuwen_shell):
+    original = jiuwen_shell._create_subprocess
     assert agent_identity.install_jiuwen_shell_isolation()
-    assert hasattr(shell_operation.ShellOperation._create_subprocess, "__wrapped__")
+    installed = jiuwen_shell._create_subprocess
+    assert installed.__wrapped__ is original
     assert agent_identity.install_jiuwen_shell_isolation()  # 幂等，不重复包
+    assert jiuwen_shell._create_subprocess is installed
 
     async def run() -> str:
         env = agent_identity.jiuwen_env({**os.environ, **SECRET_ENV})

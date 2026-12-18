@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import os
+import shutil
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -88,6 +89,7 @@ def install() -> bool:
 
     check_shell = ShellOperation._check_shell_sandbox
     build_grep = GrepTool._build_grep_command
+    build_rg = GrepTool._build_rg_command
 
     @functools.wraps(build_grep)
     def scoped_grep(self, **kwargs):
@@ -95,6 +97,18 @@ def install() -> bool:
         if command and command.startswith("grep -R "):
             return "grep -r " + command.removeprefix("grep -R ")
         return command
+
+    @functools.wraps(build_rg)
+    def scoped_rg(self, *, rg_path="rg", file_type=None, **kwargs):
+        """SDK 会把绝对命令路径也当作资料路径。系统 rg 按命令名执行，私有工具不可用时用 grep。"""
+        shell = self.operation.shell()
+        if os.name == "posix" and isinstance(shell, ShellOperation) and shell._get_sandbox_roots():
+            system_dirs = (Path("/usr/bin"), Path("/usr/local/bin"))
+            if rg_path == shutil.which("rg") and Path(rg_path).resolve().parent in system_dirs:
+                rg_path = "rg"
+            elif not file_type and not kwargs["multiline"]:
+                return scoped_grep(self, **kwargs)
+        return build_rg(self, rg_path=rg_path, file_type=file_type, **kwargs)
 
     def guarded_check(self, command, actual_cwd):
         error = check_shell(self, command, actual_cwd)
@@ -116,6 +130,7 @@ def install() -> bool:
     FsOperation._resolve_path = guarded_resolve
     ShellOperation._check_shell_sandbox = guarded_check
     GrepTool._build_grep_command = scoped_grep
+    GrepTool._build_rg_command = scoped_rg
     for name in _READ_METHODS:
         setattr(FsOperation, name, _reading_method(getattr(FsOperation, name)))
     GrepTool.invoke = _reading_method(GrepTool.invoke)

@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from app import config
-from app.governance import agent_identity
+from app.governance import agent_identity, project_scope
 from app.kernel.writepath import agent_commits
 from app.services.workspace import WorkspaceManager
 from app.services.workspace.gitops import _run_git
@@ -82,7 +82,6 @@ def test_hooks_published_and_installed(project):
     assert agent_commits.install(root) is False  # 已经指向就不动
 
 
-@pytest.mark.skipif(not Path("/proc/self").exists(), reason="Linux Landlock")
 def test_isolated_shell_runs_published_hooks(project):
     _, _, root = project
     env = agent_identity.jiuwen_env(os.environ, root)
@@ -94,7 +93,13 @@ def test_isolated_shell_runs_published_hooks(project):
 
     (root / "notes").mkdir(exist_ok=True)
     (root / "notes/demo.md").write_text("合成笔记")
+    previous = _run_git(root, ("rev-parse", "HEAD")).stdout
     result = commit("notes/demo.md")
+    if not project_scope.supports_landlock():
+        assert result.returncode == 126 and "项目文件隔离无法启用" in result.stderr
+        assert _run_git(root, ("rev-parse", "HEAD")).stdout == previous
+        assert not _run_git(root, ("diff", "--cached", "--name-only")).stdout
+        return
     assert result.returncode == 0, result.stderr
     assert "Onto-Source: agent" in last_message(root)
     (root / "resource/demo.md").write_text("合成资料")

@@ -131,12 +131,11 @@ class JiuwenAssetLoader:
         return index
 
     def system_prompt(self) -> str:
-        parts: list[str] = [SCOPE_NOTE]
         try:
-            parts.append(self.rules_file.read_text(encoding="utf-8").strip())
+            rules = self.rules_file.read_text(encoding="utf-8").strip()
         except OSError:
-            parts.append("你是本体建模助手，在专家的项目工作区内工作（当前目录即项目根）。")
-        parts.append(_FILE_READ_NOTE)
+            rules = "你是本体建模助手，在专家的项目工作区内工作（当前目录即项目根）。"
+        parts = [rules, SCOPE_NOTE, _FILE_READ_NOTE]
         if self.plugin_dev:
             parts.append(_PLUGIN_RUNTIME_NOTE)
             return "\n\n".join(parts)

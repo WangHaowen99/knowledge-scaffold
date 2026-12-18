@@ -142,7 +142,7 @@ def main(argv: list[str]) -> int:
             project_scope.restrict(root, env)
         except (OSError, ValueError, RuntimeError):
             _complain("项目文件隔离无法启用，已停止执行。请检查工作区及 Linux Landlock 支持。")
-            return 1
+            return 126
     if mode == "cli":
         real_cli = env.get(REAL_CLI_ENV, "")
         if not real_cli:

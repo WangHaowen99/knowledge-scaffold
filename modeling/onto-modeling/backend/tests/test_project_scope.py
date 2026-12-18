@@ -139,7 +139,7 @@ assert scope.ProjectScope.for_root(root).root == root
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux Landlock")
+@pytest.mark.skipif(os.name != "posix", reason="需要 POSIX shell")
 @pytest.mark.parametrize("engine", ["claude", "jiuwen"])
 def test_real_process_tree_restricts_runtime_paths(projects, engine, monkeypatch):
     root, other = projects
@@ -165,13 +165,19 @@ PY
 '''
     env = {"PATH": os.environ["PATH"], "HOME": str(Path.home())}
     if engine == "claude":
+        monkeypatch.setenv(agent_exec.REAL_CLI_ENV, "/bin/bash")
+        monkeypatch.setattr(agent_identity, "real_cli_path", lambda: "/bin/bash")
         options = agent_identity.claude_options(env, root)
-        env = {**options["env"], agent_exec.REAL_CLI_ENV: "/bin/bash"}
+        env = options["env"]
         args = [options["cli_path"], "-c", command, "--", other]
     else:
         env = agent_identity.jiuwen_env(env, root)
         args = [agent_identity.SHELL_SHIM, "/bin/bash", "-c", command, "--", other]
     result = proc.run(args, cwd=root, env=env, capture_output=True, text=True, timeout=20)
+    if not project_scope.supports_landlock():
+        assert result.returncode == 126 and "项目文件隔离无法启用" in result.stderr
+        assert not result.stdout and not (root / "ontology/testcase/new.md").exists()
+        return
     assert result.returncode == 0, result.stderr
     assert result.stdout == "合成资料合成模板"
     assert (root / "ontology/testcase/new.md").is_file()

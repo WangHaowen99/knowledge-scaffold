@@ -92,11 +92,20 @@ _READ = (1 << 0) | (1 << 2) | (1 << 3)
 _FILE = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 14)
 
 
+def supports_landlock() -> bool:
+    """只查询内核 ABI，不创建规则或改变调用进程的权限。"""
+    if sys.platform != "linux" or platform.machine() not in {"x86_64", "aarch64", "riscv64"}:
+        return False
+    return ctypes.CDLL(None).syscall(_CREATE_RULESET, None, 0, _VERSION) >= 3
+
+
 def restrict(root: str, env: dict[str, str]) -> None:
     """在 exec 前安装 Landlock；命令、解释器及其所有后代继承同一边界。"""
     scope = ProjectScope.for_root(Path(root))
-    if scope is None or sys.platform != "linux" or platform.machine() not in {"x86_64", "aarch64", "riscv64"}:
+    if scope is None:
         raise PermissionError(DENIED)
+    if not supports_landlock():
+        raise PermissionError("项目文件隔离需要 Landlock ABI 3 或更高版本")
     libc = ctypes.CDLL(None, use_errno=True)
 
     def check(result: int) -> int:
@@ -104,9 +113,6 @@ def restrict(root: str, env: dict[str, str]) -> None:
             raise OSError(ctypes.get_errno(), "项目文件隔离不可用")
         return result
 
-    abi = check(libc.syscall(_CREATE_RULESET, None, 0, _VERSION))
-    if abi < 3:
-        raise PermissionError("项目文件隔离需要 Landlock ABI 3 或更高版本")
     rights = (1 << 15) - 1
     ruleset = check(libc.syscall(_CREATE_RULESET, struct.pack("=Q", rights), 8, 0))
 
