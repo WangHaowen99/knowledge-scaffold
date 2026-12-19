@@ -49,7 +49,7 @@ def test_template_with_prepared_identity():
     assert entry.subject_field == "uuid"
     assert entry.subject_prefix == "uuid~"
     assert entry.user_id_strategy == "external_subject"
-    assert entry.handoff_access_token is True
+    assert entry.handoff_access_token is False
     assert entry.logout_url().startswith("http://127.0.0.1:49100/logout?redirect=")
 
 
@@ -67,7 +67,7 @@ def test_valid_config(tmp_path, handoff):
         data["connections"][0]["handoff_access_token"] = handoff
     result = check(tmp_path, json.dumps(data))
     assert result.returncode == 0
-    assert ("已关闭" if handoff is False else "已开启") in result.stdout
+    assert ("已开启" if handoff is True else "已关闭") in result.stdout
     assert "uuid~" in result.stdout
 
 

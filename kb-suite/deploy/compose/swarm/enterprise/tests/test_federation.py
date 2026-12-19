@@ -75,7 +75,7 @@ def wizard_config(tmp_path, monkeypatch, registration, options):
             path.write_text(json.dumps(config), encoding="utf-8")
         entry = employee.preflight(settings_dir)
         assert entry["redirect_uri"] == registration["redirect_uri"]
-        assert entry["handoff_access_token"] is options.get("handoff_access_token", True)
+        assert entry["handoff_access_token"] is options.get("handoff_access_token", False)
         assert entry["subject_field"] == "uuid"
         assert entry["subject_prefix"] == "uuid~"
         assert not employee.demonstration()
@@ -94,7 +94,8 @@ async def provider(tmp_path, request, monkeypatch):
         single = options.get("single", False)
         intranet = options.get("intranet", False)
         config = demo_idp.connections(sock.getsockname()[1], 49012, include_oidc=not single,
-                                      intranet_profile=intranet)
+                                      intranet_profile=intranet,
+                                      handoff_access_token=options.get("handoff_access_token", True))
         if "redirect_uri" in options:
             config["connections"][-1]["redirect_uri"] = options["redirect_uri"]
         server = uvicorn.Server(uvicorn.Config(
@@ -116,8 +117,10 @@ async def provider(tmp_path, request, monkeypatch):
                 path = wizard_config(tmp_path, monkeypatch, config["connections"][-1], options)
             else:
                 client = json.loads(json.dumps(config))
-                overrides = {k: v for k, v in options.items() if k not in ("single", "intranet")}
+                overrides = {k: v for k, v in options.items() if k not in ("single", "intranet", "omit_handoff")}
                 client["connections"][-1].update(overrides)
+                if options.get("omit_handoff"):
+                    client["connections"][-1].pop("handoff_access_token")
                 path = tmp_path / "connections.json"
                 path.write_text(json.dumps(client))
             settings = Settings(_env_file=None, IDENTITY_FEDERATION_CONFIG_FILE=str(path),
@@ -382,9 +385,9 @@ async def test_intranet_profile_directory_honors_announced_lifetime(provider, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider,org", [
-    ({"single": True, "intranet": True, "wizard_group": "",
+    ({"single": True, "intranet": True, "wizard_group": "", "handoff_access_token": True,
       "redirect_uri": HTTP_CALLBACK.replace("/profile/", "/staff/")}, "workswarm"),
-    ({"single": True, "intranet": True, "wizard_group": "org_b",
+    ({"single": True, "intranet": True, "wizard_group": "org_b", "handoff_access_token": True,
       "redirect_uri": HTTPS_CALLBACK.replace("/profile/", "/staff/")}, "org_b"),
 ], indirect=["provider"], ids=["http-default-org", "https-selected-org"])
 async def test_intranet_wizard_login_and_knowledge_membership(provider, org):
@@ -473,11 +476,11 @@ def test_oauth_is_the_only_demo_connection():
     client, = config["connections"]
     assert client["provider_type"] == "oauth2_userinfo"
     assert client["user_id_strategy"] == "external_subject"
-    assert client.pop("handoff_access_token") is True
+    assert client.pop("handoff_access_token") is False
     assert demo_idp.matches_demo(config, 49100, 49012)
-    assert UserInfoConfig.model_validate(client).handoff_access_token is True
-    disabled = demo_idp.connections(49100, 49012, handoff_access_token=False)["connections"][0]
-    assert UserInfoConfig.model_validate(disabled).handoff_access_token is False
+    assert UserInfoConfig.model_validate(client).handoff_access_token is False
+    enabled = demo_idp.connections(49100, 49012, handoff_access_token=True)["connections"][0]
+    assert UserInfoConfig.model_validate(enabled).handoff_access_token is True
     assert not any(route.path.startswith("/oidc") for route in demo_idp.create_app(config, EMPLOYEES).routes)
     client.pop("user_id_strategy")
     assert UserInfoConfig.model_validate(client).user_id_strategy == "generated"

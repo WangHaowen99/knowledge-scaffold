@@ -1,0 +1,459 @@
+diff --git a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+index fc7d731..bfb92fb 100644
+--- a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
++++ b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+@@ -1111,6 +1111,31 @@ def _validate_employee_forwarding(entry: dict[str, Any], transport: str) -> None
+             raise ValueError("Remove static identity or Host headers before enabling employee forwarding")
+ 
+ 
++def _validate_identity_delegation(entry: dict[str, Any], transport: str) -> None:
++    enabled = entry.get("delegate_user_identity", False)
++    audience = entry.get("delegation_audience", "")
++    if not isinstance(enabled, bool) or not isinstance(audience, str):
++        raise ValueError("Identity delegation requires a JSON boolean and a string audience")
++    audience = audience or str(entry.get("name") or "").strip()
++    internal = {"kb-gateway", "swarm-llm", "swarm-mcp", "onto-hub", "onto-data", "ks-auth", "swarm", "kb-auth"}
++    if (enabled or entry.get("delegation_audience")) and (
++        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", audience) or audience in internal
++    ):
++        raise ValueError("Identity delegation requires a valid external audience")
++    if not enabled:
++        return
++    if entry.get("forward_user_token", False) is not False:
++        raise ValueError("Identity delegation and employee token forwarding are mutually exclusive")
++    if transport not in {"sse", "http", "streamable-http", "streamable_http"}:
++        raise ValueError("Identity delegation requires a remote MCP")
++    url = entry.get("url")
++    if not isinstance(url, str) or re.search(r"[{}\\#\s\x00-\x1f\x7f]", url):
++        raise ValueError("Identity delegation requires a fixed HTTP(S) endpoint")
++    target = urlsplit(url)
++    if target.scheme not in {"http", "https"} or not target.hostname or target.username is not None or target.port == 0:
++        raise ValueError("Identity delegation requires a fixed HTTP(S) endpoint")
++
++
+ def validate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
+     """校验 MCP 模板内的 ``mcp_entry``（对齐 servers[] 结构，但不保留条目级 enabled）。
+ 
+@@ -1129,6 +1154,7 @@ def validate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
+             "mcp_entry.transport must be one of: " + ", ".join(sorted(_VALID_MCP_TRANSPORTS))
+         )
+     _validate_employee_forwarding(normalized, transport)
++    _validate_identity_delegation(normalized, transport)
+     if transport == "stdio":
+         command = str(normalized.get("command", "")).strip()
+         if not command:
+diff --git a/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py b/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
+index e4b3689..11f7429 100644
+--- a/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
++++ b/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
+@@ -113,3 +113,32 @@ async def test_employee_switch_round_trip_and_downgrade(manager_api):
+     response = await manager_api.http.patch(url, json={"mcp_entry": entry})
+     assert response.status_code == 200
+     assert response.json()["data"]["mcp_entry"] == entry
++
++
++@pytest.mark.asyncio
++async def test_delegated_identity_round_trip_and_validation(manager_api):
++    # All values and identities in this test are synthetic.
++    entry = {"name": "reports", "transport": "streamable-http", "url": "https://tools.example.org/mcp",
++             "delegate_user_identity": True, "delegation_audience": "reports-api",
++             "headers": {"X-Api-Key": "synthetic"}, "server_tls_verify": False}
++    row = await _create(manager_api, entry)
++    assert row["mcp_entry"] == entry
++    url = "/api/v1/mcp-templates/" + row["template_id"]
++    invalids = [
++        {"delegate_user_identity": "true"}, {"delegation_audience": None}, {"delegation_audience": 42},
++        {"delegation_audience": "bad audience"}, {"delegation_audience": "a" * 129},
++        {"forward_user_token": True}, {"transport": "stdio", "command": "example"},
++        {"url": "https://{host}/mcp"}, {"url": "https://tools.example.org/mcp#part"},
++        {"url": "https://user@tools.example.org/mcp"}, {"url": "file:///mcp"},
++    ]
++    invalids.extend({"delegation_audience": aud} for aud in (
++        "kb-gateway", "swarm-llm", "swarm-mcp", "onto-hub", "onto-data", "ks-auth", "swarm", "kb-auth",
++    ))
++    for change in invalids:
++        response = await manager_api.http.patch(url, json={"mcp_entry": {**entry, **change}})
++        assert response.status_code in {400, 422}
++    for audience in ("", "reports-v2"):
++        updated = {**entry, "delegation_audience": audience}
++        response = await manager_api.http.patch(url, json={"mcp_entry": updated})
++        assert response.status_code == 200
++        assert response.json()["data"]["mcp_entry"] == updated
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index 9736009..90e3372 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -1199,6 +1199,14 @@
+     "deleteConfirm": "Delete this embedding template?"
+   },
+   "mcpTemplate": {
++    "delegateIdentity": "Pass user identity to MCP",
++    "delegationBadge": "User identity",
++    "delegationHint": "Requests pass through the identity delegation proxy. X-Delegation-Token carries a signed token. Verify it with /.well-known/jwks.json under the workbench URL, then read sub.",
++    "delegationAudience": "Recipient identifier (aud)",
++    "delegationAudienceHint": "Leave blank to use the MCP name.",
++    "delegationConflict": "Identity delegation and employee token forwarding cannot both be enabled.",
++    "delegationAudienceError": "Enter a valid external recipient identifier; internal recipients are reserved.",
++    "delegationUrlError": "Use a fixed HTTP or HTTPS endpoint without credentials, variables or a fragment.",
+     "employeeHeadersHint": "Authorization is set automatically. Add only other headers required by the service.",
+     "employeeCustomHint": "Optional. No Agent registration or token URL is needed.",
+     "employeeDualHint": "Dual authentication is configured. Remove dynamic_token_url below to forward only the current user.",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 6e67193..021172c 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -1199,6 +1199,14 @@
+     "deleteConfirm": "确认删除该 Embedding 模板？"
+   },
+   "mcpTemplate": {
++    "delegateIdentity": "向 MCP 传递用户身份",
++    "delegationBadge": "传递用户身份",
++    "delegationHint": "开启后，请求经身份委托代理转发。请求头 X-Delegation-Token 带签名令牌，下游用工作台地址下的 /.well-known/jwks.json 验签后读取 sub。",
++    "delegationAudience": "接收方标识（aud）",
++    "delegationAudienceHint": "留空时使用 MCP 名称。",
++    "delegationConflict": "不能同时开启身份委托和员工令牌转发。",
++    "delegationAudienceError": "请输入有效的外部接收方标识，不能使用内部接收方。",
++    "delegationUrlError": "请输入固定的 HTTP 或 HTTPS 服务地址，去掉账号、密码、变量和片段。",
+     "employeeHeadersHint": "系统自动填写 Authorization。这里仅需添加业务服务要求的其他请求头。",
+     "employeeCustomHint": "可留空。此模式无需 Agent 注册或令牌地址。",
+     "employeeDualHint": "此连接器已配置双身份认证。若要仅传员工身份，请先移除下方的 dynamic_token_url。",
+diff --git a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+index 7a5e2b3..ce77d1e 100644
+--- a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+@@ -22,7 +22,7 @@ import {
+   reservedMcpCustomFields,
+ } from './mcpTemplateCustomConfig';
+ import {
+-  employeeForwardingError,
++  delegationError,
+   suggestedConnectorName,
+   headerRowsFromRecord,
+   headersRecordFromEntry,
+@@ -72,6 +72,8 @@ interface FormState {
+   timeout_s: string;
+   headerRows: HeaderRow[];
+   forward_user_token: boolean;
++  delegate_user_identity: boolean;
++  delegation_audience: string;
+   custom_config: string;
+ }
+ 
+@@ -84,6 +86,8 @@ const empty = (): FormState => ({
+   timeout_s: '',
+   headerRows: [newHeaderRow()],
+   forward_user_token: false,
++  delegate_user_identity: false,
++  delegation_audience: '',
+   custom_config: '',
+ });
+ 
+@@ -99,6 +103,8 @@ function dirtySnapshot(form: FormState) {
+     headers: form.headerRows.map(({ key, value }) => ({ key, value })),
+     custom_config: form.custom_config,
+     forward_user_token: form.forward_user_token,
++    delegate_user_identity: form.delegate_user_identity,
++    delegation_audience: form.delegation_audience,
+   };
+ }
+ 
+@@ -144,6 +150,8 @@ function buildMcpEntry(
+     url: form.url.trim(),
+   };
+   if (form.forward_user_token) entry.forward_user_token = true;
++  entry.delegate_user_identity = form.delegate_user_identity;
++  if (form.delegation_audience) entry.delegation_audience = form.delegation_audience;
+   if (headers && Object.keys(headers).length > 0) {
+     entry.headers = headers;
+   }
+@@ -179,6 +187,8 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+           headerRows: headerRowsFromRecord(headersRecordFromEntry(sourceEntry)),
+           custom_config: customConfigFromMcpEntry(sourceEntry),
+           forward_user_token: Boolean(template) && sourceEntry.forward_user_token === true,
++          delegate_user_identity: Boolean(template) && sourceEntry.delegate_user_identity === true,
++          delegation_audience: typeof sourceEntry.delegation_audience === 'string' ? sourceEntry.delegation_audience : '',
+         }
+       : empty();
+     if (!template && copyFrom) next.template_name = `${next.template_name.slice(0, 117)} - copy`;
+@@ -198,13 +208,12 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+       ? t('mcpTemplate.customConfigReserved', { fields: reservedFields.join(', ') })
+       : '';
+ 
+-  const dualIdentity = !!String(customConfig?.dynamic_token_url ?? '').trim();
+-  const identityError = form.forward_user_token && customConfig
+-    ? employeeForwardingError(form.url, form.headerRows, customConfig) : '';
++  const identityError = form.delegate_user_identity
++    ? delegationError(form.url, form.mcp_name, form.delegation_audience, form.forward_user_token) : '';
+   const toggleIdentity = (enabled: boolean) => {
+     const suggestion = enabled ? suggestedConnectorName(form.url) : '';
+     setForm(current => ({
+-      ...current, forward_user_token: enabled,
++      ...current, delegate_user_identity: enabled,
+       mcp_name: current.mcp_name.trim() ? current.mcp_name : suggestion,
+       template_name: current.template_name.trim() ? current.template_name : suggestion,
+     }));
+@@ -220,8 +229,9 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+     if (!parsed) return;
+     setForm((current) => ({
+       ...current,
+-      // Imported JSON must never silently opt an endpoint into receiving employee tokens.
+-      forward_user_token: false,
++      // Imported JSON cannot opt in; preserve the existing hidden employee setting.
++      delegate_user_identity: false,
++      delegation_audience: '',
+       mcp_name: parsed.name
+         ? parsed.name.slice(0, FIELD_MAX_LENGTH.mcp_name)
+         : current.mcp_name,
+@@ -382,7 +392,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+             value={form.url}
+             maxLength={FIELD_MAX_LENGTH.url}
+             onChange={url => setForm(current => ({
+-              ...current, url, forward_user_token: current.forward_user_token && url.trim() === current.url.trim(),
++              ...current, url, delegate_user_identity: current.delegate_user_identity && url.trim() === current.url.trim(),
+             }))}
+             placeholder={t('mcpTemplate.urlHint')}
+           />
+@@ -390,25 +400,26 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+         <div className="md:col-span-2">
+           <div className="flex items-center justify-between gap-4 rounded-lg border border-line px-3 py-2.5">
+             <div>
+-              <div className="text-sm font-medium">{t('mcpTemplate.employeeOnly')}</div>
+-              <div className="mt-1 text-xs text-muted">
+-                {t(dualIdentity && !form.forward_user_token ? 'mcpTemplate.employeeDualHint' : 'mcpTemplate.employeeOnlyHint')}
+-              </div>
+-              {form.forward_user_token && /^http:/i.test(form.url.trim()) && (
+-                <div className="mt-1 text-xs text-danger">{t('mcpTemplate.employeeHttpWarning')}</div>
+-              )}
++              <div className="text-sm font-medium">{t('mcpTemplate.delegateIdentity')}</div>
++              <div className="mt-1 text-xs text-muted">{t('mcpTemplate.delegationHint')}</div>
+               {identityError && <div role="alert" className="mt-1 text-xs text-danger">
+                 {t('mcpTemplate.' + identityError)}
+               </div>}
+             </div>
+-            <Switch checked={form.forward_user_token} onChange={toggleIdentity}
+-              aria-label={t('mcpTemplate.employeeOnly')} disabled={!form.forward_user_token && (dualIdentity || !isValidHttpUrl(form.url))} />
++            <Switch checked={form.delegate_user_identity} onChange={toggleIdentity}
++              aria-label={t('mcpTemplate.delegateIdentity')}
++              disabled={!form.delegate_user_identity && (!isValidHttpUrl(form.url) || form.forward_user_token)} />
+           </div>
++          {form.delegate_user_identity && <div className="mt-3">
++            <FieldLabel>{t('mcpTemplate.delegationAudience')}</FieldLabel>
++            <LimitedTextInput value={form.delegation_audience} maxLength={128}
++              onChange={value => update('delegation_audience', value)} placeholder={form.mcp_name} />
++            <p className="mt-1 text-xs text-muted">{t('mcpTemplate.delegationAudienceHint')}</p>
++          </div>}
+         </div>
+         <div className="md:col-span-2">
+           <FieldLabel>{t('mcpTemplate.headers')}</FieldLabel>
+-          <p className="mb-2 text-xs text-muted">{t(form.forward_user_token
+-            ? 'mcpTemplate.employeeHeadersHint' : 'mcpTemplate.headersHint')}</p>
++          <p className="mb-2 text-xs text-muted">{t('mcpTemplate.headersHint')}</p>
+           <div className="flex flex-col gap-2">
+             {form.headerRows.map((row) => (
+               <div key={row.id} className="flex items-center gap-2">
+@@ -473,7 +484,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+         <div className="md:col-span-2" data-testid="mcp-template-custom-config">
+           <JsonField
+             label={t('mcpTemplate.customConfig')}
+-            hint={t(form.forward_user_token ? 'mcpTemplate.employeeCustomHint' : 'mcpTemplate.customConfigHint')}
++            hint={t('mcpTemplate.customConfigHint')}
+             value={form.custom_config}
+             onChange={(value) => update('custom_config', value)}
+             rows={5}
+diff --git a/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx b/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
+index 15b014b..b647839 100644
+--- a/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
++++ b/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
+@@ -248,8 +248,8 @@ export function McpTemplatesPage({
+                         {!!String(row.mcp_entry?.dynamic_token_url ?? '').trim() && (
+                           <div className="mt-1 text-xs text-muted">{t('mcpTemplate.employeeDualBadge')}</div>
+                         )}
+-                        {row.mcp_entry?.forward_user_token === true && (
+-                          <div className="mt-1 text-xs text-muted">{t('mcpTemplate.employeeBadge')}</div>
++                        {row.mcp_entry?.delegate_user_identity === true && (
++                          <div className="mt-1 text-xs text-muted">{t('mcpTemplate.delegationBadge')}</div>
+                         )}
+                       </td>
+                       <td className="mono max-w-[16rem] text-[11px] text-muted" title={entryUrl(row)}>
+diff --git a/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts b/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
+index 545dd76..e2e9857 100644
+--- a/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
++++ b/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
+@@ -1,7 +1,7 @@
+ import type { McpEntry } from '../../types';
+ import { jsonContentForValidation } from '../../utils/jsonExample';
+ 
+-const BASE_FIELDS = new Set(['name', 'transport', 'url', 'headers', 'auth_headers', 'timeout_s', 'enabled', 'forward_user_token']);
++const BASE_FIELDS = new Set(['name', 'transport', 'url', 'headers', 'auth_headers', 'timeout_s', 'enabled', 'forward_user_token', 'delegate_user_identity', 'delegation_audience']);
+ 
+ export function customConfigFromMcpEntry(entry: McpEntry): string {
+   const custom = Object.fromEntries(Object.entries(entry).filter(([key]) => !BASE_FIELDS.has(key)));
+diff --git a/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts b/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
+index 975d03b..2d091dc 100644
+--- a/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
++++ b/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
+@@ -9,7 +9,7 @@ export interface HeaderRow {
+ 
+ const PASTE_BASE_FIELDS = new Set([
+   'name', 'transport', 'type', 'url', 'headers', 'auth_headers', 'timeout_s', 'timeout', 'enabled',
+-  'command', 'args', 'env', 'forward_user_token',
++  'command', 'args', 'env', 'forward_user_token', 'delegate_user_identity', 'delegation_audience',
+ ]);
+ 
+ export interface ParsedMcpServersPaste {
+@@ -45,10 +45,10 @@ export function headersRecordFromRows(rows: HeaderRow[]): Record<string, string>
+ 
+ /** 从 mcp_entry 取出 headers / auth_headers，供表单回填。 */
+ export function headersRecordFromEntry(entry: Pick<McpEntry, 'headers' | 'auth_headers'>): Record<string, string> {
+-  const headers =
+-    (entry.headers && typeof entry.headers === 'object' ? entry.headers : null) ??
+-    (entry.auth_headers && typeof entry.auth_headers === 'object' ? entry.auth_headers : null);
+-  if (!headers) return {};
++  const headers = {
++    ...(entry.auth_headers && typeof entry.auth_headers === 'object' ? entry.auth_headers : {}),
++    ...(entry.headers && typeof entry.headers === 'object' ? entry.headers : {}),
++  };
+   return Object.fromEntries(
+     Object.entries(headers).map(([key, value]) => [key, value == null ? '' : String(value)]),
+   );
+@@ -165,3 +165,11 @@ export function employeeForwardingError(
+   }
+   return '';
+ }
++
++export function delegationError(url: string, name: string, audience: string, forwardUser: boolean): string {
++  if (forwardUser) return 'delegationConflict';
++  const aud = audience || name.trim();
++  const internal = ['kb-gateway', 'swarm-llm', 'swarm-mcp', 'onto-hub', 'onto-data', 'ks-auth', 'swarm', 'kb-auth'];
++  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(aud) || internal.includes(aud)) return 'delegationAudienceError';
++  return employeeForwardingError(url, [], {}) ? 'delegationUrlError' : '';
++}
+diff --git a/applications/manager/manager_web/src/types/template.ts b/applications/manager/manager_web/src/types/template.ts
+index c54645b..b49db0f 100644
+--- a/applications/manager/manager_web/src/types/template.ts
++++ b/applications/manager/manager_web/src/types/template.ts
+@@ -189,6 +189,8 @@ export type McpRemoteTransport = 'sse' | 'streamable-http' | 'http';
+ export interface McpEntry {
+   name: string;
+   forward_user_token?: boolean;
++  delegate_user_identity?: boolean;
++  delegation_audience?: string;
+   transport: McpRemoteTransport | string;
+   url: string;
+   headers?: Record<string, string> | null;
+diff --git a/applications/manager/manager_web/tests/mcpDelegatedIdentityModal.test.mjs b/applications/manager/manager_web/tests/mcpDelegatedIdentityModal.test.mjs
+new file mode 100644
+index 0000000..e1d6782
+--- /dev/null
++++ b/applications/manager/manager_web/tests/mcpDelegatedIdentityModal.test.mjs
+@@ -0,0 +1,77 @@
++import assert from 'node:assert/strict';
++import { after, test } from 'node:test';
++import React from 'react';
++import { act, create } from 'react-test-renderer';
++import { createServer } from 'vite';
++
++globalThis.InputEvent = class InputEvent {};
++const storage = new Map([['i18nextLng', 'zh']]);
++globalThis.localStorage = {
++  getItem: key => storage.get(key) ?? null,
++  setItem: (key, value) => storage.set(key, value),
++  removeItem: key => storage.delete(key),
++};
++globalThis.window = { location: new URL('https://manager.example.org'), localStorage,
++  addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout };
++globalThis.document = { documentElement: {}, addEventListener() {}, removeEventListener() {} };
++const server = await createServer({
++  configFile: false, appType: 'custom', esbuild: { jsx: 'automatic' },
++  plugins: [{
++    name: 'test-modal-container',
++    enforce: 'pre',
++    resolveId(id) { return id.endsWith('/components/Modal') ? '\0test-modal-container' : undefined; },
++    load(id) {
++      if (id === '\0test-modal-container') return `import React from 'react';
++        export function Modal({children, footer}) { return React.createElement('section', null, children, footer); }
++        export function ModalCancelButton() { return null; }`;
++    },
++  }],
++  server: { middlewareMode: true, ws: false, hmr: false, watch: null },
++});
++after(() => server.close());
++const { McpTemplateModal } = await server.ssrLoadModule('/src/pages/templates/McpTemplateModal.tsx');
++const { McpTemplateApi } = await server.ssrLoadModule('/src/services/api.ts');
++
++async function mount(t, forward = false) {
++  const template = { template_id: 'reports', template_name: 'Reports', enabled: true, mcp_entry: {
++    name: 'reports', transport: 'streamable-http', url: 'https://tools.example.org/mcp', forward_user_token: forward,
++  } };
++  const saved = [];
++  t.mock.method(McpTemplateApi, 'update', async (id, body) => { saved.push(body); return { ...template, ...body }; });
++  let view;
++  await act(async () => { view = create(React.createElement(McpTemplateModal, {
++    open: true, template, onClose() {}, onSaved() {},
++  })); });
++  t.after(() => act(() => view.unmount()));
++  return { view, saved };
++}
++
++async function save(view) {
++  const button = view.root.findAllByType('button').find(item => item.props.className === 'btn primary');
++  assert.equal(button.props.disabled, false);
++  await act(async () => button.props.onClick());
++}
++
++test('hidden employee switch survives an edit and save', async t => {
++  const { view, saved } = await mount(t, true);
++  assert.equal(JSON.stringify(view.toJSON()).includes('传递当前用户身份'), false);
++  const toggle = view.root.findByProps({ role: 'switch' });
++  assert.equal(toggle.props['aria-label'], '向 MCP 传递用户身份');
++  assert.equal(toggle.props.disabled, true);
++  const address = view.root.findAllByType('input').find(item => item.props.value === 'https://tools.example.org/mcp');
++  await act(async () => address.props.onChange({ target: { value: 'https://tools.example.org/updated' } }));
++  await save(view);
++  assert.equal(saved[0].mcp_entry.forward_user_token, true);
++  assert.equal(saved[0].mcp_entry.delegate_user_identity, false);
++});
++
++test('new opt-in shows audience with MCP name placeholder and persists', async t => {
++  const { view, saved } = await mount(t);
++  await act(async () => view.root.findByProps({ role: 'switch' }).props.onClick());
++  const audience = view.root.findAllByType('input').find(item => item.props.placeholder === 'reports');
++  assert.ok(audience);
++  await act(async () => audience.props.onChange({ target: { value: 'reports-api' } }));
++  await save(view);
++  assert.equal(saved[0].mcp_entry.delegate_user_identity, true);
++  assert.equal(saved[0].mcp_entry.delegation_audience, 'reports-api');
++});
+diff --git a/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs b/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
+index ac87994..5ff76ed 100644
+--- a/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
++++ b/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
+@@ -126,3 +126,28 @@ test('employee forwarding requires a deliberate opt-in at a fixed remote destina
+   }
+   assert.equal(parseMcpServersPaste(JSON.stringify({ demo: { url, forward_user_token: true } })).custom_config, undefined);
+ });
++
++test('identity delegation requires explicit opt-in and an external audience', async () => {
++  const { delegationError } = await server.ssrLoadModule('/src/pages/templates/mcpTemplateForm.ts');
++  const { reservedMcpCustomFields } = await server.ssrLoadModule('/src/pages/templates/mcpTemplateCustomConfig.ts');
++  const url = 'https://tools.example.org/mcp';
++  assert.equal(delegationError(url, 'reports', '', false), '');
++  assert.equal(delegationError(url, 'reports', 'reports-api', true), 'delegationConflict');
++  for (const aud of ['kb-gateway', 'swarm-llm', 'swarm-mcp', 'onto-hub', 'onto-data', 'ks-auth', 'swarm', 'kb-auth', 'bad audience']) {
++    assert.equal(delegationError(url, 'reports', aud, false), 'delegationAudienceError');
++  }
++  assert.equal(delegationError('https://{host}/mcp', 'reports', '', false), 'delegationUrlError');
++  const parsed = parseMcpServersPaste(JSON.stringify({ reports: {
++    url, delegate_user_identity: true, delegation_audience: 'reports-api', forward_user_token: true,
++  } }));
++  assert.equal(parsed.custom_config, undefined);
++  assert.deepEqual(reservedMcpCustomFields({ delegate_user_identity: true, delegation_audience: 'reports-api' }),
++    ['delegate_user_identity', 'delegation_audience']);
++});
++
++
++test('editing preserves distinct headers and auth_headers', () => {
++  assert.deepEqual(headersRecordFromEntry({ headers: { 'X-Static': 'synthetic' },
++    auth_headers: { 'X-Api-Key': 'synthetic-key' } }),
++  { 'X-Static': 'synthetic', 'X-Api-Key': 'synthetic-key' });
++});

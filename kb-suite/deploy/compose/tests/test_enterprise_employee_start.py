@@ -85,7 +85,7 @@ def test_default_choice_generates_callback_and_uses_enterprise_employee_id(tmp_p
     assert entry["user_id_strategy"] == "external_subject"
     assert entry["organization_id"] == "staff"
     assert os.environ["KBS_ALLOWED_HOSTS"].split(",")[-1] == "desk.example.net"
-    assert entry["handoff_access_token"] is True
+    assert entry["handoff_access_token"] is False
     assert entry["redirect_uri"] == f"{origin}/idp/v1/auth/federation/staff/callback"
     assert entry["redirect_uri"] in printed
     for field, part in (("authorization", "authorize"), ("token", "accesstoken"), ("userinfo", "userinfo")):
@@ -101,15 +101,16 @@ def test_default_choice_generates_callback_and_uses_enterprise_employee_id(tmp_p
     assert not path.exists() and not (tmp_path / "enterprise/demo").exists()
 
 
-def test_enterprise_explicitly_disabled_handoff_survives_rerun(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_enterprise_explicit_handoff_survives_rerun(tmp_path, monkeypatch, enabled):
     enterprise_config(tmp_path, monkeypatch)
     path = tmp_path / "federation/connections.json"
     config = json.loads(path.read_text(encoding="utf-8"))
-    config["connections"][0]["handoff_access_token"] = False
+    config["connections"][0]["handoff_access_token"] = enabled
     path.write_text(json.dumps(config), encoding="utf-8")
     enter(monkeypatch, [])
     login(tmp_path)
-    assert employee.preflight(tmp_path)["handoff_access_token"] is False
+    assert employee.preflight(tmp_path)["handoff_access_token"] is enabled
 
 
 def test_demo_requires_opt_in_and_reuses_private_files(tmp_path, monkeypatch):
@@ -165,7 +166,7 @@ def test_demo_allows_handoff_changes_only_with_local_directory(tmp_path, monkeyp
     path = employee.directory(tmp_path) / "connections.json"
     config = json.loads(path.read_text())
     entry = config["connections"][0]
-    assert entry["handoff_access_token"] is True
+    assert entry["handoff_access_token"] is False
     for flag in (False, True):
         entry["handoff_access_token"] = flag
         path.write_text(json.dumps(config))
@@ -180,7 +181,7 @@ def test_demo_allows_handoff_changes_only_with_local_directory(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("args,enabled", [
-    ([], True), (["--handoff-access-token"], True), (["--no-handoff-access-token"], False),
+    ([], False), (["--handoff-access-token"], True), (["--no-handoff-access-token"], False),
 ])
 def test_demo_cli_handoff_default_and_overrides(tmp_path, monkeypatch, args, enabled):
     monkeypatch.setattr(sys, "argv", ["demo_idp.py", "init", "--directory", str(tmp_path), "--intranet", *args])

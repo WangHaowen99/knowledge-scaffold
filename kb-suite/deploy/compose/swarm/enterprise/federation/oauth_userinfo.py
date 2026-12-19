@@ -66,7 +66,7 @@ class UserInfoConfig(BaseModel):
     ca_bundle: str | None = None
     surface: Literal["user"] = "user"
     flow: Literal["server_code"] = "server_code"
-    handoff_access_token: bool = Field(default=True, strict=True)
+    handoff_access_token: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def validate_connection(self):

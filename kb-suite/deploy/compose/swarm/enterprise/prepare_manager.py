@@ -28,6 +28,7 @@ KNOWLEDGE_SERIES = (
 )
 SKILLHUB_PATCH = "manager-web/0003-manager-web-private-skillhub.patch"
 MCP_SWITCH_PATCH = "manager-web/0004-manager-mcp-user-token.patch"
+MCP_IDENTITY_PATCH = "manager-web/0005-manager-mcp-delegated-identity.patch"
 NGINX_TEMPLATE = "docker/jiuwenswarm-ee/manager-web.nginx.conf.template"
 
 
@@ -76,7 +77,7 @@ def prepare_manager(archives: Path, checkout: Path, *, knowledge=True) -> None:
         if knowledge:
             apply_series(KNOWLEDGE_SERIES)
             install_proxy(source)
-        apply_series((SKILLHUB_PATCH, MCP_SWITCH_PATCH))
+        apply_series((SKILLHUB_PATCH, MCP_SWITCH_PATCH, MCP_IDENTITY_PATCH))
         source.rename(checkout)
 
 

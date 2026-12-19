@@ -233,10 +233,12 @@ web_dist="$WEB_CHECKOUT/jiuwenswarm/channels/web/frontend/dist"
 input_label="$(python -B "$integration/enterprise_images.py" user-web)"
 docker buildx build --load -f "$integration/Dockerfile.user-web" \
   --label "$input_label" --label org.workswarm.enterprise.role=user-web \
-  --build-context "frontend-dist=$web_dist" -t workswarm-enterprise/user-web:local "$integration"
+  --build-context "frontend-dist=$web_dist" \
+  --build-context "user-web-config=$WEB_CHECKOUT/docker/jiuwenswarm-ee" \
+  -t workswarm-enterprise/user-web:local "$integration"
 ```
 
-前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
+前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源、User Web nginx 配置和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
 
 打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。构建和迁移都验证页面入口及其脚本、样式引用。在停止旧服务前，先使用候选镜像执行 `python /opt/enterprise-migrate-plugins.py --check-only`，缺件时重新构建插件。迁移会在各自 profile 下保留旧插件备份；回退时同时恢复镜像及对应插件目录。
 
@@ -330,3 +332,11 @@ python -m kb_gateway.migrate_private_acl --db "$ACCESS_DB" \
 ```
 
 用多个 `--kb-id` 明确指定每个待迁移的库。核对预览后，在同一命令后加 `--apply --backup "$ACL_BACKUP"`，工具先创建新的 SQLite 权限备份，再原子更新归属。备份路径不能已存在。维护期间暂停其他权限管理操作，迁移后核对企业用户的知识库列表、详情、文档数量及任务选库，并验证其他用户和租户仍无权访问。不要通过关闭委托校验、修改后端公共租户或放开所有库来绕过归属问题。
+
+## 预置 MCP 用户身份委托
+
+Manager 的远程预置 MCP 模板可开启「向 MCP 传递用户身份」，默认关闭。接收方标识留空时使用 MCP 名称，下游从 `X-Delegation-Token` 验签并读取平台 `sub`。静态请求头与服务端 TLS 设置保留，企业访问令牌不转发。旧员工令牌开关和列表标记已隐藏，已有配置值保持。
+
+从 Compose 目录运行 `./kbsuite.sh trust-jwks [输出文件]` 可导出运行中企业栈的公钥；不给文件时打印到标准输出，文件已存在时拒绝覆盖，栈未启动时明确报错。下游也可读取 `https://work.example.org/.well-known/jwks.json`，执行代理 `/trust/v1/*` 仍不对外开放。接入步骤、验签代码和密钥更换处理见 [MCP 用户身份委托接入](mcp-delegated-identity.md)。本功能不依赖 OAuth handoff。
+
+`handoff_access_token` 默认改为 `false`，省略该字段的已有配置也会关闭企业 access token 交接；显式配置 `true` 仍生效。需要员工令牌转发或让动态令牌网关收到企业令牌时，请在 `connections.json` 的对应连接中显式写入 `"handoff_access_token": true`。

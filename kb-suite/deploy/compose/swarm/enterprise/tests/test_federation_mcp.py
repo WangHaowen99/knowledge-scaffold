@@ -153,16 +153,20 @@ def gateway_app(cfg, registration, actor, *, sse=False, issued=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider,handoff", [
-    ({"single": True, "redirect_uri": HTTP_CALLBACK}, True),
+    ({"single": True, "handoff_access_token": True, "redirect_uri": HTTP_CALLBACK}, True),
     ({"single": True, "userinfo_auth": "bearer", "handoff_access_token": True, "redirect_uri": HTTPS_CALLBACK}, True),
     ({"single": True, "userinfo_auth": "bearer", "handoff_access_token": False}, False),
-    ({"single": True, "intranet": True}, True),
-    ({"single": True, "intranet": True, "wizard_group": "org_a",
+    ({"single": True, "intranet": True, "handoff_access_token": True}, True),
+    ({"single": True, "intranet": True, "wizard_group": "org_a", "handoff_access_token": True,
       "redirect_uri": HTTPS_CALLBACK.replace("/profile/", "/staff/")}, True),
     ({"single": True, "intranet": True, "wizard_group": "org_a", "handoff_access_token": False,
       "redirect_uri": HTTP_CALLBACK.replace("/profile/", "/staff/")}, False),
+    ({"single": True, "omit_handoff": True}, False),
+    ({"single": True, "intranet": True, "wizard_group": "org_a",
+      "redirect_uri": HTTP_CALLBACK.replace("/profile/", "/staff/")}, False),
 ], indirect=["provider"],
-    ids=["query", "bearer", "login-only", "intranet-demo", "intranet-default", "intranet-login-only"])
+    ids=["query", "bearer", "login-only", "intranet-demo", "intranet-explicit-handoff", "intranet-login-only",
+         "omitted-handoff", "wizard-default"])
 async def test_oauth_to_official_mcp(provider, handoff, monkeypatch):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     service, _ = provider
