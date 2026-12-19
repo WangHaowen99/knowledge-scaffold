@@ -96,7 +96,7 @@ new file mode 100644
 +
 +export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: ReactNode }) {
 +  const { t } = useTranslation();
-+  const kind = (item: Asset) => item.plugin_type === 'agent-plugin' ? t('enterpriseMarket.agent') : 'Skill';
++  const kind = (item: Asset) => t('enterpriseMarket.types.' + item.plugin_type, { defaultValue: item.plugin_type });
 +  const status = (value: string) => statusLabel[value] ? t(statusLabel[value]) : value;
 +  const [items, setItems] = useState<Asset[]>([]);
 +  const [editing, setEditing] = useState(false);
@@ -206,21 +206,28 @@ new file mode 100644
 diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -2481,6 +2481,35 @@
+@@ -2481,6 +2481,42 @@
      "sourcesHint": "连接器源保存在源配置表（kind=connector）；请在 Agent 模板引用 source_config 槽位。",
      "newSource": "新建连接器源配置"
    },
 +  "enterpriseMarket": {
 +    "tab": "企业技能广场",
-+    "agent": "Agent 插件",
++    "types": {
++      "skill": "技能",
++      "agent-plugin": "插件",
++      "agent-mcp": "连接器",
++      "agent-template": "专家",
++      "agent-group": "专家团",
++      "app": "应用"
++    },
 +    "published": "已发布",
 +    "checking": "检查中",
 +    "pending": "待审核",
 +    "failed": "发布失败",
 +    "refresh": "刷新",
-+    "create": "新增插件或技能",
++    "create": "新增资源",
 +    "heading": "发布到企业技能广场",
-+    "hint": "选择包含 manifest.json 的 Agent 插件或包含 SKILL.md 的技能 ZIP（最大 32 MB）。更新时请提升版本号。",
++    "hint": "选择含 SKILL.md 的技能、含 manifest.json 的插件、连接器、专家或专家团，或市场包装格式的应用 ZIP（最大 32 MB）。更新时请提升版本号。",
 +    "archive": "资源 ZIP 包",
 +    "confirm": "确认后以企业管理员身份发布到私有广场。",
 +    "working": "处理中…",
@@ -231,7 +238,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 +    "type": "类型",
 +    "version": "版本",
 +    "status": "发布状态",
-+    "empty": "暂无资源。点击“新增插件或技能”上传第一个资源包。",
++    "empty": "暂无资源。点击“新增资源”上传第一个资源包。",
 +    "error": "企业广场请求失败，请重试",
 +    "actions": "操作",
 +    "offline": "下线",
@@ -245,21 +252,28 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -2480,6 +2480,35 @@
+@@ -2480,6 +2480,42 @@
      "sourcesHint": "Connector sources live in source_config_template (kind=connector). Reference them from the Agent template source_config slot.",
      "newSource": "New connector source config"
    },
 +  "enterpriseMarket": {
 +    "tab": "Enterprise marketplace",
-+    "agent": "Agent plugin",
++    "types": {
++      "skill": "Skill",
++      "agent-plugin": "Plugin",
++      "agent-mcp": "Connector",
++      "agent-template": "Expert",
++      "agent-group": "Expert team",
++      "app": "App"
++    },
 +    "published": "Published",
 +    "checking": "Checking",
 +    "pending": "Pending review",
 +    "failed": "Failed",
 +    "refresh": "Refresh",
-+    "create": "Add plugin or skill",
++    "create": "Add resource",
 +    "heading": "Publish to the enterprise marketplace",
-+    "hint": "Upload a ZIP containing manifest.json for a plugin or SKILL.md for a skill (32 MB maximum). Increase the version for updates.",
++    "hint": "Upload a skill ZIP with SKILL.md, a plugin, connector, expert or expert team ZIP with manifest.json, or an app in the marketplace package layout (32 MB maximum). Increase the version for updates.",
 +    "archive": "Resource ZIP",
 +    "confirm": "Publish to the private marketplace as an enterprise administrator.",
 +    "working": "Processing…",
@@ -270,7 +284,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 +    "type": "Type",
 +    "version": "Version",
 +    "status": "Publication status",
-+    "empty": "No resources. Choose “Add plugin or skill” to upload a package.",
++    "empty": "No resources. Choose “Add resource” to upload a package.",
 +    "error": "Marketplace request failed. Please try again.",
 +    "actions": "Actions",
 +    "offline": "Take offline",

@@ -21,6 +21,8 @@ os.environ['SYSTEM_ADMIN_TOKEN'] = service_key
 preview_key = secrets.token_bytes(32)
 base = '/api/v1/enterprise-market'
 limit = 32 * 1024 * 1024
+# System plugins stay out: they extend the shared AgentServer process itself.
+asset_types = ('skill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group', 'app')
 
 
 async def administrator(request: Request):
@@ -71,7 +73,7 @@ async def catalog(actor=Depends(administrator)):
         with SessionLocal() as session:
             assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
                 MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
-            ).filter(MarketAssetDB.plugin_type.in_(['skill', 'agent-plugin']), MarketAssetDB.visibility == 'public')
+            ).filter(MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public')
             return [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
                          plugin_type=asset.plugin_type,
                          version=version.version, publish_result=version.publish_result)
@@ -88,7 +90,7 @@ def listed_version(asset_id, version):
         row = session.query(MarketAssetDB.name).join(
             MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
         ).filter(MarketAssetDB.asset_id == asset_id, MarketAssetVersionDB.version == version,
-                 MarketAssetDB.plugin_type.in_(['skill', 'agent-plugin']),
+                 MarketAssetDB.plugin_type.in_(asset_types),
                  MarketAssetDB.visibility == 'public').first()
         return row.name if row else None
 
@@ -112,8 +114,8 @@ def inspect_bundle(content, filename):
         metadata = extract_plugin_metadata(wrapped)
     except (PublishError, ValueError) as error:
         raise HTTPException(400, getattr(error, 'message', '') or '无法识别资源包，请检查 ZIP 结构和版本')
-    if metadata.get('plugin_type') not in {'skill', 'agent-plugin'}:
-        raise HTTPException(400, '请选择 Skill 或 Agent 插件包')
+    if metadata.get('plugin_type') not in asset_types:
+        raise HTTPException(400, '请选择技能、插件、连接器、专家、专家团或应用包')
     return wrapped, dict(
         name=metadata['name'], display_name=metadata.get('display_name') or metadata['name'],
         version=metadata['version'], plugin_type=metadata['plugin_type'], description=metadata.get('short_desc'),

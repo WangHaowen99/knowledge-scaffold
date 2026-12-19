@@ -80,6 +80,7 @@
 | `patches/0011-enterprise-frontend-desktop.patch` | 桌面 · 保留 | 企业版前端隐藏本机目录，创建会话时无法区分专家和普通任务 | 仅在本地主 Agent 模式使用 WebSocket，显示目录并标记专家和专家组会话 | `npm run test:engine-persona`，验证新建任务和专家切换 | 上游支持按桌面执行模式选择目录和路由 |
 | `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 按当前助手绑定的企业源显示插件链接，托管站点优先使用部署时注入的地址 | 切换绑定与未绑定助手，变更站点端口后检查入口 | 上游支持按源配置插件入口 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
+| `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 
 ## agent-gateway
 
@@ -111,7 +112,7 @@
 | `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
-| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
 | `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。

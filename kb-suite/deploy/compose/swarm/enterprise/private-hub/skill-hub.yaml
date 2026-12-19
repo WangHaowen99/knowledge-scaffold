@@ -1,0 +1,10 @@
+# Built-in default for the swarm_skill_hub extension when the managed SkillHub is enabled.
+# The "SwarmSkillHub" skill source is registered from this file, not from the assistant's source_config,
+# so it must point at the private edge for offline installations. No secrets: hmac_secret_ref stays an env:// reference.
+endpoint: "https://skills.example.org"
+timeout: 60.0
+verification: "if-present"
+hmac_key_id: "default"
+hmac_secret_ref: "env://SKILL_DOWNLOAD_HMAC_SECRET"
+allowed_download_hosts:
+  - "skills.example.org"
