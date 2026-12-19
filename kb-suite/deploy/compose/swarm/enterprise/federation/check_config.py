@@ -121,19 +121,20 @@ def main():
     if errors:
         parser.exit(1, "\n".join(errors) + "\n")
     entry = data["connections"][0]
-    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    logging.info("员工连接基础检查通过。未访问认证服务，完整字段校验由 Identity 执行。")
-    logging.info(subject_mapping(entry))
+    output = logging.Logger("enterprise.federation.check", level=logging.INFO)
+    output.addHandler(logging.StreamHandler(sys.stdout))
+    output.info("员工连接基础检查通过。未访问认证服务，完整字段校验由 Identity 执行。")
+    output.info(subject_mapping(entry))
     web = urlsplit(args.work_origin)
     if web.scheme == "http" and web.hostname not in LOCAL:
-        logging.warning("工作台使用 HTTP，登录码和令牌将以明文传输。生产环境建议使用 HTTPS。")
-    logging.info(handoff_status(entry))
+        output.warning("工作台使用 HTTP，登录码和令牌将以明文传输。生产环境建议使用 HTTPS。")
+    output.info(handoff_status(entry))
     if not entry.get("logout_endpoint"):
-        logging.info("未配置企业注销，退出后可能由原账号自动登录。")
+        output.info("未配置企业注销，退出后可能由原账号自动登录。")
     if not entry.get("tenant_field"):
-        logging.info("未校验企业租户，请确认身份源仅服务单一可信租户。")
+        output.info("未校验企业租户，请确认身份源仅服务单一可信租户。")
     if entry["organization_id"] == "org_a":
-        logging.info("组织仍为示例值，请在 Manager 核对目标组织 ID。")
+        output.info("组织仍为示例值，请在 Manager 核对目标组织 ID。")
 
 
 if __name__ == "__main__":

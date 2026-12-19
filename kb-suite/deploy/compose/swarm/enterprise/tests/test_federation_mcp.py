@@ -208,13 +208,17 @@ async def test_oauth_to_official_mcp(provider, handoff, monkeypatch):
 
                 async def session(order):
                     client = StreamableHttpClient(server)
-                    with turn(users[order[0]]):
+                    first_turn = users.get(order[0])
+                    assert first_turn is not None
+                    with turn(first_turn):
                         reachable, _ = await preflight_mcp_server_reachable(server, dynamic_token_url=endpoint)
                         assert reachable
                         assert await client.connect(timeout=10)
                     try:
                         for user in order:
-                            with turn(users[user]):
+                            current_turn = users.get(user)
+                            assert current_turn is not None
+                            with turn(current_turn):
                                 reply = await client.call_tool("whoami", {}, timeout=10)
                             # The directory still returns the original UUID for the forwarded OAuth token.
                             raw_subject = (cfg.subject_prefix or "") + user

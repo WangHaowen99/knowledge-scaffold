@@ -427,7 +427,7 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
             return subprocess.CompletedProcess(args, 0, stdout=b"")
         if args[-4:] == ("run", "--rm", "--no-deps", "authz-migrate"):
             steps.append("authz-migrate")
-            return
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
         raise AssertionError("unexpected container command")
 
     def up(project, services, timeout, **kwargs):
@@ -565,9 +565,11 @@ def test_knowledge_readiness_waits_for_adapter_and_accepts_custom_mode(monkeypat
         exec(start.CHECK_KNOWLEDGE, {})
         assert opener.open.call_count == 3
     else:
-        with pytest.raises(SystemExit, match={"plugin": "kb-manager",
-                                              "offline": "not ready: dap"}[failure]):
+        messages = {"plugin": "kb-manager", "offline": "not ready: dap"}
+        expected = messages.get(failure, "")
+        with pytest.raises(BaseException, match=expected) as caught:
             exec(start.CHECK_KNOWLEDGE, {})
+        assert caught.type.__name__ == "SystemExit"
 
 
 @pytest.mark.parametrize("mode", ["local", "oauth2", "oauth2-demo"])

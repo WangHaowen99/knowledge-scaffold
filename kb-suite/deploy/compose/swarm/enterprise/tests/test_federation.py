@@ -606,7 +606,7 @@ async def test_old_binding_cannot_change_users(provider):
     {"subject_prefix": ""}, {"subject_prefix": 123}, {"subject_prefix": " uuid~"},
     {"subject_prefix": "uuid~ "}, {"subject_prefix": "uuid ~"},
     {"redirect_uri": "https://app.example.org/v1/auth/federation/other/callback"},
-    {"redirect_uri": "ftp://desk.example.org/idp/v1/auth/federation/profile/callback"},
+    {"redirect_uri": "ftp://desk.example.org/idp/v1/auth/federation/profile/callback"},  # NOSONAR(S5332) Rejected URL.
     {"redirect_uri": HTTP_CALLBACK.replace(":9012", ":65536")},
     {"redirect_uri": f"{HTTP_CALLBACK}?extra=1"},
     {"redirect_uri": f"{HTTP_CALLBACK}#extra"},

@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -63,15 +64,25 @@ def authz_enabled():
     return value == "on"
 
 
+def _wizard_log(*, newline=True):
+    logger = logging.Logger("enterprise.employee.wizard", level=logging.INFO)
+    handler = logging.StreamHandler()
+    if not newline:
+        handler.terminator = ""
+    logger.addHandler(handler)
+    return logger
+
+
 def _ask(label, default="", *, check=None, hint="请填写此项"):
     suffix = f" [{default}]" if default else ""
+    prompt = _wizard_log(newline=False)
+    notice = _wizard_log()
     while True:
-        sys.stderr.write(f"{label}{suffix}：")
-        sys.stderr.flush()
+        prompt.info("%s%s：", label, suffix)
         value = input().strip() or default
         if check is None or check(value):
             return value
-        sys.stderr.write(f"{hint}\n")
+        notice.info("%s", hint)
 
 
 def _provider(value):
@@ -79,17 +90,18 @@ def _provider(value):
 
 
 def _wizard(settings):
-    sys.stderr.write("企业 OAuth 2.0 登录。只在本机保存配置，应用密钥输入时不回显。\n")
+    notice = _wizard_log()
+    notice.info("企业 OAuth 2.0 登录。只在本机保存配置，应用密钥输入时不回显。")
     default_web = os.getenv("WORK_ORIGIN") or f"http://127.0.0.1:{os.getenv('KBS_USER_PORT', '15199')}"
     web = _ask("浏览器访问的工作台地址", default_web,
                check=lambda v: check_config.origin(v, workbench=True) == v.rstrip("/") and
                urlsplit(v).hostname != "work.example.org",
                hint="请输入 HTTP 或 HTTPS 地址，包含主机和所需端口，不含路径。").rstrip("/")
     callback = f"{web}{CALLBACK}staff/callback"
-    sys.stderr.write(f"请在企业认证应用登记回调地址 {callback}\n")
+    notice.info("请在企业认证应用登记回调地址 %s", callback)
     issuer = _ask("企业认证基础地址（含路径，如 /saaslogin1/oauth2）", check=_provider,
                   hint="请使用 Identity 容器可访问的企业 HTTPS 地址，不能使用本机回环地址。").rstrip("/")
-    sys.stderr.write("自动拼接 /authorize、/accesstoken、/userinfo。员工 ID 取 uuid 去掉开头 uuid~ 后的字符串。\n")
+    notice.info("自动拼接 /authorize、/accesstoken、/userinfo。员工 ID 取 uuid 去掉开头 uuid~ 后的字符串。")
     client_id = _ask("应用标识 client_id", check=bool)
     secret = ""
     while not secret:
