@@ -20,10 +20,27 @@ def require_platform_admin(actor: Actor = Depends(require_actor)) -> None:
 
 settings_router = APIRouter(prefix="/weknora-settings", dependencies=[Depends(require_platform_admin)])
 _SECRET = re.compile(r"(?i)api[_ -]?key|token|authorization|password|secret")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _CREDENTIAL = re.compile(
-    r"""(?i)\bbearer\s+[^\s,;"']+|\bsk-[\w-]+|(?:api[_ -]?key|token|authorization|password|secret)"""
-    r"""["']?\s*[:=]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)"""
+    r"""(?i)(?:bearer|basic|\btoken)\s+["']?[^\s,;"':=：][^\s,;"']*"""
+    r"""|(?<![a-z0-9])sk-[a-z0-9_.-]+|[a-f0-9]{32,}|eyJ[\w-]+\.[\w.-]+"""
+    r"""|(?<![a-z0-9_])(?:[a-z0-9]+_)*(?<!invalid_)(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"""
+    r"""token|authorization|password|secret|密钥)"""
+    r"""["']?\s*(?:provided\s*)?[:=：]\s*(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)"""
 )
+_RESOURCE = re.compile(
+    r"""(?i)https?://[^\s"'<>]+|/(?:knowledge|documents|chunks)/[^\s"'<>]+"""
+    r"""|(?:existing)?(?:doc(?:ument)?|knowledge|chunk|文档)[_ -]?ids?"""
+    r"""["']?\s*[:=：]?\s*(?:\[[^\]]*\]|["']?[\w.-]+)|wk_[\w-]+"""
+    r"|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|(?:SSRF|WEKNORA)_[A-Z0-9_]+"
+)
+_ADDRESS = re.compile(
+    r"(?i)(?:\[?::ffff:)?(?:\d{1,3}\.){3}\d{1,3}\]?(?::\d+)?"
+    r"|\[?(?:(?:[a-f0-9]{1,4}:){0,6}[a-f0-9]{0,4}::[a-f0-9:]*|(?:[a-f0-9]{1,4}:){7}[a-f0-9]{1,4})\]?(?::\d+)?"
+)
+_UNAVAILABLE = "WeKnora 模型服务暂时不可用。"
+_TIMEOUT = "WeKnora 模型服务响应超时，请刷新后核对配置。"
+_MAX_REASON = 400
 
 
 def _redact(value, secrets: list[str]):
@@ -32,7 +49,10 @@ def _redact(value, secrets: list[str]):
         for secret in secrets:
             if secret:
                 value = value.replace(secret, "******")
-        return _CREDENTIAL.sub("******", value)
+        value = _CONTROL.sub(" ", value)
+        for pattern in (_CREDENTIAL, _RESOURCE, _ADDRESS):
+            value = pattern.sub("******", value)
+        return value.strip()[:_MAX_REASON]
     if isinstance(value, list):
         return [_redact(item, secrets) for item in value]
     if isinstance(value, dict):
@@ -40,36 +60,63 @@ def _redact(value, secrets: list[str]):
     return value
 
 
+def _error_response(status: int, data: object, secrets: list[str]) -> JSONResponse:
+    payload = data if isinstance(data, dict) else {}
+    raw = payload.get("error")
+    fields = raw if isinstance(raw, dict) else {"message": raw}
+    error = {}
+    for name in ("message", "kind", "upstream_error", "code"):
+        value = fields.get(name)
+        if not isinstance(value, str):
+            continue
+        cleaned = _redact(value, secrets)
+        if cleaned:
+            error[name] = cleaned
+    detail = payload.get("detail")
+    message = error.get("message") or error.get("upstream_error")
+    if not message and isinstance(detail, str):
+        message = _redact(detail, secrets)
+    invalid = status in (400, 422)
+    if not invalid and not message:
+        if status == 504:
+            raise HTTPException(504, _TIMEOUT)
+        raise HTTPException(502, _UNAVAILABLE)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", error.get("code", "")):
+        error["code"] = "bad_request" if invalid else "backend_error"
+    detail = message or "模型参数无效，请检查后重试。"
+    error["message"] = detail
+    upstream = error.get("upstream_error")
+    if upstream and upstream not in detail:
+        detail += " " + upstream
+    if status == 504:
+        detail = _TIMEOUT + detail
+    elif not invalid:
+        status = 502
+        detail = "WeKnora 模型服务异常：" + detail
+    return JSONResponse({"detail": detail[:_MAX_REASON], "error": error}, status_code=status)
+
+
 async def _proxy(request: Request, method: str, body: dict | None = None) -> JSONResponse:
     runtime = request.app.state.runtime
     test = method == "POST"
     path = "/v1/settings/test" if test else "/v1/settings"
-    response = await runtime.call_weknora_settings(method, path, body)
-    if response.status_code == 504:
-        raise HTTPException(504, "WeKnora 模型服务响应超时，请刷新后核对配置。")
-    if response.status_code not in (200, 400, 422):
-        raise HTTPException(502, "WeKnora 模型服务暂时不可用。")
+    try:
+        response = await runtime.call_weknora_settings(method, path, body)
+    except HTTPException as exc:
+        if exc.status_code == 502:
+            raise HTTPException(502, _UNAVAILABLE) from None
+        raise
     secrets = [runtime.settings.weknora_adapter_key.get_secret_value().strip()]
     if body:
         entries = [body] if test else body.values()
         secrets.extend(entry["api_key"] for entry in entries)
     try:
         data = response.json()
-        if response.status_code != 200:
-            raw = data.get("error") if isinstance(data, dict) else None
-            if not isinstance(raw, dict):
-                raise ValueError
-            error = {}
-            for key in ("message", "kind", "upstream_error"):
-                if isinstance(raw.get(key), str):
-                    error[key] = _redact(raw[key], secrets)
-            error["code"] = "model_test_failed" if raw.get("code") == "model_test_failed" else "bad_request"
-            message = error.get("message") or "模型参数无效，请检查后重试。"
-            error["message"] = message
-            upstream_error = error.get("upstream_error")
-            if upstream_error and upstream_error not in message:
-                message += " " + upstream_error
-            return JSONResponse({"detail": message, "error": error}, status_code=response.status_code)
+    except (ValueError, RecursionError):
+        data = None
+    if response.status_code != 200:
+        return _error_response(response.status_code, data, secrets)
+    try:
         if test:
             result = ProbeResult.model_validate(data, strict=True).model_dump()
             probes = [result]

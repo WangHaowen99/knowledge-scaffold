@@ -86,6 +86,22 @@ class UpstreamError(ProviderError):
         self.upstream_status = status
 
 
+_MODEL_FAILURE = re.compile(
+    r"embed|vector|model|chat|llm|summar|dimension|向量|模型|维度|摘要", re.IGNORECASE,
+)
+_SEARCH_FAILURE = re.compile(
+    r"unauthorized|api[ _-]?key|quota|rate[ _-]?limit|invalid_request_error|authentication|"
+    r"connection|timeout|timed out|配额|限流|超时|鉴权", re.IGNORECASE,
+)
+
+
+def is_model_failure(exc: ProviderError, *, search: bool) -> bool:
+    if exc.status < 400 or exc.status == 409:
+        return False
+    reason = f"{exc.code} {exc.message}"
+    return bool(_MODEL_FAILURE.search(reason) or (search and _SEARCH_FAILURE.search(reason)))
+
+
 class WeKnora:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self.client = client
@@ -116,6 +132,13 @@ class WeKnora:
                 await response.aread()
                 await response.aclose()
             code, message = _message(response)
+            # Only the adapter may mark diagnostics as safe for the enterprise gateway.
+            if code == "model_error":
+                code = "upstream_model_error"
+            channel_key = request.headers.get("X-API-Key")
+            if channel_key:
+                code = code.replace(channel_key, "******")
+                message = message.replace(channel_key, "******")
             if response.status_code == 409:
                 raise ProviderError(409, "duplicate", message or "文档已存在")
             raise UpstreamError(response.status_code, code, f"WeKnora：{message}")
@@ -271,6 +294,9 @@ class TenantWeKnora(WeKnora):
             return await self.channels[tenant].send(method, path, **kwargs)
         except UpstreamError as error:
             if error.upstream_status == 401:
+                # A rejected model credential does not invalidate the workspace channel.
+                if path == "/knowledge-search" and is_model_failure(error, search=True):
+                    raise
                 self.unavailable.add(tenant)
             raise
 
@@ -355,7 +381,7 @@ class TenantWeKnora(WeKnora):
             try:
                 response = await self._send(tenant, "POST", path, json={**body, "knowledge_base_ids": kbs}, **kwargs)
             except UpstreamError as error:
-                if error.upstream_status == 401:
+                if error.upstream_status == 401 and tenant in self.unavailable:
                     return []
                 raise
             if not response.content:

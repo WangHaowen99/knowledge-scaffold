@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from ipaddress import IPv4Address, IPv6Address
 
 import httpx
 import pytest
@@ -153,3 +154,72 @@ def test_model_view_masks_keys_and_drops_extra_fields():
         assert response.json()["chat"]["api_key"] == "******"
         svc.settings.weknora_adapter_url = " "
         assert client.post(f"{ROOT}/get", json={}).status_code == 503
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_proxy_preserves_sanitized_upstream_reason(status, action):
+    svc = ModelServices()
+    # Synthetic documentation addresses (RFC 5737 and RFC 3849).
+    ipv4 = str(IPv4Address((192 << 24) | (2 << 8) | 7))
+    ipv6 = str(IPv6Address((0x2001 << 112) | (0x0DB8 << 96) | 7))
+    adapter_key = svc.settings.weknora_adapter_key.get_secret_value()
+    key = secrets.token_urlsafe()
+    bodies = {"get": {}, "test": dict(TEST, api_key=key), "put": dict(embedding=dict(EMBED, api_key=key))}
+    reason = "502 upstream: invalid embedding dimension"
+    echoed = f"{adapter_key} {key if action != 'get' else ''} {ipv4}:8443 [{ipv6}]:8080"
+    error = dict(code="backend_error", kind="embedding", message=f"{reason} {echoed}",
+                 upstream_error=f"{reason} {echoed}", extra=key)
+    path = "/v1/settings/test" if action == "test" else "/v1/settings"
+    svc.failures[path] = httpx.Response(status, json={"error": error})
+    with svc.client() as client:
+        response = client.post(f"{ROOT}/{action}", json=bodies.get(action))
+    assert response.status_code == 502
+    result = response.json()
+    assert result["detail"].startswith("WeKnora 模型服务异常：" + reason)
+    assert result["error"]["code"] == "backend_error" and result["error"]["kind"] == "embedding"
+    assert reason in result["error"]["message"] and reason in result["error"]["upstream_error"]
+    assert all(item not in response.text for item in (key, adapter_key, ipv4, ipv6, "8080", "8443"))
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (422, {"detail": "invalid dimension"}, 422), (400, {"error": "invalid dimension"}, 400),
+    (504, {"error": {"upstream_error": "invalid dimension"}}, 504),
+    (418, {"detail": "invalid dimension"}, 502),
+])
+def test_proxy_accepts_alternate_error_shapes(status, body, expected):
+    svc = ModelServices()
+    svc.failures["/v1/settings"] = httpx.Response(status, json=body)
+    with svc.client() as client:
+        response = client.post(f"{ROOT}/get", json={})
+    assert response.status_code == expected
+    assert "invalid dimension" in response.json()["detail"]
+    assert response.json()["error"]["message"] == "invalid dimension"
+
+
+def test_proxy_bounds_and_scrubs_every_error_field():
+    svc = ModelServices()
+    key = secrets.token_urlsafe()
+    value = f"invalid_api_key {key}\n" + "x" * 500
+    error = dict.fromkeys(("code", "kind", "message", "upstream_error"), value)
+    svc.failures["/v1/settings/test"] = httpx.Response(503, json={"error": error})
+    with svc.client() as client:
+        response = client.post(f"{ROOT}/test", json=dict(TEST, api_key=key))
+    assert response.status_code == 502 and key not in response.text
+    result = response.json()
+    assert result["error"]["code"] == "backend_error"
+    assert all(len(item) <= 400 and "\n" not in item for item in (result["detail"], *result["error"].values()))
+
+
+@pytest.mark.parametrize("failure", [
+    httpx.ConnectError("synthetic"), httpx.Response(502), httpx.Response(503, text="<html>synthetic</html>"),
+    httpx.Response(500, json={"error": {"code": "backend_error"}}),
+])
+def test_proxy_unavailable_without_reason(failure):
+    svc = ModelServices()
+    svc.failures["/v1/settings"] = failure
+    with svc.client() as client:
+        response = client.post(f"{ROOT}/get", json={})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "WeKnora 模型服务暂时不可用。"
+    assert response.json()["error"] == {"code": "service_unavailable", "message": response.json()["detail"]}

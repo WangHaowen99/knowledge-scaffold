@@ -1,6 +1,8 @@
 """Synthetic enterprise WeKnora responses, using the same delegated users and policy as DA."""
 
 import json
+import secrets
+from ipaddress import IPv4Address, IPv6Address
 
 import httpx
 import pytest
@@ -497,3 +499,97 @@ def test_mixed_session_keeps_da_after_weknora_read_revocation(mixed):
             assert da in listing and (KB in listing) == (KB in expected)
             policy.permissions[MEMBER, KB] = {"kb.upload"}
         assert len(wk.top_k) == 1
+
+
+def _fail_search(monkeypatch, provider, status, error):
+    handle = provider.handle
+
+    def respond(request):
+        if request.url.path == "/v1/search":
+            return httpx.Response(status, json={"error": error})
+        return handle(request)
+
+    monkeypatch.setattr(provider, "handle", respond)
+
+
+@pytest.mark.parametrize("status", [401, 429, 502])
+def test_model_search_error_is_scrubbed_again(mixed, monkeypatch, status):
+    build, _, wk = mixed
+    # Synthetic documentation addresses (RFC 5737 and RFC 3849).
+    ipv4 = str(IPv4Address((192 << 24) | (2 << 8) | 7))
+    ipv6 = str(IPv6Address((0x2001 << 112) | (0x0DB8 << 96) | 7))
+    key, token, other = (secrets.token_urlsafe() for _ in range(3))
+    message = (f"向量检索模型调用失败：401 invalid_api_key\r\nBearer {key} sk-{token} api_key={other} "
+               f"{ipv4}:8080 [{ipv6}]:8443 existingDocId={HIDDEN}\x00" + "x" * 400)
+    error = dict(code="model_error", message=message, existingDocId=HIDDEN, extra=other)
+    _fail_search(monkeypatch, wk, status, error)
+    with build() as client:
+        response = client.post("/v1/search", headers=delegated(), json={"query": "synthetic", "kb_ids": [KB]})
+    assert response.status_code == status
+    result = response.json()["error"]
+    assert set(result) == {"message", "code", "backend"}
+    assert result["code"] == "model_error" and result["backend"] == "weknora"
+    assert "401 invalid_api_key" in result["message"] and len(result["message"]) == 300
+    hidden = (key, token, other, ipv4, ipv6, "8080", "8443", HIDDEN, "\r", "\n", "\x00")
+    assert all(value not in result["message"] for value in hidden)
+
+
+@pytest.mark.parametrize("status,code,message", [
+    (403, "model_error", HIDDEN), (404, "model_error", HIDDEN), (409, "duplicate", HIDDEN),
+    (409, "model_error", HIDDEN), (500, "backend_error", "embedding failed " + HIDDEN),
+    (502, "model_error", " \r\n"), (503, "model_error", {"message": HIDDEN}),
+])
+def test_enterprise_model_exceptions_do_not_expose_other_errors(mixed, monkeypatch, status, code, message):
+    build, _, wk = mixed
+    _fail_search(monkeypatch, wk, status, dict(code=code, message=message, existingDocId=HIDDEN))
+    with build() as client:
+        response = client.post("/v1/search", headers=delegated(), json={"query": "synthetic", "kb_ids": [KB]})
+    missing = status in (403, 404)
+    assert response.status_code == (404 if missing else status)
+    assert response.json()["error"] == {
+        "backend": "weknora",
+        "code": "not_found" if missing else "backend_error",
+        "message": "资源不存在" if missing else "知识后端未能完成此操作",
+    }
+
+
+def test_all_search_groups_keep_model_reasons(mixed, enterprise, monkeypatch):
+    build, _, wk = mixed
+    _, _, providers = enterprise
+    _fail_search(monkeypatch, wk, 429, dict(code="model_error", message="embedding quota exceeded"))
+    _fail_search(monkeypatch, providers["dap"], 502, dict(code="model_error", message="dimension mismatch"))
+    with build() as client:
+        kb = create(client)
+        response = client.post("/v1/search", headers=delegated(), json={"query": "synthetic", "kb_ids": [KB, kb]})
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert error["code"] == "model_error"
+    assert "embedding quota exceeded" in error["message"] and "dimension mismatch" in error["message"]
+
+
+def test_visible_document_diagnostics_reach_list_and_detail(mixed):
+    build, policy, wk = mixed
+    policy.permissions[MEMBER, KB] = READ
+    policy.detached.add(HIDDEN)
+    diagnostics = dict(parse_status="failed", error_code="invalid_dimension", error_message="dimension mismatch",
+                       summary_status="failed", summary_error="429 rate limit")
+    wk.docs[DOC].update(diagnostics)
+    wk.docs[HIDDEN].update(summary_error="hidden diagnostic")
+    member = delegated("operator_b")
+    with build() as client:
+        listed = client.get(f"{LIBRARY}/documents", headers=member)
+        detail = client.get(DOCUMENT, headers=member)
+    assert "hidden diagnostic" not in listed.text and HIDDEN not in listed.text
+    for doc in (listed.json()["items"][0], detail.json()):
+        assert {key: doc[key] for key in diagnostics} == diagnostics
+
+
+def test_tool_search_keeps_model_error_in_unavailable_kbs(mixed, monkeypatch):
+    build, policy, wk = mixed
+    policy.permissions[MEMBER, KB] = READ
+    _fail_search(monkeypatch, wk, 429, dict(code="model_error", message=f"quota exceeded doc_id={HIDDEN}"))
+    with build() as client:
+        result = client.post("/v1/tools/kb_search", headers=tool_headers(client), json={"query": "synthetic"})
+    assert result.status_code == 200 and HIDDEN not in result.text
+    assert result.json()["unavailableKbs"][0]["code"] == "model_error"
+    assert "quota exceeded" in result.json()["message"]

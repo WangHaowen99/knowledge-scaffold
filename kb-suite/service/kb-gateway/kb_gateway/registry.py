@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from time import monotonic
@@ -280,11 +281,52 @@ def _passed_detail(key: Any, value: Any) -> bool:
     return isinstance(key, str) and key not in _RESERVED_ERROR_KEYS and scalar
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CREDENTIAL = re.compile(
+    r"""(?i)(?:bearer|basic|\btoken)\s+["']?[^\s,;"':=：][^\s,;"']*"""
+    r"""|(?<![a-z0-9])sk-[a-z0-9_.-]+|[a-f0-9]{32,}|eyJ[\w-]+\.[\w.-]+"""
+    r"""|(?<![a-z0-9_])(?:[a-z0-9]+_)*(?<!invalid_)(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"""
+    r"""token|authorization|password|secret|密钥)"""
+    r"""["']?\s*(?:provided\s*)?[:=：]\s*(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)"""
+)
+_RESOURCE = re.compile(
+    r"""(?i)https?://[^\s"'<>]+|/(?:knowledge|documents|chunks)/[^\s"'<>]+"""
+    r"""|(?:existing)?(?:doc(?:ument)?|knowledge|chunk|文档)[_ -]?ids?"""
+    r"""["']?\s*[:=：]?\s*(?:\[[^\]]*\]|["']?[\w.-]+)|wk_[\w-]+"""
+    r"|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|(?:SSRF|WEKNORA)_[A-Z0-9_]+"
+)
+_ADDRESS = re.compile(
+    r"(?i)(?:\[?::ffff:)?(?:\d{1,3}\.){3}\d{1,3}\]?(?::\d+)?"
+    r"|\[?(?:(?:[a-f0-9]{1,4}:){0,6}[a-f0-9]{0,4}::[a-f0-9:]*|(?:[a-f0-9]{1,4}:){7}[a-f0-9]{1,4})\]?(?::\d+)?"
+)
+
+
+def _model_error_message(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except (ValueError, RecursionError):
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(error, dict) or error.get("code") != "model_error":
+        return ""
+    message = error.get("message")
+    if not isinstance(message, str):
+        return ""
+    message = _CONTROL.sub(" ", message)
+    for pattern in (_CREDENTIAL, _RESOURCE, _ADDRESS):
+        message = pattern.sub("******", message)
+    return message.strip()[:300]
+
+
 def _upstream_error(backend: Backend, response: httpx.Response) -> UpstreamError:
     if backend.enterprise:
         # Upstream diagnostics can include names, IDs of duplicate documents, and raw backend messages.
         if response.status_code in (403, 404):
             return UpstreamError(404, "not_found", "资源不存在", backend.id)
+        if response.status_code != 409:
+            message = _model_error_message(response)
+            if message:
+                return UpstreamError(response.status_code, "model_error", message, backend.id)
         return UpstreamError(response.status_code, "backend_error", "知识后端未能完成此操作", backend.id)
     code, message, details = "backend_error", response.text[:500], {}
     try:
