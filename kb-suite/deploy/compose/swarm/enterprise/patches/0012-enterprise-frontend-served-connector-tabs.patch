@@ -1,0 +1,120 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+index 9c0ae64..95b19fb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useState, type ComponentType, type FunctionComponent, type ReactNode } from 'react';
++import { useEffect, useMemo, useState, type ComponentType, type FunctionComponent, type ReactNode } from 'react';
+ 
+ import type {
+   ApplicationPluginAgentContext,
+@@ -21,9 +21,11 @@ import {
+   pluginCodeBlockRenderer,
+   renderPluginComponents,
+   runBeforeFirstMessage,
++  servedModules,
+   type TaskOutletModule,
+   type TaskOutlets,
+ } from './taskOutlets';
++import { fetchApplicationPlugins } from './manifest';
+ import './applicationPlugins.css';
+ 
+ type BundledPluginModule = TaskOutletModule & {
+@@ -122,9 +124,23 @@ export function applicationPluginCodeBlock(language: string): FunctionComponent<
+   return adapted;
+ }
+ 
+-/** Tabs plugins add to Extensions › Connector market. */
+-export function applicationPluginConnectorTabs(): readonly ApplicationPluginConnectorTab[] {
+-  return outlets().connectorTabs;
++/** Tabs plugins add to Extensions › Connector market, shown once the Gateway confirms it serves their plugin. */
++export function useApplicationPluginConnectorTabs(): readonly ApplicationPluginConnectorTab[] {
++  const [served, setServed] = useState<ReadonlySet<string> | null>(null);
++  useEffect(() => {
++    if (outlets().connectorTabs.length === 0) return;
++    const controller = new AbortController();
++    fetchApplicationPlugins(controller.signal)
++      .then((plugins) => setServed(new Set(plugins.map((plugin) => plugin.plugin_id))))
++      .catch(() => {
++        if (!controller.signal.aborted) setServed(new Set());
++      });
++    return () => controller.abort();
++  }, []);
++  return useMemo(
++    () => (served ? collectTaskOutlets(servedModules(Object.values(bundledModules), served)).connectorTabs : []),
++    [served],
++  );
+ }
+ 
+ /** Waits (bounded) for the plugins that store something for a new conversation before its first message. */
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+index afdea68..b26dd84 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+@@ -21,6 +21,7 @@ import type {
+ } from './types';
+ 
+ export interface TaskOutletModule {
++  applicationPluginId?: string;
+   applicationPluginTaskInputAbove?: ComponentType<ApplicationPluginTaskInputAboveProps>;
+   applicationPluginTaskInputToolbar?: ComponentType<ApplicationPluginTaskInputToolbarProps>;
+   applicationPluginTaskInputChips?: ComponentType<ApplicationPluginTaskInputChipsProps>;
+@@ -93,6 +94,14 @@ export function collectTaskOutlets(modules: readonly TaskOutletModule[]): TaskOu
+   return outlets;
+ }
+ 
++/**
++ * The modules whose plugin the Gateway serves. A bundled page whose backend is not deployed only
++ * shows a load error, so pages that need it are left out; a module without an id has nothing to check.
++ */
++export function servedModules<M extends TaskOutletModule>(modules: readonly M[], served: ReadonlySet<string>): M[] {
++  return modules.filter((module) => !module.applicationPluginId || served.has(module.applicationPluginId));
++}
++
+ /** Renders nothing once its plugin child has thrown; the rest of the page goes on. */
+ export class PluginBoundary extends Component<{ children?: ReactNode }, { failed: boolean }> {
+   state = { failed: false };
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index 1cba858..42d2acf 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -51,7 +51,7 @@ import {
+   type Suites,
+ } from '../../features/officeAddins/officeAddins';
+ import { toast } from '../ui/Toast/toastStore';
+-import { applicationPluginConnectorTabs } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useApplicationPluginConnectorTabs } from '../../applicationPlugins/ApplicationPluginOutlet';
+ import { PluginBoundary } from '../../applicationPlugins/taskOutlets';
+ import {
+   installConnectorTabRequests,
+@@ -163,7 +163,8 @@ export function MarketplacePage({
+     enterpriseContext?.selected?.allow_custom_connector,
+   );
+   // Tabs bundled plugins add (none: the host's three). A plugin tab shows its own page instead of the lists.
+-  const pluginTabs = applicationPluginConnectorTabs();
++  // A plugin whose backend this deployment does not serve adds no tab.
++  const pluginTabs = useApplicationPluginConnectorTabs();
+   const [pluginTabKey, setPluginTabKey] = useState<string | null>(() => takePendingConnectorTab());
+   useEffect(() => onConnectorTabSelected((key) => {
+     takePendingConnectorTab();
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+index 252a66c..f76a0bf 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+@@ -73,6 +73,16 @@ test('plugin exports are collected; hide flags merge, the first answer and the f
+   assert.deepEqual(all.inputChips, [Chips]);
+ });
+ 
++test('a plugin tab shows only when the Gateway serves that plugin', () => {
++  const Tab = () => null;
++  const onto = { applicationPluginId: 'kb-onto', applicationPluginConnectorTabs: [{ key: 'ds', label: '数据源', Component: Tab }] };
++  const anonymous = { applicationPluginConnectorTabs: [{ key: 'other', label: 'other', Component: Tab }] };
++  const labels = (served) => outlets.collectTaskOutlets(outlets.servedModules([onto, anonymous], new Set(served)))
++    .connectorTabs.map((tab) => tab.label);
++  assert.deepEqual(labels(['kb-manager']), ['other']);
++  assert.deepEqual(labels(['kb-manager', 'kb-onto']), ['数据源', 'other']);
++});
++
+ test('a failing plugin drops only its own piece', async () => {
+   const originalError = console.error;
+   console.error = () => {};

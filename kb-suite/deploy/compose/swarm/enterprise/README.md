@@ -102,7 +102,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 脚本会自动部署独立的 SkillHub 项目，接入管理台和执行端，并把插件站点地址注入用户端。默认只读站点为 `http://127.0.0.1:9002`；端口冲突时设置 `KBS_SKILLHUB_PORT`。已有安装和中断续装沿用原来的启用状态和端口。使用手工部署的广场时，请在新装前在 `$KBS_SECRETS_DIR/deploy.env` 中设置 `KBS_PRIVATE_SKILLHUB=off`，继续使用原接入方式。
 
-部署不会修改助手模板或现有授权。管理员按[私有广场接入说明](private-hub/README.md)创建技能源、绑定助手，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
+部署只为默认助手模板补一次企业技能源和连接器源引用，并让执行端的技能、插件、连接器、专家、专家团目录和管理台的专家包清单改读企业广场，离线时无需访问公网 Hub。专家和专家团还需管理员建专家包并在助手模板中引用后才对用户可见。不改其他模板或现有授权。技能源、发布与下线见[私有广场接入说明](private-hub/README.md)，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
 
 ### 全新服务器
 
@@ -183,7 +183,7 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 13 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
+| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 14 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误；连接器广场只显示已部署插件的页签 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
 | agent-gateway | 579242552 | 企业网关，8 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
@@ -275,12 +275,12 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 
 管理台有四类不同操作：
 
-1. **配置广场目录**：Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
+1. **配置广场目录**：内置企业版首装会自动创建并引用 `corp-skills` 源，见[接入企业私有技能广场](private-hub/README.md)。接入其他广场或独立部署时，Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
 2. **自动安装给用户**：在“预置技能 → 新建预置 Skill”中选“技能包”，填写 Skill ID、可直接下载的 ZIP 地址及可选的 SHA256；或选“技能源”，填写实际 source_id、Skill ID 与版本 ID。在 Agent模板的“预置技能”中引用，切换到已获授权的 Agent 后在“我的技能 → 预置”核验。ZIP 直链须在运行端下载白名单内；表单不接收本地 ZIP。
 3. **迁移模板**：预置技能列表的“导出”生成模板工作簿，目标环境通过“导入”选择原始 XLSX，预检后确认。相同配置复用，冲突须先处理。工作簿不包含技能包本体，不会自动创建技能源或给用户授权。
-4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业技能广场 → 新增插件或技能”，选择 ZIP、预检并确认发布。给用户配置入口还需完成第 1 步。
+4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业技能广场 → 新增资源”，选择技能、插件、连接器、专家、专家团或应用的 ZIP，预检并确认发布。给用户配置入口还需完成第 1 步；专家和专家团另需加入专家包。当前 Swarm 企业版用户端不提供应用市场，网关也不转发应用市场请求，已发布的应用只在广场站点展示，企业用户暂不能安装。
 
-技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
+技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；内置托管广场把它设为只读的企业广场地址，用户端发布不可用。登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
 
 本次对接沿用固定版本的 Hub 返回格式，依赖授权结果中存在调用方可用的访问凭据。仅设置浏览器会话 Cookie 的 Hub 版本不能直接替代它；私有化选型时须验证授权响应、发布接口及审核后可见性。
 

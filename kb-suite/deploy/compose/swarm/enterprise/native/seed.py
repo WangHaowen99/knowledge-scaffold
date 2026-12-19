@@ -13,6 +13,34 @@ IDENTITY = "http://127.0.0.1:8770/v1/"
 MANAGER = "http://127.0.0.1:8765/api/v1/"
 GROUP = "workswarm"
 INSTANCE = "/instances/workswarm"
+AGENT_TEMPLATE = "WorkSwarm 通用助手"
+# skills.example.org is the managed SkillHub edge's alias on its private link network.
+HUB_HOST = "skills.example.org"
+SKILL_SOURCE_ID = "corp-skills"
+SKILL_SOURCE = {
+    "template_name": "企业技能广场", "description": "内置私有技能广场", "kind": "skill", "enabled": True,
+    "source_entry": {
+        "source_id": SKILL_SOURCE_ID, "provider_type": "swarmskillhub", "enabled": True,
+        "endpoint_ref": f"https://{HUB_HOST}",
+        "capabilities": ["search", "check_updates", "get_artifact"],
+        "download_policy": {"allowed_hosts": [HUB_HOST]},
+        "options": {"display_name": "企业技能广场"},
+    },
+}
+# Reusing the built-in Hub source ID replaces the public connector catalog instead of listing both.
+CONNECTOR_SOURCE_ID = "openjiuwen-hub"
+CONNECTOR_SOURCE = {
+    "template_name": "企业连接器广场", "description": "内置私有技能广场的连接器目录", "kind": "connector",
+    "enabled": True,
+    "source_entry": {
+        "source_id": CONNECTOR_SOURCE_ID, "provider_type": "openjiuwen-hub", "enabled": True, "priority": 100,
+        "endpoint_ref": f"https://{HUB_HOST}",
+        "capabilities": ["search", "get_detail", "get_artifact", "check_updates"],
+        "download_policy": {"allowed_hosts": [HUB_HOST]},
+        "options": {"display_name": "企业连接器广场"},
+    },
+}
+HUB_SOURCES = {"skill": SKILL_SOURCE, "connector": CONNECTOR_SOURCE}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -26,7 +54,7 @@ class Admin:
         self.client = build_opener(ProxyHandler({}), NoRedirect())
         self.headers = {}
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, method=None):
         form = path.startswith("/auth/token")
         url = urljoin(self.base, path.lstrip("/"))
         if not url.startswith(self.base):
@@ -36,7 +64,7 @@ class Admin:
         if body is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
             data = (urlencode(body) if form else json.dumps(body)).encode()
-        request = Request(url, data=data, headers=headers)
+        request = Request(url, data=data, headers=headers, method=method)
         with self.client.open(request, timeout=25) as response:
             result = json.load(response)
         if self.base == MANAGER and result.get("code") not in (None, 0, 200, "success"):
@@ -73,7 +101,7 @@ def templates(admin, model):
         "model_provider": "OpenAI", "enabled": True, "verify_ssl": True,
     })["template_id"]
     agent = admin.ensure("/agent-templates/", {
-        "template_name": "WorkSwarm 通用助手", "template_ref": {"default_model": [model_id]},
+        "template_name": AGENT_TEMPLATE, "template_ref": {"default_model": [model_id]},
     })["template_id"]
     admin.ensure("/container-templates", {
         "template_name": "Compose AgentServer", "container_id": "compose-agentserver", "name": "agent",
@@ -136,6 +164,38 @@ def grant_resources(admin, agent, runtime, group=GROUP, local_user=True):
         }, "resource_id")
 
 
+def items_of(result):
+    return result if isinstance(result, list) else result.get("items", [])
+
+
+def managed_source(admin, template):
+    kind, source_id = template["kind"], template["source_entry"]["source_id"]
+    query = urlencode({"kind": kind, "search": source_id, "page_size": 200})
+    for item in items_of(admin.call(f"/source-config-templates?{query}")):
+        same_kind = item.get("kind", kind) == kind
+        if same_kind and (item.get("source_entry") or {}).get("source_id") == source_id:
+            return item
+    return admin.call("/source-config-templates", template)
+
+
+def connect_hub_sources(admin, kinds=tuple(HUB_SOURCES)):
+    """Bind the managed SkillHub catalogs to the default assistant, keeping other references."""
+    admin.wait_for("/instances/")
+    query = urlencode({"search": AGENT_TEMPLATE, "page_size": 200})
+    agents = [item for item in items_of(admin.call(f"/agent-templates/?{query}"))
+              if item.get("template_name") == AGENT_TEMPLATE]
+    if not agents:
+        raise ValueError("Default agent template is missing")
+    sources = [managed_source(admin, HUB_SOURCES[kind])["template_id"] for kind in kinds]
+    path = f"/agent-templates/{agents[0]['template_id']}"
+    refs = dict(admin.call(path).get("template_ref") or {})
+    selected = list(refs.get("source_config") or [])
+    missing = [source for source in sources if source not in selected]
+    if missing:
+        refs["source_config"] = [*selected, *missing]
+        admin.call(path, {"template_ref": refs}, method="PATCH")
+
+
 if __name__ == "__main__":
     try:
         payload = json.load(sys.stdin)
@@ -144,6 +204,10 @@ if __name__ == "__main__":
             token = initialize_identity(payload["password"], payload.get("organization_id", GROUP),
                                         payload.get("local_user", True))
             json.dump(token, sys.stdout)
+        elif payload.get("phase") == "sources":
+            manager = Admin(MANAGER)
+            manager.headers["Authorization"] = "Bearer " + payload["access_token"]
+            connect_hub_sources(manager, payload["kinds"])
         else:
             install(payload)
     except HTTPError as error:
