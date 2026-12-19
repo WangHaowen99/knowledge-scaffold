@@ -78,7 +78,7 @@
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 | `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
 | `patches/0011-enterprise-frontend-desktop.patch` | 桌面 · 保留 | 企业版前端隐藏本机目录，创建会话时无法区分专家和普通任务 | 仅在本地主 Agent 模式使用 WebSocket，显示目录并标记专家和专家组会话 | `npm run test:engine-persona`，验证新建任务和专家切换 | 上游支持按桌面执行模式选择目录和路由 |
-| `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 按当前助手绑定的企业源显示插件链接，托管站点优先使用部署时注入的地址 | 切换绑定与未绑定助手，变更站点端口后检查入口 | 上游支持按源配置插件入口 |
+| `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 技能广场默认页签可能落到其他技能源 | 按当前助手绑定的企业源优先选中企业技能源页签，切换助手时重新读取 | 切换绑定与未绑定助手，检查默认选中的页签 | 上游按源配置默认页签 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 

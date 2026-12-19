@@ -183,7 +183,7 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 14 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误；连接器广场只显示已部署插件的页签 |
+| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 14 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源并默认选中企业技能源。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误；连接器广场只显示已部署插件的页签 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
 | agent-gateway | 579242552 | 企业网关，8 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
