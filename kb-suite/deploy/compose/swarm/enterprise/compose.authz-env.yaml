@@ -1,0 +1,8 @@
+# Built-in images already contain the optional authorization integration.
+services:
+  identity:
+    environment:
+      IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
+  manager-web:
+    environment:
+      MANAGER_WEB_AUTHZ_ADMIN_TARGET: http://authz-admin:8080

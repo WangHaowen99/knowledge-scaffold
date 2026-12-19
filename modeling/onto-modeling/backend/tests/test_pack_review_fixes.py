@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from tests.studio_client import draft_request
 import asyncio
 import json
 import os
@@ -272,7 +273,7 @@ def test_studio_review_handoff_is_quota_gated(env, quotas, monkeypatch):
     monkeypatch.setattr(studio_routes.studio_service, "deterministic_check",
                         lambda root, rel, content: {"errors": [], "review": ["改了对象的主键"]})
     monkeypatch.setattr(studio_routes.studio_service, "stage_for_review", lambda root, rel, content: ".onto/run/review.md")
-    response = client.post(f"/api/v1/projects/{project_id}/studio/entries/object:订单/submit", json={})
+    response = draft_request(client, "POST", f"/api/v1/projects/{project_id}/studio/entries/object:订单/submit", json={})
     assert response.status_code == 429 and response.json()["code"] == "quota_exceeded"
     assert response.json()["details"]["quota"] == "daily_tokens"
 

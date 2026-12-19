@@ -128,6 +128,21 @@ def auth_userinfo_stub(request, monkeypatch):
 
 
 @pytest.fixture
+def jiuwen_shell(monkeypatch):
+    """从原始 Shell 开始测试，结束时恢复 SDK 和安装标记。"""
+    pytest.importorskip('openjiuwen')
+    from openjiuwen.core.sys_operation.local.shell_operation import ShellOperation
+    from app.governance import agent_identity
+
+    original = ShellOperation._create_subprocess
+    if agent_identity._jiuwen_installed:
+        original = original.__wrapped__
+    monkeypatch.setattr(ShellOperation, '_create_subprocess', original)
+    monkeypatch.setattr(agent_identity, '_jiuwen_installed', False)
+    return ShellOperation
+
+
+@pytest.fixture
 def synthetic_hub(tmp_path, monkeypatch):
     from app.services import hub_packages
 

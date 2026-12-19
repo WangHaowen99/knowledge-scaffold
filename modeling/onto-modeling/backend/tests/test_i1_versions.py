@@ -164,3 +164,22 @@ def test_version_summary_hides_internal_markers():
     assert _summary("import: 新建项目资料 by tester") == "新建项目资料"
     assert _summary("自主构建运行 #1 报告") == "自主构建运行 #1 报告"
 
+
+
+def test_worktree_diff_reports_studio_draft_without_exposing_content(api):
+    from app.services import studio
+
+    client, pid, root = api
+    path = 'ontology/object/demo_item.md'
+    version = commit(root, path, obj('demo_item', '合成正式内容'), 'synthetic content')
+    endpoint = f'/api/v1/projects/{pid}/versions/diff'
+    params = {'from': version, 'path': path}
+    assert client.get(endpoint, params=params).json()['studio_draft_entry'] is None
+    studio.save_draft(pid, path, '合成暂存内容', '', 'operator_a', expected_draft_update_tag=None)
+    result = client.get(endpoint, params=params).json()
+    assert result['studio_draft_entry'] == 'object:demo_item'
+    assert '合成暂存内容' not in result['right']
+    historical = client.get(endpoint, params={**params, 'to': version}).json()
+    assert historical['studio_draft_entry'] is None
+    studio.discard_draft(pid, path, 'operator_a')
+    assert client.get(endpoint, params=params).json()['studio_draft_entry'] is None

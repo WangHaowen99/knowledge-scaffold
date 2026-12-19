@@ -229,6 +229,7 @@ def _draft_view(draft: dict | None) -> dict | None:
     if not draft:
         return None
     return {
+        "draft_update_tag": draft.get("draft_update_tag"),
         "author": draft.get("author", ""), "updated_at": deps.iso(draft.get("updated_at")),
         "base_revision": draft.get("base_revision", ""), "form": draft.get("form"), "content": draft.get("content", ""),
         # stale：正式条目在草稿之后更新过，草稿不能再提交，编辑器不自动载入（develop !608）
@@ -422,44 +423,70 @@ async def save_draft(project_id: str, entry_id: str, request: Request):
     root = deps.require_owner(project_id, request)
     rel, kind, key = entry_path(root, entry_id)
     body = await deps.json_body(request)
-    content, form = body.get("content"), body.get("form")
-    if form is not None:
-        target = deps.workspaces._resolve_inside(root, rel)
-        if not target.is_file():
-            raise ApiError("not_found", "条目不存在", 404)
-        try:
-            base = studio_form.form_from_entry(entry_detail(project_id, entry_id, request))
-            form = studio_form.normalize(form, base)
-            content = studio_form.render(target.read_text(encoding="utf-8"), kind, key, base, form)
-        except studio_form.FormError as exc:
-            raise ApiError("invalid_argument", str(exc), 400, {"fields": {exc.field: exc.code}}) from exc
-    elif not isinstance(content, str):
-        raise ApiError("invalid_argument", "要提供草稿原文 content 或表单 form", 400,
-                       {"fields": {"content": "required"}})
     target = deps.workspaces._resolve_inside(root, rel)
     try:
         with deps.workspaces._project_lock(project_id):
             from ..services.dependencies.integration import require_unpaused
 
             require_unpaused(deps.workspaces, project_id)
+            studio_service.ensure_draft_unchanged(studio_service.get_draft(project_id, rel),
+                                                  body.get("expected_draft_update_tag", studio_service.MISSING_DRAFT_TAG))
+            content, form = body.get("content"), body.get("form")
+            expected = body["expected_draft_update_tag"]
+            if form is not None:
+                if not target.is_file():
+                    raise ApiError("not_found", "条目不存在", 404)
+                try:
+                    detail = entry_detail(project_id, entry_id, request)
+                    # 读取会清理已应用到正式正文的草稿；此变化由本次持锁操作完成。
+                    if detail["draft"] is None:
+                        expected = None
+                    base = studio_form.form_from_entry(detail)
+                    form = studio_form.normalize(form, base)
+                    content = studio_form.render(target.read_text(encoding="utf-8"), kind, key, base, form)
+                except studio_form.FormError as exc:
+                    raise ApiError("invalid_argument", str(exc), 400, {"fields": {exc.field: exc.code}}) from exc
+            elif not isinstance(content, str):
+                raise ApiError("invalid_argument", "要提供草稿原文 content 或表单 form", 400,
+                               {"fields": {"content": "required"}})
             current = _content_revision(target.read_bytes() if target.is_file() else b"")
-            studio_service.save_draft(project_id, rel, content, str(body.get("base_revision") or ""),
-                                      deps.actor(request), form=form if isinstance(form, dict) else None,
-                                      current_revision=current)
+            draft = studio_service.save_draft(
+                project_id, rel, content, str(body.get("base_revision") or ""), deps.actor(request),
+                form=form if isinstance(form, dict) else None, current_revision=current,
+                expected_draft_update_tag=expected,
+            )
     except studio_service.StudioError as exc:
-        raise _stale_draft_error(str(exc)) from exc
-    draft = studio_service.get_draft(project_id, rel)
+        raise draft_write_error(exc) from exc
     return {"saved_at": deps.iso(draft["updated_at"]), "draft": _draft_view(draft)}
 
 
+def draft_write_error(exc: studio_service.StudioError) -> ApiError:
+    if isinstance(exc, studio_service.DraftUpdateConflict):
+        return ApiError("draft_update_conflict", str(exc), 409)
+    if exc.status != 409:
+        return ApiError("draft_update_precondition", str(exc), exc.status)
+    return _stale_draft_error(str(exc))
+
+
+def require_draft_tag(project_id: str, rel: str, body: dict) -> None:
+    """在持项目锁的写操作中检查草稿前置条件。"""
+    try:
+        studio_service.ensure_draft_unchanged(studio_service.get_draft(project_id, rel),
+                                              body.get("expected_draft_update_tag", studio_service.MISSING_DRAFT_TAG))
+    except studio_service.StudioError as exc:
+        raise draft_write_error(exc) from exc
+
+
 @router.delete("/entries/{entry_id}/draft", status_code=204)
-def discard_draft(project_id: str, entry_id: str, request: Request):
+async def discard_draft(project_id: str, entry_id: str, request: Request):
     root = deps.require_owner(project_id, request)
     rel, _, _ = entry_path(root, entry_id)
     from ..services.dependencies.integration import require_unpaused
 
+    body = await deps.json_body(request)
     with deps.workspaces._project_lock(project_id):
         require_unpaused(deps.workspaces, project_id)
+        require_draft_tag(project_id, rel, body)
         studio_service.discard_draft(project_id, rel, deps.actor(request))
     return Response(status_code=204)
 
@@ -476,7 +503,9 @@ async def submit(project_id: str, entry_id: str, request: Request):
     rel, kind, key = entry_path(root, entry_id)
     body = await deps.json_body(request)
     user = deps.actor(request) or "本机用户"
-    draft, current = _reconciled_draft(project_id, root, rel)
+    with deps.workspaces._project_lock(project_id):
+        require_draft_tag(project_id, rel, body)
+        draft, current = _reconciled_draft(project_id, root, rel)
     if not draft:
         raise ApiError("not_found", "没有待保存的草稿", 404)
     if draft["state"] == "stale":
@@ -501,7 +530,9 @@ async def submit(project_id: str, entry_id: str, request: Request):
         from ..kernel.changesets import service as changesets
 
         staging = await asyncio.to_thread(changesets.staging_dir, deps.workspaces, project_id)
-        staged = studio_service.stage_for_review(staging, rel, draft["content"])
+        with deps.workspaces._project_lock(project_id):
+            require_draft_tag(project_id, rel, body)
+            staged = studio_service.stage_for_review(staging, rel, draft["content"])
         points = "；".join(checks["review"])
         session = await manager.send(
             project_id,
@@ -520,11 +551,13 @@ async def submit(project_id: str, entry_id: str, request: Request):
             # 页面命令任务（S-19/S-20）属于以后阶段，复核结果在对话里
             "command_task": None,
         }
-    saved = deps.workspaces.write_file(
-        project_id, rel, draft["content"], base_revision=draft.get("base_revision", ""),
-        author=deps.username(request), summary=str(body.get("summary") or "")[:80], source="studio",
-    )
-    studio_service.discard_draft(project_id, rel, user)
+    with deps.workspaces._project_lock(project_id):
+        require_draft_tag(project_id, rel, body)
+        saved = deps.workspaces.write_file(
+            project_id, rel, draft["content"], base_revision=draft.get("base_revision", ""),
+            author=deps.username(request), summary=str(body.get("summary") or "")[:80], source="studio",
+        )
+        studio_service.discard_draft(project_id, rel, user)
     state = mainline.state(root)
     return {
         "result": "committed",

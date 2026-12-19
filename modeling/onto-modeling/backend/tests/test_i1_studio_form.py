@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.studio_client import draft_request
 from pathlib import Path
 
 import pytest
@@ -99,7 +100,7 @@ def entry(client, pid, entry_id):
 
 
 def put_form(client, pid, entry_id, form, base_revision=""):
-    return client.put(f"/api/v1/projects/{pid}/studio/entries/{entry_id}/draft",
+    return draft_request(client, "PUT", f"/api/v1/projects/{pid}/studio/entries/{entry_id}/draft",
                       json={"base_revision": base_revision, "form": form})
 
 
@@ -173,7 +174,7 @@ def test_submit_commits_rendered_draft(api):
     form["description"] = "合成的门店等级，分 A、B、C 三档。"
     form["fields"] = [*form["fields"], {"name": "等级名称", "column": "level_name", "type": "字符串"}]
     text = put_form(client, pid, "object:门店等级", form, current["revision"]).json()["draft"]["content"]
-    result = client.post(f"/api/v1/projects/{pid}/studio/entries/object:门店等级/submit", json={}).json()
+    result = draft_request(client, "POST", f"/api/v1/projects/{pid}/studio/entries/object:门店等级/submit", json={}).json()
     assert result["result"] == "committed", result
     assert (root / "ontology/object/门店等级.md").read_text(encoding="utf-8") == text
     after = entry(client, pid, "object:门店等级")
@@ -209,7 +210,7 @@ def test_operation_sections_and_name(api):
     text = put_form(client, pid, "operation:补货下单", form).json()["draft"]["content"]
     assert text.startswith('---\nreport_name: "门店补货下单"\n---\n# 门店补货下单\n')
     assert "3. 下单后通知店长。" in text and "- 输入数据的对象：[[门店]]" in text
-    result = client.post(f"/api/v1/projects/{pid}/studio/entries/operation:补货下单/submit", json={}).json()
+    result = draft_request(client, "POST", f"/api/v1/projects/{pid}/studio/entries/operation:补货下单/submit", json={}).json()
     assert result["result"] == "committed", result
     after = entry(client, pid, "operation:补货下单")
     assert after["name"] == "门店补货下单" and "3. 下单后通知店长。" in next(
@@ -235,10 +236,10 @@ def test_rejects_key_rename_and_bad_input(api):
     assert bad.status_code == 400 and bad.json()["details"]["fields"] == {"key": "rename_unsupported"}
     assert put_form(client, pid, "object:门店", {**form, "name": ""}).json()["details"]["fields"] == {"name": "required"}
     assert put_form(client, pid, "object:门店", {**form, "fields": "x"}).json()["details"]["fields"] == {"fields": "invalid"}
-    none = client.put(f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={"base_revision": ""})
+    none = draft_request(client, "PUT", f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={"base_revision": ""})
     assert none.status_code == 400 and none.json()["details"]["fields"] == {"content": "required"}
     # 原文方式照旧，草稿没有 form
-    raw = client.put(f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={"base_revision": "", "content": STORE})
+    raw = draft_request(client, "PUT", f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={"base_revision": "", "content": STORE})
     assert raw.status_code == 200 and raw.json()["draft"]["form"] is None
 
 
@@ -271,7 +272,7 @@ def test_stale_draft_is_marked_and_blocked_before_review(api, monkeypatch):
     resaved = put_form(client, pid, "object:门店", form, current["revision"])
     assert resaved.status_code == 409 and resaved.json()["code"] == "revision_conflict"
     assert resaved.json()["details"] == {"draft_state": "stale"}
-    submitted = client.post(f"/api/v1/projects/{pid}/studio/entries/object:门店/submit", json={})
+    submitted = draft_request(client, "POST", f"/api/v1/projects/{pid}/studio/entries/object:门店/submit", json={})
     assert submitted.status_code == 409 and submitted.json()["details"] == {"draft_state": "stale"}
     assert called == []
     # 基于当前版本重新存：覆盖旧草稿，回到 active

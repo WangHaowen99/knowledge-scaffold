@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
+import { navigate, pagePath } from '../../app/router.js';
 import { describeConflict, errorText } from '../../api/errors.js';
 import { fileSaveFeedback, fileSaveRejection } from '../../api/fileSaveFeedback.js';
 import SaveNote from '../../components/SaveNote.jsx';
@@ -413,7 +414,8 @@ export default function VersionsPage({ route }) {
   const fromV = byCommit.get(diff?.from?.commit || cmp.from) || null;
   const toWorktree = (diff?.to?.commit || null) === null;
   const locked = toWorktree && pathLocked(scope, diff?.path);
-  const readOnly = !diff || !toWorktree || locked || !diff.right_revision;
+  const studioDraftEntry = toWorktree && diff?.studio_draft_entry;
+  const readOnly = !diff || !toWorktree || locked || !!studioDraftEntry || !diff.right_revision;
   const dirty = !!diff && text !== diff.right;
   const blocks = dirty ? editBlocks(diff.right, text) : 0;
   // 对比里没保存的修改：回退前要先保存或放弃
@@ -424,10 +426,17 @@ export default function VersionsPage({ route }) {
   const view = useMemo(() => (diff ? diffLines(diff.left, text) : null), [diff, text]);
 
   const save = async () => {
+    if (readOnly) return;
     setSaving(true);
     setSaveNote(null);
     try {
-      const r = await api.saveFileContent(pid, { path: diff.path, content: text, base_revision: diff.right_revision, summary: `版本对比里编辑 ${pathLabel(diff.path)}` });
+      // 打开后才出现的草稿也要阻止保存，保留当前输入供用户处理。
+      const latest = await api.versionDiff(pid, { from: cmp.from, to: 'WORKTREE', path: diff.path });
+      if (latest.studio_draft_entry) {
+        setDiff((previous) => ({ ...previous, studio_draft_entry: latest.studio_draft_entry }));
+        return;
+      }
+      const r = await api.saveFileContent(pid, { path: diff.path, content: text, base_revision: diff.right_revision, expected_draft_update_tag: null, summary: `版本对比里编辑 ${pathLabel(diff.path)}` });
       const feedback = fileSaveFeedback(r, `已保存为版本 ${r.version_label}`);
       setSaveNote(feedback.note);
       toast(feedback.text, feedback.icon);
@@ -435,6 +444,14 @@ export default function VersionsPage({ route }) {
       await loadDiff(cmp);
     } catch (e) {
       setSaveNote(fileSaveRejection(e));
+      if (e.code === 'draft_update_conflict' || e.code === 'draft_update_precondition') {
+        try {
+          const latest = await api.versionDiff(pid, { from: cmp.from, to: 'WORKTREE', path: diff.path });
+          setDiff((previous) => ({ ...previous, studio_draft_entry: latest.studio_draft_entry }));
+        } catch {
+          toast('草稿状态读取失败，请保留本页输入并重试', 'alert');
+        }
+      }
       if (e.isConflict) setConflict(e.details || {});
       else toast(errorText(e), e.isLocked ? 'lock' : 'alert');
     } finally {
@@ -532,6 +549,13 @@ export default function VersionsPage({ route }) {
                 ) : <span className="xs muted">{ranges[0]?.label || ''}</span>}
               </div>
               <div className="card-b">
+                {studioDraftEntry ? <Note tone="amber" className="mb12">
+                  <div className="grow">此条目存在 Studio 草稿，请先返回 Studio 保存为版本或放弃草稿，再刷新对比后编辑。{dirty ? '本页尚未保存的输入仍保留，请先自行留存。' : ''}</div>
+                  <Button size="xs" onClick={() => {
+                    if (dirty && !window.confirm('本页有尚未保存的修改，离开将丢失这些修改。是否前往 Studio？')) return;
+                    navigate(pagePath('studio-table', pid), { entry: studioDraftEntry });
+                  }}>前往 Studio 处理草稿</Button>
+                </Note> : null}
                 {locked ? <ScopeLockBar lock={scope} text={LOCK_TEXT} /> : null}
                 {conflict ? (
                   <div className="note amber mb12">

@@ -340,7 +340,7 @@ export default function ResourcesPage({ route }) {
       choose(intent.purpose ? { purpose: intent.purpose } : null);
     }
     intentDone.current = true;
-    window.history.replaceState(null, '', hrefFor(pagePath(PAGE, pid), withoutIntent(route.query)));
+    window.history.replaceState(window.history.state, '', hrefFor(pagePath(PAGE, pid), withoutIntent(route.query)));
   }, [intent?.open, connectors]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dismissUp = (u) => {

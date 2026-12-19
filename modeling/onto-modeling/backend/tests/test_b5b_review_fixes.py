@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from tests.studio_client import draft_request
 import asyncio
 from pathlib import Path
 
@@ -53,8 +54,8 @@ def test_A_internal_entry_points_cannot_send_during_a_run(ab):
     sent = len(AutoEngine.sent)
     base = f"/api/v1/projects/{project_id}/studio/entries/object:门店"
     edited = obj("门店", "用户在 Studio 改的描述") + "\n## 备注\n\n用户补充\n"
-    assert client.put(f"{base}/draft", json={"content": edited}).status_code == 200
-    submitted = client.post(f"{base}/submit", json={})
+    assert draft_request(client, "PUT", f"{base}/draft", json={"content": edited}).status_code == 200
+    submitted = draft_request(client, "POST", f"{base}/submit", json={})
     assert submitted.status_code == 409 and submitted.json()["code"] == "autobuild_running"
     cancel = client.post(f"/api/v1/projects/{project_id}/conversations/{run['conversation_id']}/queue/cancel")
     assert cancel.json()["code"] == "autobuild_running"

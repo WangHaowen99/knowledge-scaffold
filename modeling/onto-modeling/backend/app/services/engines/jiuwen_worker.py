@@ -109,6 +109,7 @@ class Worker:
         engine = self.engines.get(sid)
         if op == "send":
             if engine is not None:
+                engine.source_note = message.get("source_note")
                 await engine.send(
                     message.get("text") or "", message.get("context"), message_id=message.get("message_id"),
                 )

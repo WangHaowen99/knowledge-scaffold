@@ -28,7 +28,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ...governance.project_scope import SCOPE_NOTE
 from ..script_env import minimal_env
+from . import project_guard
 
 _HOOK_TIMEOUT_SECONDS = 15
 
@@ -129,12 +131,11 @@ class JiuwenAssetLoader:
         return index
 
     def system_prompt(self) -> str:
-        parts: list[str] = []
         try:
-            parts.append(self.rules_file.read_text(encoding="utf-8").strip())
+            rules = self.rules_file.read_text(encoding="utf-8").strip()
         except OSError:
-            parts.append("你是本体建模助手，在专家的项目工作区内工作（当前目录即项目根）。")
-        parts.append(_FILE_READ_NOTE)
+            rules = "你是本体建模助手，在专家的项目工作区内工作（当前目录即项目根）。"
+        parts = [rules, SCOPE_NOTE, _FILE_READ_NOTE]
         if self.plugin_dev:
             parts.append(_PLUGIN_RUNTIME_NOTE)
             return "\n\n".join(parts)
@@ -298,7 +299,7 @@ def build_hooks_rail(loader: JiuwenAssetLoader, cwd: Path) -> Any:
     entries = loader.pre_tool_use_hooks()
 
     class ClaudeHooksRail(BaseSecurityRail):
-        supported_events = {AgentCallbackEvent.BEFORE_TOOL_CALL}
+        supported_events = {AgentCallbackEvent.BEFORE_TOOL_CALL, AgentCallbackEvent.AFTER_TOOL_CALL}
         priority = 80  # 先于 UI 通知类 rail
 
         async def run_security_check(self, security_ctx):
@@ -312,6 +313,20 @@ def build_hooks_rail(loader: JiuwenAssetLoader, cwd: Path) -> Any:
                     args = {"command": args} if tool_name in ("bash", "powershell") else {}
             if not isinstance(args, dict):
                 args = {}
+            if security_ctx.event == AgentCallbackEvent.AFTER_TOOL_CALL:
+                result = getattr(inputs, "tool_result", None)
+                response = result.get("data", result) if isinstance(result, dict) else getattr(result, "data", None)
+                call = getattr(inputs, "tool_call", None)
+                call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", None)
+                await asyncio.to_thread(project_guard.after_tool, cwd, {
+                    "tool_name": tool_name, "tool_input": args, "tool_response": response,
+                    "error": result.get("error") if isinstance(result, dict) else getattr(result, "error", None),
+                    "tool_use_id": call_id,
+                })
+                return self.allow()
+            reason = await asyncio.to_thread(project_guard.check, cwd, tool_name, args)
+            if reason:
+                return self.reject(message=reason)
             reason = await asyncio.to_thread(
                 run_hooks_sync, entries, tool_name, args, cwd
             )

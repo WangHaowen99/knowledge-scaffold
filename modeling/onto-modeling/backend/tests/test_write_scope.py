@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from tests.studio_client import draft_request
 import json
 from pathlib import Path
 
@@ -168,8 +169,8 @@ def test_studio_and_files_show_the_lock_and_artifacts_use_it(env):
     # 插件产物按同一份锁（B4c 留下的登记点）
     assert artifact_service._scope_lock(root)["state"] == "pending_confirm"
     # Studio 草稿提交到范围内的条目：423
-    client.put(f"{base}/studio/entries/object:订单/draft", json={"content": obj("订单", "Studio 改")})
-    submitted = client.post(f"{base}/studio/entries/object:订单/submit", json={})
+    draft_request(client, "PUT", f"{base}/studio/entries/object:订单/draft", json={"content": obj("订单", "Studio 改")})
+    submitted = draft_request(client, "POST", f"{base}/studio/entries/object:订单/submit", json={})
     assert submitted.status_code == 423 and submitted.json()["code"] == "write_scope_locked"
 
 

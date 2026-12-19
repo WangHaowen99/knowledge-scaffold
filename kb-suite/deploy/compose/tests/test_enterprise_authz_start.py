@@ -303,7 +303,6 @@ def test_rejects_unsafe_authorization(settings):
             with patch.dict(adapter, exposure), pytest.raises(ValueError, match="private Compose network"):
                 start.check_authorization(platform, knowledge, names)
     for service, field, value, error in (
-        ("kb-gateway", "KBGW_AUTHZ_MODE", "off", "Inconsistent"),
         ("authz", "AUTHZ_ENABLED_BACKENDS", "dap", "AUTHZ_ENABLED_BACKENDS"),
         ("authz-admin", ADMIN_ADAPTER_ENV, "synthetic", "authz-admin"),
         ("authz-admin", ADMIN_URL, "", "authz-admin"),
@@ -320,6 +319,10 @@ def test_rejects_unsafe_authorization(settings):
     ):
         with patch.dict(services[service]["environment"], {field: value}), pytest.raises(ValueError, match=error):
             start.check_authorization(platform, knowledge, names)
+    services["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] = "off"
+    with patch.object(start.LOG, "warning") as warning:
+        start.check_authorization(platform, knowledge, names)
+    warning.assert_called_once()
 
 
 @pytest.mark.skipif(not shutil.which("docker"), reason="Docker Compose required to render profiles")

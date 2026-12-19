@@ -23,6 +23,9 @@ import {
   openDraft, planExternalSync, rejectSummary, resolutionLabel, sourceRefsIn, summarizeFormChanges,
 } from './studioModel.js';
 
+import { useDraftUpdate } from './useDraftUpdate.js';
+import DraftConflictNote from './DraftConflictNote.jsx';
+
 const AUTOSAVE_MS = 2000;
 // 编辑原文带 CodeMirror，用到时再加载
 const RawEditor = lazy(() => import('./RawEditor.jsx'));
@@ -177,7 +180,7 @@ function SectionField({ title, text, disabled, origin, known, entry, onChange })
 
 export default function EntryEditor({ id, rows, onChanged, tick }) {
   const { api } = useApp();
-  const { pid, scope, meta } = useProject();
+  const { pid, scope } = useProject();
   const inheritanceNoteId = useId();
   const lockFor = useLockCopy();
   const [entry, setEntry] = useState(null);
@@ -190,11 +193,14 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const [loadedDraftAt, setLoadedDraftAt] = useState(null);
   const [save, setSave] = useState({ kind: 'idle', at: null });
   const [result, setResult] = useState(null);
+  const [loadedVersion, setLoadedVersion] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [raw, setRaw] = useState(false);
   const [dsDraft, setDsDraft] = useState(null);
   const [anchorLabels, setAnchorLabels] = useState({});
+  const draftUpdate = useDraftUpdate();
+  const [rawDraftConflict, setRawDraftConflict] = useState(false);
   const dirty = useRef(false);
   const localEdits = useRef(false);
   const formRef = useRef(null);
@@ -204,7 +210,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const hasDraftRef = useRef(false);
   const [, setNow] = useState(0);
 
-  const load = useCallback(async ({ keepResult, preserveEdits = false, notifySync = false } = {}) => {
+  const load = useCallback(async ({ keepResult, preserveEdits = false } = {}) => {
     try {
       await saveQueue.current; // 排着的暂存先落地，再读
       const e = await api.studioEntry(pid, id);
@@ -226,6 +232,9 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         setEntry((previous) => ({ ...previous, write_pause: e.write_pause, base_protection: e.base_protection }));
         return;
       }
+      const project = await api.project(pid);
+      setLoadedVersion(project.version_label || '');
+      draftUpdate.accept(e.draft);
       setEntry(e);
       setError(null);
       const { active: d, stale } = openDraft(e.draft);
@@ -241,7 +250,6 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       dirty.current = false;
       localEdits.current = !!d;
       if (!keepResult) setResult(null);
-      if (notifySync && sync?.action === 'reload') toast('已同步最新修改', 'refresh');
     } catch (e) {
       setError(e);
     }
@@ -254,10 +262,14 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   // 返回 {ok, saved}：saved 表示这次确实存了一份草稿。排队执行，排到时才读最新的表单
   const putDraft = useCallback(async () => {
     if (wholeEntryReadonly) return { ok: true, saved: false };
-    const out = await enqueueLatestDraftSave(saveQueue, dirty, () => {
+    const out = await enqueueLatestDraftSave(saveQueue, dirty, async () => {
       setSave({ kind: 'saving', at: null });
-      return api.saveStudioDraft(pid, id, { base_revision: baseRef.current, form: formRef.current });
-    });
+      try {
+        const result = await api.saveStudioDraft(pid, id, { base_revision: baseRef.current, form: formRef.current, expected_draft_update_tag: draftUpdate.tag.current });
+        draftUpdate.accept(result.draft);
+        return result;
+      } catch (error) { draftUpdate.reject(error); throw error; }
+    }, draftUpdate.blocked);
     if (out.saved) {
       const r = out.result;
       hasDraftRef.current = true;
@@ -268,6 +280,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     } else if (!out.ok) {
       // 失败时改动还留着（表单不动、仍算没存），下次暂存或离开前再试
       const e = out.error;
+      if (!e) return out;
       setSave({ kind: 'error', at: null });
       // 表单写不进原文（改 Key、这类条目的数据来源、加不了的关联）：服务端的说法更具体
       const unsupported = Object.values(e.details?.fields || {}).some((c) => c === 'rename_unsupported' || c === 'unsupported');
@@ -328,7 +341,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     const submitted = formRef.current;
     setSubmitting(true);
     try {
-      const r = await api.submitStudioEntry(pid, id, {});
+      const r = await api.submitStudioEntry(pid, id, { expected_draft_update_tag: draftUpdate.tag.current });
       if (r.result === 'committed') {
         localEdits.current = false;
         const label = (anchor) => r.entry?.fields?.find((f) => f.evidence?.anchor === anchor)?.evidence?.label;
@@ -343,6 +356,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       }
       onChanged?.();
     } catch (e) {
+      draftUpdate.reject(e);
       toast(errorText(e), e.isLocked ? 'lock' : 'alert');
     } finally {
       setSubmitting(false);
@@ -352,24 +366,32 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const discard = async () => {
     setDiscardOpen(false);
     try {
+      if (draftUpdate.blocked.current || externalUpdate) {
+        // 冲突窗口只能放弃自己的输入，不能删除其他窗口的草稿。
+        await load();
+        return;
+      }
       dirty.current = false;
       localEdits.current = false;
       await saveQueue.current; // 等正在存的那次落地，免得放弃之后又被它存回来
-      if (hasDraftRef.current || staleDraft) await api.discardStudioDraft(pid, id);
+      if (hasDraftRef.current || staleDraft) await api.discardStudioDraft(pid, id, { expected_draft_update_tag: draftUpdate.tag.current });
       toast('已放弃草稿', 'undo');
       await load();
       onChanged?.();
     } catch (e) {
+      dirty.current = true;
+      localEdits.current = true;
+      draftUpdate.reject(e);
       toast(errorText(e), 'alert');
     }
   };
 
-  // 别处改了这个条目（助手、MCP、另一会话）：无本地改动时自动同步，有未保存编辑时保留表单并提醒
+  // 别处改了这个条目（助手、MCP、另一会话）：保留当前表单并提醒，由用户明确重新加载
   const mountTick = useRef(tick);
   useEffect(() => {
     if (tick === mountTick.current) return;
     mountTick.current = tick;
-    if (!raw) load({ keepResult: true, preserveEdits: true, notifySync: true });
+    if (!raw) load({ preserveEdits: true });
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
@@ -390,12 +412,12 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const tagged = form.fields.some((f) => tags[f.column]);
   const exclude = [...(isObject ? [] : [entry.id]), ...(form.relations || [])];
   const relRows = (form.relations || []).map((rid) => rows.find((r) => r.id === rid) || { id: rid, name: rid.split(':').pop() });
-  const saveText = save.kind === 'saving' ? '正在暂存…'
+  const saveText = draftUpdate.conflict ? '修改未暂存' : save.kind === 'saving' ? '正在暂存…'
     : save.kind === 'error' ? '暂存失败，稍后再试'
       : hasDraft ? `草稿已暂存 · ${relativeTime(save.at || entry.draft?.updated_at) || '刚刚'}` : '';
 
   return (
-    <div className="stt-r card">
+    <div className="stt-r card" data-draft-conflict-editor>
       <div className="card-h stt-editor-head">
         <div className="stt-editor-title">
           <KindDot kind={entry.kind} />
@@ -405,7 +427,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         <span className="mono xs muted stt-editor-key" title={entry.key}>{entry.key}</span>
         <div className="stt-editor-actions">
           <Button size="sm" icon="sparkle" disabled={updatePaused} onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
-          <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (!raw) await putDraft(); setRaw((v) => !v); if (raw) load({ keepResult: true }); }}>
+          <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (raw && rawDraftConflict) { toast('请先处理原文中的草稿冲突', 'alert'); return; } if (!raw && !(await putDraft()).ok) return; setRaw((v) => !v); if (raw) load(); }}>
             {raw ? '返回结构化编辑' : editState.rawReadonly ? '查看原文' : '编辑原文（高级）'}
           </Button>
         </div>
@@ -414,6 +436,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         <Suspense fallback={<div className="stt-raw"><div className="sd-empty">正在打开原文…</div></div>}>
           <RawEditor
             entry={entry}
+            onDraftConflict={setRawDraftConflict}
             lockInfo={lockInfo}
             lock={scope}
             tick={tick}
@@ -424,7 +447,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       ) : (
         <>
           <div className="stt-bar">
-            <span className="row g4"><Icon name="history" size={12} />{loadedDraftAt ? `已载入上次未保存的草稿（${hhmm(loadedDraftAt)}）` : `当前版本 ${meta?.version_label || ''}`}</span>
+            <span className="row g4"><Icon name="history" size={12} />{loadedDraftAt ? `已载入上次未保存的草稿（${hhmm(loadedDraftAt)}）` : `当前版本 ${loadedVersion}`}</span>
             {saveText ? (
               <>
                 <span>·</span>
@@ -438,12 +461,13 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             </div>
           ) : null}
           <div className={cx('bd', lockInfo && 'stt-lock')}>
+            {draftUpdate.conflict ? <DraftConflictNote onReload={() => load()} /> : null}
             {baseProtection || updatePaused ? <Note tone="gray" icon="lock" className="mb12"><span id={inheritanceNoteId}>{editState.notice}</span></Note> : null}
             <InheritanceRecovery entry={entry} />
             {externalUpdate ? (
               <div className="note amber mb12">
                 <Icon name="alert" />
-                <div className="grow">该条目已被助手或其他会话更新，当前表单仍基于旧版本</div>
+                <div className="grow">其他窗口或会话已保存新版本，当前内容未更新，请重新加载</div>
                 <Button size="xs" kind="primary" onClick={() => setDiscardOpen(true)}>放弃并加载最新</Button>
               </div>
             ) : staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
@@ -567,6 +591,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       )}
       <Modal
         open={discardOpen}
+        className="studio-draft-discard-dialog"
         onClose={() => setDiscardOpen(false)}
         icon="trash"
         danger

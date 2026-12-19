@@ -1,0 +1,32 @@
+# Restrict the employee surface. Manager retains its separate local sign-in.
+services:
+  identity:
+    environment:
+      IDENTITY_FEDERATION_ONLY: "true"
+  user-web:
+    configs:
+      - source: employee_login_page
+        target: /etc/nginx/optional-upstreams/zz-employee-login.conf
+      - source: employee_login_style
+        target: /etc/nginx/employee-login.css
+      - source: employee_login_script
+        target: /etc/nginx/employee-login.js
+
+configs:
+  employee_login_page:
+    content: |
+      sub_filter '</head>' '<link rel="stylesheet" href="/employee-login.css"><script src="/employee-login.js"></script></head>';
+      location = /employee-login.js {
+          alias /etc/nginx/employee-login.js;
+          default_type application/javascript;
+          add_header Cache-Control no-store;
+      }
+      location = /employee-login.css {
+          alias /etc/nginx/employee-login.css;
+          default_type text/css;
+          add_header Cache-Control no-store;
+      }
+  employee_login_style:
+    file: ${KBS_EMPLOYEE_LOGIN_STYLE:?missing login style}
+  employee_login_script:
+    file: ${KBS_EMPLOYEE_LOGIN_SCRIPT:?missing login script}

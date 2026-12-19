@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ... import config
+from . import project_guard
 from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine
 
 _log = logging.getLogger(__name__)
@@ -249,8 +250,10 @@ class RemoteJiuwenEngine(ObservableEngine):
     # ---- 协议 ----
 
     async def send(self, text: str, context: str | None = None, message_id: str | None = None) -> None:
+        history = self._ctx.load_history() if self._ctx.load_history else []
         await self._worker.write({
             "op": "send", "sid": self.sid, "text": text, "context": context, "message_id": message_id,
+            "source_note": project_guard.instructions(history, text),
         })
 
     async def steer(self, text: str, message_id: str) -> None:
