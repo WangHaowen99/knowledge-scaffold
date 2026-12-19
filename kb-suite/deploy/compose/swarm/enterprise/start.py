@@ -644,7 +644,9 @@ def main():
         return
     options = options_for(settings)
     if action == "knowledge-backends":
-        sys.stdout.write(",".join(options.get("knowledge_backends", ())))
+        output = logging.Logger("enterprise.start.output", level=logging.INFO)
+        output.addHandler(logging.StreamHandler(sys.stdout))
+        output.info("%s", ",".join(options.get("knowledge_backends", ())))
         return
     if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
         releases.deploy(sys.modules[__name__], settings, action)

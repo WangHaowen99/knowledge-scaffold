@@ -295,10 +295,9 @@ class TenantWeKnora(WeKnora):
         except UpstreamError as error:
             if error.upstream_status == 401:
                 # A rejected model credential does not invalidate the workspace channel.
-                if path == "/knowledge-search" and is_model_failure(error, search=True):
-                    raise
-                self.unavailable.add(tenant)
-            raise
+                if not (path == "/knowledge-search" and is_model_failure(error, search=True)):
+                    self.unavailable.add(tenant)
+            raise error
 
     async def _document(self, doc: str) -> tuple[str, httpx.Response]:
         path = f"/knowledge/{segment(doc)}"
