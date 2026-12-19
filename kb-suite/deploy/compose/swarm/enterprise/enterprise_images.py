@@ -40,7 +40,8 @@ def digest_files(inputs):
     digest = hashlib.sha256()
     for source in inputs:
         for file in input_files(source):
-            digest.update(file.relative_to(SUITE).as_posix().encode() + b"\0")
+            root = SUITE if file.is_relative_to(SUITE) else SUITE.parent
+            digest.update(file.relative_to(root).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(file.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -51,8 +52,8 @@ def fingerprint(role):
     patches = HERE / "patches"
     if role in ("management", "manager-web"):
         inputs.extend([HERE / "dependencies/control-plane/BASE", HERE / "prepare_manager.py", patches / "manager"])
-        if role == "manager-web":
-            inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
+        inputs.extend([patches / "manager-web", patches / "identity-center", HERE / "federation/oauth_userinfo.py",
+                       HERE / "federation/demo_idp.py", HERE / "federation/demo_login.html"])
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
         inputs.append(HERE / "desktop-routes.conf")

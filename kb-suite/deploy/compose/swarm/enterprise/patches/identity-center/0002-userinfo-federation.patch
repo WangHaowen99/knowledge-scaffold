@@ -1,0 +1,96 @@
+diff --git a/applications/manager/identity_center/src/identity_center/core/federation/connections.py b/applications/manager/identity_center/src/identity_center/core/federation/connections.py
+index 7300155..903fd6b 100644
+--- a/applications/manager/identity_center/src/identity_center/core/federation/connections.py
++++ b/applications/manager/identity_center/src/identity_center/core/federation/connections.py
+@@ -14,15 +14,16 @@ from identity_center.infrastructure.config import Settings
+ from .oidc.config import OidcConnectionConfig
+ from .oidc.verifier import OidcTokenVerifier
+ from .oidc_provider import OidcFederationProvider
++from .oauth_userinfo import UserInfoConfig, UserInfoProvider
+ from .provider import DemoFederationProvider
+ 
+ 
+ class ConnectionFile(BaseModel):
+     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+-    connections: list[OidcConnectionConfig]
++    connections: list[OidcConnectionConfig | UserInfoConfig]
+ 
+ 
+-def load_oidc_connections(settings: Settings) -> list[OidcConnectionConfig]:
++def load_oidc_connections(settings: Settings) -> list[OidcConnectionConfig | UserInfoConfig]:
+     if settings.federation_config_file:
+         config = ConnectionFile.model_validate_json(
+             Path(settings.federation_config_file).read_text(encoding="utf-8")
+@@ -53,7 +54,7 @@ class ConfiguredFederation:
+     provider_type: str
+     provider: FederationProvider | None
+     verifier: OidcTokenVerifier | None = None
+-    options: OidcConnectionConfig | None = None
++    options: OidcConnectionConfig | UserInfoConfig | None = None
+     flow: str = "server_code"
+     role_mappings: tuple[FederationRoleMapping, ...] = ()
+ 
+@@ -63,6 +64,20 @@ def _configured_federations(
+ ) -> tuple[ConfiguredFederation, ...]:
+     registrations = []
+     for options in load_oidc_connections(settings):
++        if isinstance(options, UserInfoConfig):
++            registrations.append(ConfiguredFederation(
++                connection=FederationConnection(
++                    connection_id=options.connection_id,
++                    issuer=options.issuer,
++                    organization_id=options.organization_id,
++                    organization_name=options.name,
++                    default_role="member",
++                ),
++                provider_type=options.provider_type,
++                provider=UserInfoProvider(handler, options),
++                options=options,
++            ))
++            continue
+         provider = (
+             OidcFederationProvider(handler, options)
+             if options.flow == "server_code"
+diff --git a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+index ae0d9ad..f13998f 100644
+--- a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
++++ b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+@@ -42,6 +42,7 @@ from .connections import (
+ )
+ from .contracts import FederationTokenResult
+ from .oidc_provider import ValidatedOidcCallback
++from .oauth_userinfo import UserInfoCallback
+ from .store import IdentityCenterFederatedIdentityStore
+ 
+ 
+@@ -223,7 +224,7 @@ class IdentityFederationService:
+ 
+     def requires_browser_binding(self, connection_id: str) -> bool:
+         self._require_coordinator(connection_id)
+-        return self._connections[connection_id.strip()].provider_type == "oidc"
++        return self._connections[connection_id.strip()].provider_type in {"oidc", "oauth2_userinfo"}
+ 
+     @property
+     def secure_browser_cookie(self) -> bool:
+@@ -325,7 +326,9 @@ class IdentityFederationService:
+             code_data = {"browser_hash": data["browser_hash"]}
+             # Consume before contacting the issuer: parallel callbacks cannot
+             # redeem the same state or invalidate another callback in flight.
+-            trusted = ValidatedOidcCallback(parameters, data)
++            callback = (UserInfoCallback if self._registration(connection_id).provider_type == "oauth2_userinfo"
++                        else ValidatedOidcCallback)
++            trusted = callback(parameters, data)
+             authentication = await coordinator.consume_callback(connection_id, trusted)
+             return_to = str(row["return_to"])
+         else:
+diff --git a/applications/manager/identity_center/src/identity_center/main.py b/applications/manager/identity_center/src/identity_center/main.py
+--- a/applications/manager/identity_center/src/identity_center/main.py
++++ b/applications/manager/identity_center/src/identity_center/main.py
+@@ -12,5 +12,7 @@ def main() -> None:
+         "identity_center.app:app",
+         host=settings.host,
+         port=settings.port,
++        # Callback query strings contain one-time authorization codes.
++        access_log=not bool(settings.federation_config_file),
+         factory=False,
+         log_level="info",

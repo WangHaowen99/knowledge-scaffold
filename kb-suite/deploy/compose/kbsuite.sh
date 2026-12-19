@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh            start the enterprise platform, engines and all three knowledge backends
+#   ./kbsuite.sh            start the enterprise platform, engines and DA knowledge authorization by default
 #   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
@@ -240,12 +240,48 @@ load_sources() {
   source_defaults
 }
 
+validate_auth() {
+  case "$1" in
+    local|oauth2|oauth2-demo) ;;
+    *) echo '--auth / KBS_AUTH_MODE requires local, oauth2 or oauth2-demo' >&2; exit 1 ;;
+  esac
+}
+
+# Global switches may precede or follow the command and service names.
+remaining=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --auth)
+      [ "$#" -ge 2 ] || { echo '--auth requires local, oauth2 or oauth2-demo' >&2; exit 1; }
+      validate_auth "$2"
+      export KBS_AUTH_MODE="$2"; shift 2 ;;
+    --auth=*) validate_auth "${1#--auth=}"; export KBS_AUTH_MODE="${1#--auth=}"; shift ;;
+    --authz) export KBS_KNOWLEDGE_AUTHZ=on; shift ;;
+    --no-authz) export KBS_KNOWLEDGE_AUTHZ=off; shift ;;
+    *) remaining+=("$1"); shift ;;
+  esac
+done
+set -- "${remaining[@]}"
+if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  # Reject the obsolete setting even when a replacement is also present.
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_LOGIN_MODE
+fi
+if [ "${KBS_LOGIN_MODE+x}" ]; then
+  echo 'KBS_LOGIN_MODE is retired; use --auth or KBS_AUTH_MODE: local, oauth2, oauth2-demo' >&2
+  exit 1
+fi
+if [ "${KBS_AUTH_MODE+x}" ]; then
+  case "$KBS_AUTH_MODE" in
+    local|oauth2|oauth2-demo) ;;
+    *) echo '--auth / KBS_AUTH_MODE requires local, oauth2 or oauth2-demo' >&2; exit 1 ;;
+  esac
+fi
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
-  up|plan|rollback|status|stop|down|logs|restart)
+  up|plan|rollback|status|stop|down|logs|restart|configure-login)
     if [ "${KBS_EDITION:-enterprise}" != release ]; then
       [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
       if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
@@ -260,7 +296,9 @@ case "$cmd" in
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
       if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
         if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
-          for setting in KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE \
+          for setting in DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ \
+                         IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE KBS_USER_PORT KBS_MANAGER_PORT \
+                         KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE \
                          KBS_SKILLHUB_BACKEND_IMAGE KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE; do
             [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
           done
@@ -367,12 +405,14 @@ build_native() {
     management|manager-web)
       if [ ! -d "$work/manager-sources" ]; then
         "$python_bin" -B "$integration/prepare_manager.py" --archives "$work/archives" \
-          --checkout "$work/manager-sources" --desktop-only
+          --checkout "$work/manager-sources"
       fi
       extra+=(--build-context "manager-sources=$work/manager-sources")
       ;;
   esac
   image_build -f "$integration/native/Dockerfile" --target "$stage" \
+    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
+    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
     "${extra[@]}" --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
 }
@@ -441,6 +481,14 @@ build_enterprise() (
 selected() { [ -z "${KBS_BUILD_TARGETS:-}" ] || [[ " $KBS_BUILD_TARGETS " == *" $1 "* ]]; }
 
 build_gateway() {
+  if [ -n "${KBS_BUILD_TARGETS:-}" ]; then
+    if selected authz; then
+      image_build -t "kb-suite/authz:${KBS_BUILD_TAG:-knowledge}" "$ROOT/../authz"
+    fi
+    if selected authz-admin; then
+      image_build -t "kb-suite/authz-admin:${KBS_BUILD_TAG:-knowledge}" "$ROOT/service/authz-admin"
+    fi
+  fi
   if selected kb-gateway; then
     image_build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
   fi

@@ -18,15 +18,21 @@ python3 -B "$integration/prepare_manager.py" --archives "$ARCHIVES" --checkout "
 
 ## 补丁与上游跟踪
 
-两种构建都先应用 `patches/manager/` 下的三份桌面补丁，再按下表装配。标准构建使用 `--desktop-only`，只追加第 4 项私有技能广场补丁。启用知识权限的构建和 Lite 执行下表全部步骤。管理台仅在挂载广场代理配置后显示发布入口。
+两种构建均包含桌面、OAuth 2.0、私有技能广场和 MCP 员工令牌支持；相应功能需显式配置后启用。`--desktop-only` 仅跳过知识权限补丁和同源代理，保留其余能力。装配顺序如下。
 
-| 顺序与文件 | 作用 | 上游提供等价能力后复核 |
+| 顺序与文件 | 作用 | 适用模式 |
 | --- | --- | --- |
-| 1. [Identity 0001](../identity-center/0001-knowledge-members.patch) | 核验候选用户是否仍在指定组织且有效 | 核验接口的服务身份、组织隔离和批量限制 |
-| 2. [Web 0001](0001-manager-web-knowledge-authz.patch) | 知识管理页面、角色编辑、导航和本地字体 | 管理扩展入口、国际化和原有默认路由 |
-| 3. [Server 0002](0002-manager-server-knowledge-entry.patch) | 注册用户范围的入口权限 | 权限种子按角色范围绑定，停用后收回入口 |
-| 4. [Web 0003](0003-manager-web-private-skillhub.patch) | [可选私有技能广场](../../private-hub/README.md) | 代理默认不挂载，仅平台管理员可预检并确认发布 |
-| 5. [同源代理](authz-admin.nginx.conf.template) | 在 SPA 回退前挂接管理页面及 API | 官方模板可注入额外的代理规则 |
+| 1. `manager/0001..0003` | 桌面密钥、管理台入口和静态 Runtime | 两种模式 |
+| 2. [Identity 0002](../identity-center/0002-userinfo-federation.patch) | 注册 OAuth 2.0 UserInfo 提供方 | 两种模式 |
+| 3. [Identity 0003](../identity-center/0003-federated-user-id-strategy.patch) | 外部主体 ID 与仅联合登录模式 | 两种模式 |
+| 4. [Identity 0004](../identity-center/0004-employee-entry.patch) | 员工直接登录与退出跳转 | 两种模式 |
+| 5. [OAuth 连接器](../../federation/oauth_userinfo.py) | 复制到 Identity 的 federation 模块 | 两种模式 |
+| 6. [Identity 0001](../identity-center/0001-knowledge-members.patch) | 核验组织成员并返回可选显示标签 | 默认模式 |
+| 7. [Web 0001](0001-manager-web-knowledge-authz.patch) | 知识管理页面、角色编辑与导航 | 默认模式 |
+| 8. [Server 0002](0002-manager-server-knowledge-entry.patch) | 注册用户范围的入口权限 | 默认模式 |
+| 9. [同源代理](authz-admin.nginx.conf.template) | 在 SPA 回退前挂接管理页面及 API | 默认模式 |
+| 10. [Web 0003](0003-manager-web-private-skillhub.patch) | [可选私有技能广场](../../private-hub/README.md) | 两种模式 |
+| 11. [Web 0004](0004-manager-mcp-user-token.patch) | 可选 MCP 员工令牌转发的模板编辑与校验 | 两种模式 |
 
 升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的补丁清单和装配测试。
 

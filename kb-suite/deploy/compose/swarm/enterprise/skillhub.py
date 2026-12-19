@@ -135,7 +135,9 @@ def prepare(api, directory, platform, port):
     if platform['networks']['skillhub']['name'] != project + '_link' or project == os.getenv('KBS_PROJECT', 'kb-suite'):
         raise ValueError('SkillHub project does not match the enterprise project')
     origin = api.frontend_url(platform, 'manager-web')
-    if f'http://127.0.0.1:{port}' in (origin, api.frontend_url(platform, 'user-web')):
+    idp_ports = platform['services'].get('identity', {}).get('ports', [])
+    if (f'http://127.0.0.1:{port}' in (origin, api.frontend_url(platform, 'user-web'))
+            or any(str(p['published']) == str(port) for p in idp_ports)):
         raise ValueError('Choose a separate KBS_SKILLHUB_PORT')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = directory / 'installation.json'

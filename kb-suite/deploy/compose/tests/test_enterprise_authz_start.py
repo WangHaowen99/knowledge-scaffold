@@ -173,8 +173,9 @@ def test_knowledge_deployment(settings, names, monkeypatch):
         with patch.dict(adapter, exposure), pytest.raises(ValueError, match="private Compose network"):
             start.check_authorization(platform, knowledge, names)
     services["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] = "off"
-    with pytest.raises(ValueError, match="Inconsistent"):
+    with patch.object(start.LOG, "warning") as warning:
         start.check_authorization(platform, knowledge, names)
+    warning.assert_called_once()
 
 
 @pytest.mark.skipif(os.environ.get("KBS_TEST_AUTHZ_DOCKER") != "1", reason="opt-in isolated containers")

@@ -6,7 +6,7 @@ x-execution: &execution
   networks: [default, knowledge]
   volumes:
     - trust-state:/var/lib/workswarm-trust
-  environment:
+  environment: &execution-env
     KB_SERVICE_URL: http://kb-gateway:8080
     KBS_MCP_URL: http://kb-gateway:8080/mcp/
     DA_BASE_URL: http://da-engine:8192
@@ -33,7 +33,11 @@ x-execution: &execution
 
 services:
   agentserver: *execution
-  gateway: *execution
+  gateway:
+    <<: *execution
+    environment:
+      <<: *execution-env
+      EXTENSION_DIRS: /opt/enterprise-plugins
   web-server:
     <<: *execution
     volumes:

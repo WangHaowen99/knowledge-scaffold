@@ -32,6 +32,7 @@ class Identity(BaseModel):
 
     user_id: str
     status: str
+    display_name: str | None = None
 
 
 class Organization(BaseModel):
@@ -49,6 +50,11 @@ class Members(BaseModel):
     def active_ids(self) -> set[str]:
         active = {m.user_id for m in self.users if m.status == "active"}
         return active.difference(m.user_id for m in self.users if m.status != "active")
+
+    def labels(self, requested: list[str]) -> dict[str, str | None]:
+        allowed = self.active_ids().intersection(requested)
+        labels = {m.user_id: m.display_name for m in self.users if m.user_id in allowed}
+        return {uid: labels[uid] for uid in requested if uid in labels}
 
 
 class ManagerAccess(BaseModel):
@@ -140,12 +146,12 @@ async def require_actor(request: Request) -> Actor:
     return Actor(identity.user_id, platform, frozenset(organizations))
 
 
-async def _verify_members(runtime: AdminRuntime, tenant_id: str, user_ids: list[str]) -> set[str]:
+async def _verify_members(runtime: AdminRuntime, tenant_id: str, user_ids: list[str]) -> dict[str, str | None]:
     """Only accept IDs confirmed in their own batch. A failed batch invalidates the entire lookup."""
     url = f"{runtime.settings.identity_url.rstrip('/')}/v1/internal/knowledge/members"
     key = runtime.settings.membership_key.get_secret_value()
-    headers = {"Authorization": f"Bearer {key}"}
-    active: set[str] = set()
+    headers = {"Authorization": f"Bearer {key}", "X-Knowledge-Member-Labels": "1"}
+    active: dict[str, str | None] = {}
     try:
         async with runtime.http() as client:
             for start in range(0, len(user_ids), MEMBERSHIP_BATCH_SIZE):
@@ -156,7 +162,7 @@ async def _verify_members(runtime: AdminRuntime, tenant_id: str, user_ids: list[
                 if response.status_code != 200:
                     raise HTTPException(502, "组织成员核验服务暂时不可用。")
                 members = Members.model_validate_json(response.content, strict=True)
-                active.update(members.active_ids().intersection(batch))
+                active.update(members.labels(batch))
     except httpx.TimeoutException:
         raise HTTPException(504, "组织成员核验超时。") from None
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
@@ -164,7 +170,7 @@ async def _verify_members(runtime: AdminRuntime, tenant_id: str, user_ids: list[
     return active
 
 
-async def active_members(request: Request, tenant_id: str, user_ids: list[str]) -> set[str]:
+async def active_members(request: Request, tenant_id: str, user_ids: list[str]) -> dict[str, str | None]:
     """Read the selected directory only after authz has confirmed the operator's scope."""
     runtime: AdminRuntime = request.app.state.runtime
     if runtime.settings.membership_key.get_secret_value():
@@ -183,4 +189,5 @@ async def active_members(request: Request, tenant_id: str, user_ids: list[str]) 
         raise HTTPException(exc.status_code, "无法核实组织成员，请稍后重试。") from None
     except ValidationError:
         raise HTTPException(502, "组织成员信息不完整。") from None
-    return members.active_ids().intersection(user_ids)
+    # Only the verified membership endpoint provides federated account labels.
+    return dict.fromkeys(members.labels(user_ids))

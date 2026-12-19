@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 
 Identifier = Annotated[str, Field(min_length=1, max_length=220, pattern=r"^[A-Za-z0-9_./:@%~+-]+$")]
@@ -183,6 +183,14 @@ class Tenant(BaseModel):
 
 class Member(BaseModel):
     user_id: Identifier
+
+
+class Candidate(Member):
+    name: str | None = None
+
+    @model_serializer
+    def compact(self) -> dict[str, str]:
+        return {"user_id": self.user_id, **({"name": self.name} if self.name else {})}
 
 
 class SpaceRef(BaseModel):

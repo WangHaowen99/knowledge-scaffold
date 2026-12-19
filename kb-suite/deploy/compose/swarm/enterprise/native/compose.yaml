@@ -85,7 +85,7 @@ services:
       timeout: 4s
       retries: 20
   minio:
-    image: ${KBS_S3_IMAGE:-docker.1ms.run/chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
+    image: ${KBS_S3_IMAGE:-chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
     restart: unless-stopped
     command: ['mini', '-dir=/data', '-ip=minio', '-ip.bind=0.0.0.0', '-s3.port=9000', '-s3.config=/etc/seaweedfs/s3.json', '-bucket=jiuwenswarm', '-volume.max=8', '-admin.ui=false', '-webdav=false', '-mq.broker=false']
     volumes:
@@ -103,7 +103,7 @@ services:
     environment:
       <<: *env
       IDENTITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Run enterprise init}
-      IDENTITY_USER1_PASSWORD: ${USER_PASSWORD:?Run enterprise init}
+      IDENTITY_USER1_PASSWORD: ${USER_PASSWORD:-}
     depends_on:
       postgres: {condition: service_healthy}
   manager:
@@ -195,6 +195,7 @@ services:
     restart: unless-stopped
     environment:
       MANAGER_WEB_PORT: '5273'
+      MANAGER_WEB_AUTHZ_ADMIN_TARGET: ${MANAGER_WEB_AUTHZ_ADMIN_TARGET:-}
       MANAGER_WEB_PROXY_TARGET: http://manager:8765
       WORKSPACE_QUOTA_ENABLED: 'false'
     ports: ['127.0.0.1:${KBS_MANAGER_PORT:-15200}:5273']

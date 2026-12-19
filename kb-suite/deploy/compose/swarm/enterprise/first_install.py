@@ -22,6 +22,20 @@ RANDOM_FIELDS = {
 }
 
 
+def required_fields():
+    import employee
+    fields = dict(RANDOM_FIELDS)
+    if not employee.local_user_enabled():
+        names = fields["enterprise/enterprise.env"]
+        fields["enterprise/enterprise.env"] = tuple(k for k in names if k != "USER_PASSWORD")
+    if employee.authz_enabled():
+        fields.pop("weknora.env")
+        fields["gateway.env"] = ("KBGW_DAP_ADAPTER_KEY",)
+        fields["enterprise-authz.env"] = ("AUTHZ_DB_PASSWORD", "AUTHZ_MEMBERSHIP_KEY",
+                                         "AUTHZ_ACCESS_KEY", "AUTHZ_ADMIN_KEY")
+    return fields
+
+
 def builtin(settings):
     return not (settings / "enterprise-start.json").exists() and not (settings / "enterprise/deploy").exists()
 
@@ -52,6 +66,7 @@ def add_values(path, additions):
         private_write(path, "\n" + text if path.exists() else text, append=True)
 
 
+DEMO_OFFLINE = "http://127.0.0.1:1/v1"
 MODEL_FIELDS = ("KBS_LLM_BASE_URL", "KBS_LLM_API_KEY")
 
 
@@ -69,6 +84,11 @@ def model_settings(settings):
     path = settings / "secrets.env"
     current = values(path)
     additions = {}
+    import employee
+    if employee.demonstration() and not any(current.get(n) or os.getenv(n) for n in MODEL_FIELDS):
+        additions.update(KBS_LLM_BASE_URL=DEMO_OFFLINE, KBS_LLM_API_KEY=secrets.token_urlsafe(32),
+                         DA_KB_CHAT_MODEL="login-only", DA_KB_EMBED_MODEL="login-only")
+        current.update(additions)
     for name in MODEL_FIELDS:
         if current.get(name):
             continue
@@ -101,8 +121,8 @@ def prepare(settings):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     ready = directory / "prepared"
     if ready.exists():
-        required = {**RANDOM_FIELDS, "secrets.env": (*MODEL_FIELDS, "DA_ENGINE_SECRET")}
-        if (directory / "weknora.ready").exists():
+        required = {**required_fields(), "secrets.env": (*MODEL_FIELDS, "DA_ENGINE_SECRET")}
+        if "weknora.env" in required and (directory / "weknora.ready").exists():
             required["weknora.env"] += ("WEKNORA_API_KEY", "WEKNORA_EMBEDDING_MODEL_ID", "WEKNORA_CHAT_MODEL_ID")
         for relative, fields in required.items():
             current = values(settings / relative)
@@ -114,7 +134,7 @@ def prepare(settings):
     if (directory / "projects.json").exists() or any(directory.glob("*.ready")):
         raise ValueError("Incomplete installation. Restore the original enterprise configuration.")
     model_settings(settings)
-    for relative, fields in RANDOM_FIELDS.items():
+    for relative, fields in required_fields().items():
         path = settings / relative
         existing = values(path)
         additions = {key: secrets.token_hex(16) for key in fields if not existing.get(key)}
@@ -125,8 +145,13 @@ def prepare(settings):
     config = values(directory / "enterprise.env")
     credential = {"accessKey": config["OBS_ACCESS_KEY"], "secretKey": config["OBS_SECRET"]}
     account = {"name": "workswarm", "credentials": [credential], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}
-    if not (directory / "s3.json").exists():
-        private_write(directory / "s3.json", json.dumps({"identities": [account]}))
+    s3_file = directory / "s3.json"
+    if not s3_file.exists():
+        private_write(s3_file, json.dumps({"identities": [account]}))
+    if os.name != "nt" and os.geteuid() == 0:
+        # SeaweedFS drops from root to uid/gid 1000 via su-exec; grant group read inside 0700 dir.
+        os.chown(s3_file, 0, 1000)
+        s3_file.chmod(0o640)
     private_write(ready, "1\n")
 
 
@@ -140,7 +165,16 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
     if not marker.exists():
         managed = set()
         for project in (platform, knowledge):
+            active = None
+            if "services" in project:
+                active = set()
+                for service in project["services"].values():
+                    for mount in service.get("volumes", []):
+                        if mount["type"] == "volume":
+                            active.add(mount["source"])
             for key, volume in project["volumes"].items():
+                if active is not None and key not in active:
+                    continue
                 if key == "hub-trust" and volume.get("external"):
                     continue
                 managed.add(volume["name"])
@@ -151,7 +185,10 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
         return
     if json.loads(marker.read_text(encoding="utf-8")) != names:
         raise ValueError("Compose project names changed. Use the original names or a new KBS_SECRETS_DIR.")
+    import employee
+    knowledge_store = (("authz", knowledge, "enterprise-authz-db") if employee.authz_enabled()
+                       else ("weknora", knowledge, "weknora-pg"))
     for phase, project, volume in (("manager", platform, "postgres"), ("dap", knowledge, "dap-pg"),
-                                   ("weknora", knowledge, "weknora-pg")):
+                                   knowledge_store):
         if (directory / (phase + ".ready")).exists() and project["volumes"][volume]["name"] not in volumes:
             raise ValueError(f"Missing {phase} database volume. Restore it with its configuration before starting.")

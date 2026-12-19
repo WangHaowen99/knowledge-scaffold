@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，共 57 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，共 62 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -61,6 +61,7 @@
 | `patches/swarm/0014-streaming-web-proxy.patch` | 保留 | Python 代理缓存完整聊天响应 | 按响应类型转发 SSE，扩大监听等待队列 | `test_web_stream_proxy.py` | 原生代理首帧可提前到达且无重复头 |
 | `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | Worker 和默认流处理入口记录首个模型、工具与正文事件，另记冷启动排队与组装 | `test_chat_observation.py` | 原生按请求提供阶段时延 |
 | `patches/swarm/0016-desktop-extension-skill.patch` | 桌面 · 保留 | 本机主 Agent 需要读取扩展包内的技能说明 | 按已安装扩展和技能标识查找文档，扩展不可用时拒绝读取 | `test_desktop_api.py` 验证同名技能隔离和卸载后的行为 | 原生支持从指定扩展读取技能文件 |
+| `patches/swarm/0017-mcp-user-token.patch` | OAuth 2.0 · 保留 | MCP 需要显式选择员工令牌且避免身份混用 | 按员工标记转发请求令牌，隔离团队调用并支持配置更新 | `test_federation_mcp.py`、`test_mcp_dynamic_token_patch.py` | 上游具备等价的令牌隔离与转发 |
 
 ### 用户端
 
@@ -97,7 +98,7 @@
 
 ## Identity Center 和 Manager
 
-七份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
+十一份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。两种模式依次应用桌面 0001–0003、Identity 0002–0004 并复制 `federation/oauth_userinfo.py`；默认模式再应用知识权限三份补丁和同源代理，最后均应用 Web 0003、0004。`--desktop-only` 只跳过知识权限部分。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |
@@ -105,9 +106,13 @@
 | `patches/manager/0002-desktop-keys-web.patch` | 桌面 · 保留 | 管理员需要选择有效期及导出 PEM | 用户管理页提供桌面密钥入口 | 导出、重新申请及取消 | 管理台原生具备同等操作 |
 | `patches/manager/0003-static-runtime.patch` | 桌面 · 保留 | 单机静态部署缺少独立 Runtime | 静态模式跳过探测与推送并保留配置校验 | 静态和多实例配置同步 | 上游按部署模式处理探测和推送 |
 | `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
+| `patches/identity-center/0002-userinfo-federation.patch` | OAuth 2.0 · 保留 | 联合登录缺通用 UserInfo 连接器 | 注册可选 OAuth 2.0 UserInfo 提供方 | `test_federation.py`、`test_federation_config.py` | 上游原生支持此连接器 |
+| `patches/identity-center/0003-federated-user-id-strategy.patch` | OAuth 2.0 · 保留 | 外部账号需要稳定映射并限制员工密码登录 | 可选外部主体 ID 策略和仅联合登录模式 | `test_federation.py` | 上游支持相同 ID 冲突检查和入口限制 |
+| `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
 | `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
 
@@ -125,7 +130,7 @@
 
 ## 官方 Lite 单机部署
 
-工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 54 份。同编号补丁按完整文件名排序。
+工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 59 份。同编号补丁按完整文件名排序。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |
