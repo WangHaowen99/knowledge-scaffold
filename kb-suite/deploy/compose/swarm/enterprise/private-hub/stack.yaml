@@ -104,6 +104,8 @@ services:
     restart: unless-stopped
     group_add: ['999', '19991']
     command: [python, -m, uvicorn, combined:app, --app-dir, /adapter, --host, 0.0.0.0, --port, '8100']
+    labels:
+      kbs.adapter-revision: ${HUB_ADAPTER_REVISION:?missing adapter revision}
     depends_on:
       hub-mysql: {condition: service_healthy}
       hub-redis: {condition: service_healthy}

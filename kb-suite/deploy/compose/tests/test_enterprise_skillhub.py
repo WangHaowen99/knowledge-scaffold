@@ -208,6 +208,21 @@ def test_object_store_leaves_volume_slots_for_the_bucket():
     assert int(re.search(r'-volume\.max=(\d+)', STACK).group(1)) >= 12
 
 
+def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
+    assert 'kbs.adapter-revision: ${HUB_ADAPTER_REVISION:' in STACK
+    for name in skillhub.ADAPTER:
+        (tmp_path / name).write_bytes((skillhub.HERE / name).read_bytes())
+    monkeypatch.setattr(skillhub, 'HERE', tmp_path)
+    api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
+    settings = lambda: skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+    before = settings()['HUB_ADAPTER_REVISION']
+    market = tmp_path / 'enterprise_market.py'
+    market.write_bytes(market.read_bytes().replace(b'\n', b'\r\n'))
+    assert settings()['HUB_ADAPTER_REVISION'] == before
+    market.write_bytes(market.read_bytes() + b'# changed\n')
+    assert settings()['HUB_ADAPTER_REVISION'] != before
+
+
 def test_skill_source_targets_the_managed_edge_alias():
     entry = seed.SKILL_SOURCE['source_entry']
     host = urlsplit(entry['endpoint_ref']).hostname

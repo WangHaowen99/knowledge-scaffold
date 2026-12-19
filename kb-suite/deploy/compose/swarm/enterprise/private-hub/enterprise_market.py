@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import secrets
+from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -23,7 +24,7 @@ limit = 32 * 1024 * 1024
 
 
 async def administrator(request: Request):
-    if request.method == 'POST' and request.headers.get('origin') != manager_origin:
+    if request.method != 'GET' and request.headers.get('origin') != manager_origin:
         raise HTTPException(403, '请从管理台提交')
     authorization = request.headers.get('authorization', '')
     if not authorization.startswith('Bearer '):
@@ -71,10 +72,36 @@ async def catalog(actor=Depends(administrator)):
             assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
                 MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
             ).filter(MarketAssetDB.plugin_type.in_(['skill', 'agent-plugin']), MarketAssetDB.visibility == 'public')
-            return [dict(name=asset.name, display_name=asset.display_name, plugin_type=asset.plugin_type,
+            return [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
+                         plugin_type=asset.plugin_type,
                          version=version.version, publish_result=version.publish_result)
                     for asset, version in assets.order_by(MarketAssetVersionDB.create_time.desc()).limit(200)]
     return await run_in_threadpool(list_entries)
+
+
+def listed_version(asset_id, version):
+    """Only versions shown in the catalog can be taken offline from Manager."""
+    from plugins_market.core.database import SessionLocal
+    from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
+
+    with SessionLocal() as session:
+        row = session.query(MarketAssetDB.name).join(
+            MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
+        ).filter(MarketAssetDB.asset_id == asset_id, MarketAssetVersionDB.version == version,
+                 MarketAssetDB.plugin_type.in_(['skill', 'agent-plugin']),
+                 MarketAssetDB.visibility == 'public').first()
+        return row.name if row else None
+
+
+@app.delete(f'{base}/assets/{{asset_id}}/versions/{{version}}')
+async def offline(asset_id: str, version: str, actor=Depends(administrator)):
+    # Upstream has no reversible unpublish. Deleting the version removes it from search, install and storage.
+    name = await run_in_threadpool(listed_version, asset_id, version)
+    if not name:
+        raise HTTPException(404, '资源不存在或已下线')
+    await hub_request('DELETE', f"/api/v1/plugins/{quote(asset_id, safe='')}/versions/{quote(version, safe='')}",
+                      headers={'X-System-Token': service_key})
+    return {'asset_id': asset_id, 'name': name, 'version': version}
 
 
 def inspect_bundle(content, filename):

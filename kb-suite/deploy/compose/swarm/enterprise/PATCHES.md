@@ -107,7 +107,7 @@
 | `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
-| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
 

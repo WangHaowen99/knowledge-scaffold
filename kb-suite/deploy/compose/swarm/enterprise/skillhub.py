@@ -19,6 +19,7 @@ SHA256 = '5ee5f305bc67d7230a04c87d9dea90eaa0347592b20556ac71315c0279db3081'
 SERVICES = ('hub-init', 'hub-credentials', 'hub-mysql', 'hub-redis', 'hub-objects',
             'hub-backend', 'hub-edge', 'hub-frontend')
 VOLUMES = ('database', 'objects', 'signing', 'bundle', 'tls', 'trust')
+ADAPTER = ('combined.py', 'enterprise_market.py')
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 MAX_TAR_BYTES = 32 * 1024 * 1024
 
@@ -82,10 +83,18 @@ def connect(command, directory, port, preview):
     return command + ['-f', str(HERE / 'connect.yaml')]
 
 
+def adapter_revision():
+    """The backend loads its bind-mounted adapter once, so a code change must recreate it."""
+    digest = hashlib.sha256()
+    for name in ADAPTER:
+        digest.update(name.encode() + b'\0' + (HERE / name).read_bytes().replace(b'\r\n', b'\n'))
+    return digest.hexdigest()[:16]
+
+
 def stack(api, directory, project, port, origin):
     command = api.compose_command() + ['-p', project, '-f', str(HERE / 'stack.yaml')]
     settings = dict(os.environ, HUB_PORT=str(port), HUB_SOURCE=(directory / ('skillhub-' + REVISION)).as_posix(),
-                    HUB_MANAGER_ORIGIN=origin,
+                    HUB_MANAGER_ORIGIN=origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')

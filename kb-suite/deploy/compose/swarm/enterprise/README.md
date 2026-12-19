@@ -71,7 +71,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 脚本会自动部署独立的 SkillHub 项目，接入管理台和执行端，并把插件站点地址注入用户端。默认只读站点为 `http://127.0.0.1:9002`；端口冲突时设置 `KBS_SKILLHUB_PORT`。已有安装和中断续装沿用原来的启用状态和端口。使用手工部署的广场时，请在新装前在 `$KBS_SECRETS_DIR/deploy.env` 中设置 `KBS_PRIVATE_SKILLHUB=off`，继续使用原接入方式。
 
-部署只为默认助手模板补一次企业技能源引用，不改其他模板或现有授权。技能源与发布见[私有广场接入说明](private-hub/README.md)，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
+部署只为默认助手模板补一次企业技能源引用，不改其他模板或现有授权。技能源、发布与下线见[私有广场接入说明](private-hub/README.md)，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
 
 ### 全新服务器
 
