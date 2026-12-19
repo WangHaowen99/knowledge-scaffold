@@ -216,7 +216,10 @@ def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
         (tmp_path / name).write_bytes((skillhub.HERE / name).read_bytes())
     monkeypatch.setattr(skillhub, 'HERE', tmp_path)
     api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
-    settings = lambda: skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+
+    def settings():
+        return skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+
     before = settings()['HUB_ADAPTER_REVISION']
     market = tmp_path / 'enterprise_market.py'
     market.write_bytes(market.read_bytes().replace(b'\n', b'\r\n'))

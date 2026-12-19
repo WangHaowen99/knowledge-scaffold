@@ -157,13 +157,13 @@ def connect_skill_source(admin):
     """Bind the managed SkillHub catalog to the default assistant, keeping other references."""
     admin.wait_for("/instances/")
     query = urlencode({"kind": "skill", "search": SKILL_SOURCE_ID, "page_size": 200})
-    sources = items_of(admin.call("/source-config-templates?" + query))
+    sources = items_of(admin.call(f"/source-config-templates?{query}"))
     source = next((item for item in sources
                    if (item.get("source_entry") or {}).get("source_id") == SKILL_SOURCE_ID), None)
     if source is None:
         source = admin.call("/source-config-templates", SKILL_SOURCE)
     query = urlencode({"search": AGENT_TEMPLATE, "page_size": 200})
-    agents = [item for item in items_of(admin.call("/agent-templates/?" + query))
+    agents = [item for item in items_of(admin.call(f"/agent-templates/?{query}"))
               if item.get("template_name") == AGENT_TEMPLATE]
     if not agents:
         raise ValueError("Default agent template is missing")
