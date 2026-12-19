@@ -1014,8 +1014,9 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             if state.status is None or snapshot["status"] in {"cancelled", "failed"}:
                 state.status = snapshot["status"]
             error = snapshot.get("error")
-            if state.status == "failed" and state.error is None and isinstance(error, str) and error.strip():
-                state.error = _error(error.strip(), code="TASK_FAILED", category="sdk_error")
+            error_message = error.strip() if isinstance(error, str) else ""
+            if state.status == "failed" and state.error is None and error_message:
+                state.error = _error(error_message, code="TASK_FAILED", category="sdk_error")
         if state.status != "completed":
             return True
 
