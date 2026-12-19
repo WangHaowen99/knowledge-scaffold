@@ -246,10 +246,12 @@ def test_documented_verifier_with_generated_jwks(trust):
     enterprise._MCP_ENTRIES.set(managed_mcp.policy_entries(policy(entry())))
     token = trust.issue(Principal("employee_0001", "workspace_demo"), actor="mcp:reports", audience="reports",
                         scopes={"mcp:invoke"}, mcp_name="reports")["token"]
-    verified = namespace["verify_identity"](token, trust.signing.jwks(), "reports")
-    assert verified["sub"] == "employee_0001"
+    verify_identity = namespace.get("verify_identity")
+    assert callable(verify_identity)
+    verified = verify_identity(token, trust.signing.jwks(), "reports")
+    assert verified.get("sub") == "employee_0001"
     with pytest.raises(jwt.InvalidAudienceError):
-        namespace["verify_identity"](token, trust.signing.jwks(), "other")
+        verify_identity(token, trust.signing.jwks(), "other")
 
 
 @pytest.mark.asyncio

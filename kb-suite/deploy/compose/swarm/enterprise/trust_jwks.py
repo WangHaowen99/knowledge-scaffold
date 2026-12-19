@@ -1,6 +1,7 @@
 """Export only the running enterprise stack's public verification keys."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -48,7 +49,12 @@ def export(output=None):
         raise ValueError("Cannot read JWKS from the running enterprise web-server")
     content = public_jwks(result.stdout)
     if output is None:
-        sys.stdout.write(content)
+        # Emit the JSON document unchanged on stdout for shell capture.
+        stdout = logging.Logger("enterprise.trust_jwks.output", level=logging.INFO)
+        handler = logging.StreamHandler(sys.stdout)
+        handler.terminator = ""
+        stdout.addHandler(handler)
+        stdout.info("%s", content)
     else:
         # Do not overwrite an existing file, including a symlink or a device.
         with Path(output).open("x", encoding="utf-8") as stream:
@@ -65,5 +71,7 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError) as exc:
-        sys.stderr.write(f"{exc}\n")
+        error = logging.Logger("enterprise.trust_jwks.error", level=logging.INFO)
+        error.addHandler(logging.StreamHandler(sys.stderr))
+        error.info("%s", exc)
         sys.exit(1)
