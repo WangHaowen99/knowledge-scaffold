@@ -57,7 +57,16 @@ export function validateModelDraft(draft, entry) {
 }
 
 export function probeSummary(result) {
-  const dimension = result.dimension != null ? '，实测维度 ' + result.dimension : '';
-  const timing = '（耗时 ' + result.elapsed_ms + ' ms' + dimension + '）';
-  return result.ok ? '连通性验证通过' + timing : '连通性验证失败' + timing + '。' + (result.error || '请检查模型配置。');
+  const metrics = [];
+  if (result.elapsed_ms != null) metrics.push(`耗时 ${result.elapsed_ms} ms`);
+  if (result.dimension != null) metrics.push(`实测维度 ${result.dimension}`);
+  const timing = metrics.length ? `（${metrics.join('，')}）` : '';
+  if (result.ok) return '连通性验证通过' + timing;
+  return '连通性验证失败' + timing + '：' + (result.error?.trim() || '请检查模型配置。');
+}
+
+export function modelErrorHint(error, saving) {
+  if (error.code === 'model_test_failed') return '连通性验证未通过，原配置未更改。';
+  if (saving && (!error.status || error.status >= 500)) return '原配置可能未更新，请刷新页面核对配置状态。';
+  return '';
 }

@@ -526,6 +526,12 @@ main > .ant-alert { margin-bottom: 18px; }
 .model-fields { display: grid; gap: 16px; padding: 18px var(--inset) 22px; }
 .model-fields .field { min-width: 0; }
 .model-fields small { margin-top: 5px; font-size: 12px; }
-.model-fields .ant-alert { overflow-wrap: anywhere; }
+.model-feedback-alert, .model-feedback-alert .ant-alert-content {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  user-select: text;
+}
 .model-card .ant-alert-success { background: #ecf8f4; border-color: #cfe7e0; }
 .model-card .ant-alert-error { background: #fff5f3; border-color: #f2d0cb; }

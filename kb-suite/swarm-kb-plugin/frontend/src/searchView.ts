@@ -1,6 +1,12 @@
 // Search results: pure display decisions, type-only imports (node tests load this file directly).
 import type { SearchHit, SearchTrace } from './types';
 
+export function searchNotice(busy: boolean, error: string | null, warnings: string[]) {
+  if (busy) return null;
+  if (error) return { kind: 'error', text: error } as const;
+  return warnings.length ? { kind: 'warning', text: warnings.join('\n') } as const : null;
+}
+
 const RECALL: [string, string][] = [
   ['vector', '向量召回'],
   ['keyword', '关键词召回'],

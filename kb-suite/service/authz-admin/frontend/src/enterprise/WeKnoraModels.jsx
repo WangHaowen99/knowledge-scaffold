@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Editor, Field, Heading, Panel } from './Controls.jsx';
 import { errorText, requestManagement } from './management.js';
 import {
-  MASK, isModelDirty, modelDraft, modelPayload, needsReindexWarning, probeSummary, validateModelDraft,
+  MASK, isModelDirty, modelDraft, modelErrorHint, modelPayload, needsReindexWarning, probeSummary, validateModelDraft,
 } from './weknoraModels.js';
 
 const models = {
@@ -63,9 +63,7 @@ function ModelCard({ kind, entry, providers, denied }) {
     } catch (ex) {
       if (controller.signal.aborted) return;
       if (ex.status === 401 || ex.status === 403) return denied(ex);
-      const hint = ex.code === 'model_test_failed' ? '原配置未更改。'
-        : saving && (!ex.status || ex.status >= 500) ? '请刷新页面核对保存结果。' : '';
-      setFeedback({ ok: false, text: errorText(ex), hint });
+      setFeedback({ ok: false, text: errorText(ex), hint: modelErrorHint(ex, saving) });
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setBusy('');
@@ -107,7 +105,7 @@ function ModelCard({ kind, entry, providers, denied }) {
         {kind === 'embedding' && <Field label="向量维度" id="embedding-dimension" tip="1 至 65536 的整数">
           <Input {...input('dimension')} inputMode="numeric" />
         </Field>}
-        {feedback && <Alert showIcon type={feedback.ok ? 'success' : 'error'}
+        {feedback && <Alert className="model-feedback-alert" showIcon type={feedback.ok ? 'success' : 'error'}
           message={feedback.text} description={feedback.hint} />}
       </div>
       {confirm && <Editor title="确认更换向量模型" width={510} onClose={() => setConfirm(false)}
@@ -141,7 +139,7 @@ export default function WeKnoraModels({ denied }) {
     <>
       <Heading title="WeKnora 模型"
         description="仅平台知识管理员可查看和修改。配置对本部署的所有 WeKnora 知识库生效。保存前会执行最小连通性验证，验证失败不会覆盖现有配置。" />
-      {error ? <Alert showIcon type="error" message={error} action={<Button size="small"
+      {error ? <Alert className="model-feedback-alert" showIcon type="error" message={error} action={<Button size="small"
         onClick={() => { setError(''); setRetry(retry + 1); }}>重新加载</Button>} />
         : !settings ? <div className="empty"><Spin /><p>正在读取模型配置…</p></div>
           : <div className="model-cards">

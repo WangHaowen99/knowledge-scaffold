@@ -1,8 +1,10 @@
 // Synthetic model settings only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { errorText } from '../src/enterprise/management.js';
+import { ApiError, apiFetch } from '../src/lib/api.js';
 import {
-  MASK, isModelDirty, modelDraft, modelPayload, needsReindexWarning, probeSummary, validateModelDraft,
+  MASK, isModelDirty, modelDraft, modelErrorHint, modelPayload, needsReindexWarning, probeSummary, validateModelDraft,
 } from '../src/enterprise/weknoraModels.js';
 
 const entry = {
@@ -51,4 +53,48 @@ test('validation rejects invalid endpoints and accepts integer dimensions in ran
   }
   assert.match(probeSummary({ ok: true, dimension: 512, elapsed_ms: 10 }), /10 ms.*512/);
   assert.match(probeSummary({ ok: false, elapsed_ms: 15, error: '服务不可用' }), /15 ms.*服务不可用/);
+});
+
+test('probe failures preserve the reason and omit unavailable metrics', () => {
+  assert.equal(probeSummary({ ok: false, error: '  Chat 429。 ' }), '连通性验证失败：Chat 429。');
+  assert.equal(probeSummary({ ok: false, elapsed_ms: 0, error: '\n' }), '连通性验证失败（耗时 0 ms）：请检查模型配置。');
+  assert.equal(probeSummary({ ok: false }), '连通性验证失败：请检查模型配置。');
+});
+
+test('model feedback keeps complete 502 detail once and distinguishes uncertain saves from rejected validation', async (t) => {
+  const upstream = 'HTTP 503 model_unavailable\n向量模型暂不可用，请稍后重试。';
+  const detail = '保存失败：' + upstream;
+  const error = { message: '保存失败', code: 'upstream_failed', kind: 'embedding', upstream_error: upstream };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail, error }, { status: 502 }));
+  await assert.rejects(apiFetch('/api/enterprise/weknora-settings/put'), (ex) => {
+    assert.ok(ex instanceof ApiError);
+    assert.equal(ex.status, 502);
+    assert.equal(errorText(ex), detail);
+    assert.equal(modelErrorHint(ex, true), '原配置可能未更新，请刷新页面核对配置状态。');
+    assert.equal(modelErrorHint(ex, false), '');
+    return true;
+  });
+});
+
+test('model validation uses error.message when detail is absent and preserves the error code', async (t) => {
+  const error = { code: 'model_test_failed', message: 'HTTP 429 请求过于频繁' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error }, { status: 422 }));
+  await assert.rejects(apiFetch('/api/enterprise/weknora-settings/test'), (ex) => {
+    assert.equal(errorText(ex), error.message);
+    assert.equal(modelErrorHint(ex, true), '连通性验证未通过，原配置未更改。');
+    return true;
+  });
+  assert.equal(errorText(new Error()), '连接失败，请刷新后核对结果。');
+});
+
+test('only model settings complete short or missing upstream text without repeating the shared prefix', async (t) => {
+  const upstream = 'HTTP 503 model_unavailable\n向量模型暂不可用';
+  const error = { code: 'backend_error', message: '模型服务异常', upstream_error: upstream };
+  let detail = error.message + '：HTTP 503 model_un';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail, error }, { status: 502 }));
+  const get = () => apiFetch('/api/enterprise/weknora-settings/get');
+  await assert.rejects(get(), (ex) => errorText(ex) === error.message + '：' + upstream);
+  detail = error.message;
+  await assert.rejects(get(), (ex) => errorText(ex) === detail + '\n' + upstream);
+  await assert.rejects(apiFetch('/api/enterprise/overview'), (ex) => errorText(ex) === detail);
 });
