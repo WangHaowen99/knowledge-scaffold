@@ -13,6 +13,19 @@ IDENTITY = "http://127.0.0.1:8770/v1/"
 MANAGER = "http://127.0.0.1:8765/api/v1/"
 GROUP = "workswarm"
 INSTANCE = "/instances/workswarm"
+AGENT_TEMPLATE = "WorkSwarm 通用助手"
+SKILL_SOURCE_ID = "corp-skills"
+# skills.example.org is the managed SkillHub edge's alias on its private link network.
+SKILL_SOURCE = {
+    "template_name": "企业技能广场", "description": "内置私有技能广场", "kind": "skill", "enabled": True,
+    "source_entry": {
+        "source_id": SKILL_SOURCE_ID, "provider_type": "swarmskillhub", "enabled": True,
+        "endpoint_ref": "https://skills.example.org",
+        "capabilities": ["search", "check_updates", "get_artifact"],
+        "download_policy": {"allowed_hosts": ["skills.example.org"]},
+        "options": {"display_name": "企业技能广场"},
+    },
+}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -26,7 +39,7 @@ class Admin:
         self.client = build_opener(ProxyHandler({}), NoRedirect())
         self.headers = {}
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, method=None):
         form = path.startswith("/auth/token")
         url = urljoin(self.base, path.lstrip("/"))
         if not url.startswith(self.base):
@@ -36,7 +49,7 @@ class Admin:
         if body is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
             data = (urlencode(body) if form else json.dumps(body)).encode()
-        request = Request(url, data=data, headers=headers)
+        request = Request(url, data=data, headers=headers, method=method)
         with self.client.open(request, timeout=25) as response:
             result = json.load(response)
         if self.base == MANAGER and result.get("code") not in (None, 0, 200, "success"):
@@ -73,7 +86,7 @@ def templates(admin, model):
         "model_provider": "OpenAI", "enabled": True, "verify_ssl": True,
     })["template_id"]
     agent = admin.ensure("/agent-templates/", {
-        "template_name": "WorkSwarm 通用助手", "template_ref": {"default_model": [model_id]},
+        "template_name": AGENT_TEMPLATE, "template_ref": {"default_model": [model_id]},
     })["template_id"]
     admin.ensure("/container-templates", {
         "template_name": "Compose AgentServer", "container_id": "compose-agentserver", "name": "agent",
@@ -130,12 +143,42 @@ def grant_resources(admin, agent, runtime):
         }, "resource_id")
 
 
+def items_of(result):
+    return result if isinstance(result, list) else result.get("items", [])
+
+
+def connect_skill_source(admin):
+    """Bind the managed SkillHub catalog to the default assistant, keeping other references."""
+    admin.wait_for("/instances/")
+    query = urlencode({"kind": "skill", "search": SKILL_SOURCE_ID, "page_size": 200})
+    sources = items_of(admin.call("/source-config-templates?" + query))
+    source = next((item for item in sources
+                   if (item.get("source_entry") or {}).get("source_id") == SKILL_SOURCE_ID), None)
+    if source is None:
+        source = admin.call("/source-config-templates", SKILL_SOURCE)
+    query = urlencode({"search": AGENT_TEMPLATE, "page_size": 200})
+    agents = [item for item in items_of(admin.call("/agent-templates/?" + query))
+              if item.get("template_name") == AGENT_TEMPLATE]
+    if not agents:
+        raise ValueError("Default agent template is missing")
+    path = f"/agent-templates/{agents[0]['template_id']}"
+    refs = dict(admin.call(path).get("template_ref") or {})
+    selected = list(refs.get("source_config") or [])
+    if source["template_id"] not in selected:
+        refs["source_config"] = [*selected, source["template_id"]]
+        admin.call(path, {"template_ref": refs}, method="PATCH")
+
+
 if __name__ == "__main__":
     try:
         payload = json.load(sys.stdin)
         if payload.get("phase") == "identity":
             # Private pipe captured by the launcher, never the user's terminal.
             json.dump(initialize_identity(payload["password"]), sys.stdout)
+        elif payload.get("phase") == "skills":
+            manager = Admin(MANAGER)
+            manager.headers["Authorization"] = "Bearer " + payload["access_token"]
+            connect_skill_source(manager)
         else:
             install(payload)
     except HTTPError as error:

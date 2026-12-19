@@ -11,6 +11,7 @@
 ```
 
 - **全新安装**：自动创建独立的 `<企业项目名>-skills` 项目，初始化 MySQL、Redis、对象存储、凭据和内部 HTTPS，启动发布适配器、目录、网关和只读站点。只有站点端口对宿主机回环地址开放。可用 `./kbsuite.sh plan` 预览，不写入设置。
+- **知识库入口**：每次启动内置企业版时，会把镜像中的 `kb-manager` 插件同步到 `web-server` 和 `gateway` 的持久 profile 并重启执行服务；内容与镜像一致时不做任何变更。
 - **已有安装**：升级和中断续装沿用记录的开关和端口。旧环境如需新增托管广场，可在 `deploy.env` 设置 `KBS_PRIVATE_SKILLHUB=on` 后运行 `./kbsuite.sh`；尚无版本记录时请先用原配置和原版本建立部署基线。已有手工站点的数据不会自动迁移，勿复用其项目名、卷或端口。
 - **端口与缓存**：默认站点为 `http://127.0.0.1:9002`。可设置 `KBS_SKILLHUB_PORT`（1024–65535，选择空闲端口）。首次下载 openJiuwen-ai/skillhub 固定版本 `0d1034c6b5bc9cd61cbd613848a646223d54f802`，校验 SHA-256 后缓存在 `$KBS_SECRETS_DIR/enterprise/skillhub`。可用 `KBS_SKILLHUB_ARCHIVE` 指向同一版本的 GitHub 源码 tar.gz。即便使用现成镜像，也需要该源码中的数据库初始化文件。
 - **镜像**：缺少前后端镜像时按上游 Dockerfile 构建，需要访问镜像和依赖源。可用 `KBS_SKILLHUB_BACKEND_IMAGE`、`KBS_SKILLHUB_FRONTEND_IMAGE` 选择已加载的同版镜像，`KBS_SKILLHUB_STORAGE_IMAGE` 指定兼容的 SeaweedFS 镜像。上述变量可持久化在仓库外的 `$KBS_SECRETS_DIR/deploy.env` 中，命令行环境变量优先。使用定制镜像请保留这些配置。
@@ -18,8 +19,8 @@
 ### 管理员配置与验收
 
 1. 使用脚本输出的 `http://127.0.0.1:<管理台端口>` 登录管理台。发布时校验来源，请保持地址一致。打开 **Agent资源 → 技能 → 企业技能广场 → 新增插件或技能**，选择 ZIP，点击 **预检资源包 → 确认发布**。这是管理员直接发布，不产生审批单。
-2. 打开 **Agent资源 → 技能 → 技能源 → 新建技能源**。填写模板名称和显示名称“企业技能广场”，选择 `swarmskillhub`，设置 `source_id=corp-skills`、`endpoint_ref=https://skills.example.org`、`allowed_hosts=skills.example.org`，保留 `search`、`check_updates`、`get_artifact`，保存并启用。该域名是托管网络内的服务别名，由执行端访问。浏览器使用上面的本地站点地址。
-3. 在 **Agent模板 → 编辑 → 可选能力配置 → 技能源** 引用该源，确认对应实例已授权给目标用户。用户切换到该助手，打开 **技能 → 技能广场**，验证企业技能检索、安装和 **企业插件** 链接。切换至未绑定助手时不应显示该入口。脚本不自动改模板、分配权限或安装技能。
+2. 内置首装会自动完成这一步：创建 `source_id=corp-skills` 的 `swarmskillhub` 技能源（显示名称“企业技能广场”，`endpoint_ref` 和 `allowed_hosts` 为 `skills.example.org`，保留 `search`、`check_updates`、`get_artifact`），并在默认助手模板“WorkSwarm 通用助手”的 **可选能力配置 → 技能源** 中引用它。该域名是托管网络内的服务别名，由执行端访问；浏览器使用上面的本地站点地址。升级、回滚或重跑 `./kbsuite.sh` 时也会核对一次，已有同名技能源直接复用，只追加缺失的引用，不覆盖管理员的修改。成功后在 `$KBS_SECRETS_DIR/enterprise/skill-source.ready` 留下标记；之后不再写入，管理员可在 **Agent资源 → 技能 → 技能源** 自行修改或解除引用。安装后管理员密码已被改过而无法自动配置时，标记内容为 `manual`，需按上一版本说明手动新建并引用。
+3. 确认对应实例已授权给普通用户（首装已授权 `admin`、`user1` 和 WorkSwarm 组）。用户切换到该助手，打开 **技能 → 技能广场**，验证企业技能检索、安装和 **企业插件** 链接。切换至未绑定助手时不应显示该入口。脚本不分配其他用户或组的权限，也不自动安装技能。
 
 ### 停启与回退
 

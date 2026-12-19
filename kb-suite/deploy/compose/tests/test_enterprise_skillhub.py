@@ -1,10 +1,13 @@
 import gzip
 import hashlib
+import importlib.util
 from io import BytesIO
+import re
 import sys
 import tarfile
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -161,12 +164,15 @@ def test_activation_uses_target_release_and_stops_only_after_verification(tmp_pa
     order = [call[0] for call in api.mock_calls]
     gateway_starts = [c for c in api.run_up.call_args_list if 'desktop-https' in c.args[1]]
     assert len(gateway_starts) == int(https)
+    assert order.index('sync_application_plugins') < order.index('check_ports')
     if port:
         assert order.index('skillhub.prepare') < order.index('run_up')
+        assert order.index('verified') < order.index('provision.connect_skill_source')
         api.skillhub.stop.assert_not_called()
     else:
         assert order.index('verified') < order.index('skillhub.stop')
         api.skillhub.prepare.assert_not_called()
+        api.provision.connect_skill_source.assert_not_called()
 
 
 @pytest.mark.parametrize('action', ['status', 'logs', 'restart', 'stop'])
@@ -189,3 +195,74 @@ def test_manage_gallery_and_desktop_gateway_together(tmp_path, monkeypatch, acti
     assert gallery.kwargs['env'] == {'HUB_PORT': '9100'}
     assert 'desktop-https' not in gallery.args
     assert ('stop' if action == 'stop' else 'hub-edge') in gallery.args
+
+
+STACK = Path(skillhub.HERE / 'stack.yaml').read_text(encoding='utf-8')
+seed_spec = importlib.util.spec_from_file_location('enterprise_seed', Path(start.HERE / 'native/seed.py'))
+seed = importlib.util.module_from_spec(seed_spec)
+seed_spec.loader.exec_module(seed)
+
+
+def test_object_store_leaves_volume_slots_for_the_bucket():
+    # SeaweedFS fills up to seven slots for its internal _meta collection before the first upload.
+    assert int(re.search(r'-volume\.max=(\d+)', STACK).group(1)) >= 12
+
+
+def test_skill_source_targets_the_managed_edge_alias():
+    entry = seed.SKILL_SOURCE['source_entry']
+    host = urlsplit(entry['endpoint_ref']).hostname
+    aliases = re.search(r'aliases: \[([^\]]*)\]', STACK).group(1).split(', ')
+    assert host in aliases and entry['download_policy']['allowed_hosts'] == [host]
+    assert entry['source_id'] == seed.SKILL_SOURCE_ID == 'corp-skills'
+    assert set(entry['capabilities']) == {'search', 'check_updates', 'get_artifact'}
+
+
+class FakeManager:
+    def __init__(self, sources, refs):
+        self.sources, self.refs, self.writes = sources, refs, []
+
+    def wait_for(self, path):
+        assert path == '/instances/'
+
+    def call(self, path, body=None, method=None):
+        if body is not None:
+            self.writes.append((method or 'POST', path))
+        if path.startswith('/source-config-templates?'):
+            return {'items': list(self.sources)}
+        if path == '/source-config-templates':
+            created = dict(body, template_id='source-new')
+            self.sources.append(created)
+            return created
+        if path.startswith('/agent-templates/?'):
+            return {'items': [{'template_id': 'other', 'template_name': 'Example'},
+                              {'template_id': 'agent', 'template_name': seed.AGENT_TEMPLATE}]}
+        assert path == '/agent-templates/agent'
+        if method == 'PATCH':
+            self.refs = body['template_ref']
+            return {}
+        return {'template_ref': self.refs}
+
+
+def test_new_deployment_creates_and_binds_the_enterprise_source():
+    manager = FakeManager([], {'default_model': ['model']})
+    seed.connect_skill_source(manager)
+    assert manager.refs == {'default_model': ['model'], 'source_config': ['source-new']}
+    assert manager.writes == [('POST', '/source-config-templates'), ('PATCH', '/agent-templates/agent')]
+    seed.connect_skill_source(manager)
+    assert len(manager.writes) == 2
+
+
+def test_existing_source_is_reused_and_other_references_are_kept():
+    source = {'template_id': 'source-old', 'source_entry': {'source_id': 'corp-skills'}}
+    other = {'template_id': 'source-other', 'source_entry': {'source_id': 'corp-skills-archive'}}
+    manager = FakeManager([other, source], {'default_model': ['model'], 'source_config': ['source-other']})
+    seed.connect_skill_source(manager)
+    assert manager.refs['source_config'] == ['source-other', 'source-old']
+    assert manager.writes == [('PATCH', '/agent-templates/agent')]
+
+
+def test_missing_default_template_is_reported():
+    manager = FakeManager([], {})
+    manager.call = Mock(side_effect=lambda path, *a, **k: {'items': []})
+    with pytest.raises(ValueError, match='template'):
+        seed.connect_skill_source(manager)

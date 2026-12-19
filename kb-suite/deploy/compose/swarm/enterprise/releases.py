@@ -202,10 +202,13 @@ def activate(api, root, release, targets):
     if gateway in release["images"]:
         update_group(app, (gateway,), targets, timeout)
         api.run_up(app, (gateway,), timeout)
+    api.sync_application_plugins(app, timeout)
     api.check_ports(app, platform, timeout)
     api.check_http(platform, timeout, True)
     verify(api, release)
-    if not port:
+    if port:
+        api.provision.connect_skill_source(app, root.parent.parent, platform, api.LOG)
+    else:
         api.skillhub.stop(api, root.parent / "skillhub", platform["name"])
 
 

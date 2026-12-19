@@ -50,6 +50,25 @@ while pending:
             sys.exit('Not ready: %s:%s' % pending[0])
         time.sleep(2)
 """
+PLUGIN_HOSTS = ("web-server", "gateway")
+PLUGIN_SOURCE = "/opt/enterprise-plugins"
+PLUGIN_PROFILE = "/home/app/.jiuwenswarm/profile/application_plugins"
+# Exit 3 unless the profile holds the image's kb-manager and no retired plugin.
+PLUGIN_CURRENT = """import filecmp, sys
+from pathlib import Path
+
+def same(left, right):
+    match = filecmp.dircmp(left, right)
+    if match.left_only or match.right_only or match.common_funny:
+        return False
+    _, different, failed = filecmp.cmpfiles(left, right, match.common_files, shallow=False)
+    return not (different or failed) and all(same(left / name, right / name) for name in match.common_dirs)
+
+source, profile = Path(sys.argv[1]), Path(sys.argv[2])
+target = profile / "kb-manager"
+current = target.is_dir() and not (profile / "da-analyst").exists()
+sys.exit(0 if current and same(source / "kb-manager", target) else 3)
+"""
 
 
 def docker_path():
@@ -456,9 +475,11 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         reconcile_service(app, "desktop-https", timeout)
     if settings is not None:
         verify_running(app, expected, PLATFORM[6:])
+        sync_application_plugins(app, timeout)
     check_ports(app, platform, timeout)
     if settings is not None:
         provision.initialize_manager(app, settings, platform, model)
+        provision.connect_skill_source(app, settings, platform, LOG)
         LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
     user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends))
     if settings is not None:
@@ -481,6 +502,30 @@ def check_ports(app, platform, timeout):
 
 def reconcile_service(app, name, timeout):
     run(*app, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", str(timeout), name)
+
+
+def sync_application_plugins(app, timeout):
+    """Install the image's kb-manager where Gateway and Web Server load plugins.
+
+    Both hosts read only their persistent profiles. A new volume starts empty and a
+    new image does not refresh it, so compare on every built-in start.
+    """
+    stale = []
+    for host in PLUGIN_HOSTS:
+        check = run(*app, "exec", "-T", host, "python", "-c", PLUGIN_CURRENT, PLUGIN_SOURCE, PLUGIN_PROFILE,
+                    check=False)
+        if check.returncode not in (0, 3):
+            raise ValueError(f"Cannot inspect application plugins in {host}")
+        if check.returncode:
+            stale.append(host)
+    for host in stale:
+        LOG.info("Installing kb-manager in %s", host)
+        run(*app, "exec", "-T", "--user", "root", host, "sh", "-c",
+            f"python /opt/enterprise-migrate-plugins.py && chown -R app:app {PLUGIN_PROFILE}/kb-manager")
+    if stale:
+        hosts = ("agentserver", *PLUGIN_HOSTS)
+        run(*app, "restart", *hosts)
+        run_up(app, hosts, timeout)
 
 
 def check_http(platform, timeout, managed, *, authorized=False):

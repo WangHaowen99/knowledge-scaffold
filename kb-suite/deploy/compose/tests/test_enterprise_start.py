@@ -464,3 +464,105 @@ def test_disabling_desktop_origin_stops_gateway_and_reconciles_external_services
     reconciled = [cmd[-1] for cmd in calls if "--no-deps" in cmd]
     assert reconciled == ["identity", "user-web"]
     assert any(cmd[:2] == ("docker", "stop") for cmd in calls)
+
+
+def plugin_image(root, script="window.ready = 1"):
+    plugin = root / "kb-manager"
+    (plugin / "frontend/dist").mkdir(parents=True)
+    (plugin / "extension.yaml").write_text("id: kb-manager\n", encoding="utf-8")
+    (plugin / "frontend/dist/index.js").write_text(script, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("state, code", [("empty", 3), ("current", 0), ("edited", 3), ("retired", 3),
+                                         ("bytecode", 0)])
+def test_plugin_check_reports_profiles_that_differ_from_the_image(tmp_path, state, code):
+    import shutil
+    source = plugin_image(tmp_path / "image")
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    if state != "empty":
+        shutil.copytree(source / "kb-manager", profile / "kb-manager")
+    if state == "edited":
+        (profile / "kb-manager/frontend/dist/index.js").write_text("window.ready = 0", encoding="utf-8")
+    elif state == "retired":
+        (profile / "da-analyst").mkdir()
+    elif state == "bytecode":
+        (profile / "kb-manager/__pycache__").mkdir()
+        (profile / "kb-manager/__pycache__/extension.cpython-311.pyc").write_bytes(b"\0")
+    result = subprocess.run([sys.executable, "-I", "-c", launcher.PLUGIN_CURRENT, str(source), str(profile)],
+                            check=False)
+    assert result.returncode == code
+
+
+@pytest.mark.parametrize("stale", [(), ("gateway",), ("web-server", "gateway")])
+def test_plugin_sync_installs_only_stale_profiles_then_restarts_hosts_once(monkeypatch, stale):
+    calls = []
+
+    def runner(*args, check=True, **kwargs):
+        calls.append(args)
+        if launcher.PLUGIN_CURRENT in args:
+            return subprocess.CompletedProcess(args, 3 if args[args.index("python") - 1] in stale else 0)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(launcher, "run", runner)
+    launcher.sync_application_plugins(["compose"], 60)
+    installs = [index for index, args in enumerate(calls) if "root" in args]
+    assert [calls[index][calls[index].index("root") + 1] for index in installs] == list(stale)
+    restarts = [index for index, args in enumerate(calls) if "restart" in args]
+    assert len(restarts) == int(bool(stale))
+    if stale:
+        assert max(installs) < restarts[0] < next(i for i, args in enumerate(calls) if "--wait" in args)
+
+
+def test_plugin_sync_stops_when_a_host_cannot_be_inspected(monkeypatch):
+    monkeypatch.setattr(launcher, "run", Mock(return_value=subprocess.CompletedProcess((), 1)))
+    with pytest.raises(ValueError, match="web-server"):
+        launcher.sync_application_plugins(["compose"], 60)
+    assert launcher.run.call_count == 1
+
+
+LINKED = {"networks": {"default": {}, "skillhub": {"name": "demo-skills_link"}}}
+
+
+def test_skill_source_is_offered_once_and_only_with_the_managed_gallery(fresh, monkeypatch):
+    import secrets
+    provision = launcher.provision
+    password = launcher.first_install.values(fresh / "enterprise/enterprise.env")["ADMIN_PASSWORD"]
+    token = secrets.token_urlsafe()
+    phases = []
+
+    def runner(*args, data=None, capture=False):
+        assert password not in str(args) and token not in str(args)
+        payload = json.loads(data)
+        phases.append(payload["phase"])
+        if payload["phase"] == "identity":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
+        assert "manager" in args and payload == {"phase": "skills", "access_token": token}
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(provision, "run", runner)
+    log = Mock()
+    provision.connect_skill_source(["compose"], fresh, {"networks": {"default": {}}}, log)
+    assert phases == []
+    for _ in range(2):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert phases == ["identity", "skills"]
+    assert (fresh / "enterprise/skill-source.ready").read_text(encoding="utf-8") == "1\n"
+    log.warning.assert_not_called()
+
+
+def test_skill_source_failure_blocks_first_install_but_existing_install_tries_once(fresh, monkeypatch):
+    provision = launcher.provision
+    monkeypatch.setattr(provision, "run", Mock(side_effect=subprocess.CalledProcessError(1, "identity")))
+    marker = fresh / "enterprise/skill-source.ready"
+    log = Mock()
+    with pytest.raises(subprocess.CalledProcessError):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert not marker.exists()
+    (fresh / "enterprise/access.ready").write_text("1\n", encoding="utf-8")
+    for _ in range(2):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert provision.run.call_count == 2
+    assert marker.read_text(encoding="utf-8") == "manual\n"
+    log.warning.assert_called_once()
