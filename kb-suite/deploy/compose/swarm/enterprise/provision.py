@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import time
 from urllib.parse import urlencode, urljoin
 from urllib.request import ProxyHandler, Request, build_opener
@@ -75,6 +76,15 @@ def initialize_knowledge(kb, settings, model, start, timeout):
         private_write(directory / "weknora.ready", "1\n")
 
 
+def _admin_token(app, directory, script, group, local_user):
+    # Identity seeding is idempotent, so repeat the installation's organization and local-user choice.
+    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
+                "organization_id": group, "local_user": local_user}
+    result = run(*app, "exec", "-T", "identity", "python", "-c", script,
+                 data=json.dumps(identity).encode(), capture=True)
+    return json.loads(result.stdout)
+
+
 def initialize_manager(app, settings, platform, model):
     directory = settings / "enterprise"
     group = organization(settings)
@@ -84,14 +94,10 @@ def initialize_manager(app, settings, platform, model):
     gateway = services["user-web"]["environment"]["GATEWAY_URL"]
     script = (NATIVE / "seed.py").read_text(encoding="utf-8")
     local_user = employee.local_user_enabled()
-    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
-                "organization_id": group, "local_user": local_user}
     # Keep the admin password in Identity and the model key in Manager. Only
     # the launcher's private pipes carry the short-lived grant between them.
-    result = run(*app, "exec", "-T", "identity", "python", "-c", script,
-                 data=json.dumps(identity).encode(), capture=True)
-    seed = {"access_token": json.loads(result.stdout), "gateway": gateway, "organization_id": group,
-            "local_user": local_user,
+    seed = {"access_token": _admin_token(app, directory, script, group, local_user), "gateway": gateway,
+            "organization_id": group, "local_user": local_user,
             "base": model["KBS_LLM_BASE_URL"], "key": model["KBS_LLM_API_KEY"],
             "name": model.get("DA_KB_CHAT_MODEL") or "qwen-plus",
             "image": services["agentserver"]["image"]}
@@ -104,6 +110,28 @@ def initialize_manager(app, settings, platform, model):
         "AND runtime_host IN ('https://runtime-disabled.invalid', 'http://runtime-disabled:8080')")
     run(*command, data=json.dumps(dict(seed, phase="grant")).encode())
     private_write(directory / "manager.ready", group + "\n")
+
+
+def connect_skill_source(app, settings, platform, log):
+    """Offer the managed SkillHub on the default assistant once; the administrator owns it afterwards."""
+    directory = settings / "enterprise"
+    marker = directory / "skill-source.ready"
+    if marker.exists() or "skillhub" not in platform.get("networks", {}):
+        return
+    script = (NATIVE / "seed.py").read_text(encoding="utf-8")
+    try:
+        token = _admin_token(app, directory, script, organization(settings), employee.local_user_enabled())
+        run(*app, "exec", "-T", "manager", "python", "-c", script,
+            data=json.dumps({"phase": "skills", "access_token": token}).encode())
+    except (subprocess.SubprocessError, OSError, KeyError, ValueError):
+        if not (directory / "access.ready").exists():
+            raise
+        # The initial admin password may have changed since installation. Try once, never lock the account.
+        log.warning("Enterprise skill source not configured automatically; add it in Manager "
+                    "as described in private-hub/README.md.")
+        private_write(marker, "manual\n")
+        return
+    private_write(marker, "1\n")
 
 
 def verify_first_access(settings, user_url, timeout):

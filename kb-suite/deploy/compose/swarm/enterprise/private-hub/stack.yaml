@@ -88,11 +88,13 @@ services:
       - objects:/data
       - object-auth:/run/skillhub/s3:ro,nocopy
     entrypoint: [/bin/sh, -ec]
+    # SeaweedFS grows volumes per collection. Its internal _meta collection takes several
+    # slots at startup, so a small -volume.max leaves none for the bucket. Empty volumes take almost no disk.
     command:
       - |
         export AWS_ACCESS_KEY_ID="$$(cat /run/skillhub/s3/access-key)"
         export AWS_SECRET_ACCESS_KEY="$$(cat /run/skillhub/s3/secret-key)"
-        exec weed mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 -bucket=enterprise-skills -volume.max=4 -admin.ui=false
+        exec weed mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 -bucket=enterprise-skills -volume.max=16 -admin.ui=false
     healthcheck:
       test: [CMD, wget, -qO-, 'http://127.0.0.1:9333/cluster/status']
       interval: 5s
@@ -102,6 +104,8 @@ services:
     restart: unless-stopped
     group_add: ['999', '19991']
     command: [python, -m, uvicorn, combined:app, --app-dir, /adapter, --host, 0.0.0.0, --port, '8100']
+    labels:
+      kbs.adapter-revision: ${HUB_ADAPTER_REVISION:?missing adapter revision}
     depends_on:
       hub-mysql: {condition: service_healthy}
       hub-redis: {condition: service_healthy}

@@ -467,3 +467,55 @@ def test_disabling_desktop_origin_stops_gateway_and_reconciles_external_services
     reconciled = [cmd[-1] for cmd in calls if "--no-deps" in cmd]
     assert reconciled == ["identity", "user-web"]
     assert any(cmd[:2] == ("docker", "stop") for cmd in calls)
+
+
+LINKED = {"networks": {"default": {}, "skillhub": {"name": "demo-skills_link"}}}
+
+
+@pytest.mark.parametrize("organization, local_user", [("workswarm", True), ("example-org", False)])
+def test_skill_source_is_offered_once_and_only_with_the_managed_gallery(
+        fresh, monkeypatch, organization, local_user):
+    import secrets
+    provision = launcher.provision
+    # Repeat the installation's organization and local-user choice, or the identity phase would add user1.
+    monkeypatch.setattr(provision, "organization", lambda settings: organization)
+    monkeypatch.setattr(provision.employee, "local_user_enabled", lambda: local_user)
+    password = launcher.first_install.values(fresh / "enterprise/enterprise.env")["ADMIN_PASSWORD"]
+    token = secrets.token_urlsafe()
+    phases = []
+
+    def runner(*args, data=None, capture=False):
+        assert password not in str(args) and token not in str(args)
+        payload = json.loads(data)
+        phases.append(payload["phase"])
+        if payload["phase"] == "identity":
+            assert (payload["organization_id"], payload["local_user"]) == (organization, local_user)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
+        assert "manager" in args and payload == {"phase": "skills", "access_token": token}
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(provision, "run", runner)
+    log = Mock()
+    provision.connect_skill_source(["compose"], fresh, {"networks": {"default": {}}}, log)
+    assert phases == []
+    for _ in range(2):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert phases == ["identity", "skills"]
+    assert (fresh / "enterprise/skill-source.ready").read_text(encoding="utf-8") == "1\n"
+    log.warning.assert_not_called()
+
+
+def test_skill_source_failure_blocks_first_install_but_existing_install_tries_once(fresh, monkeypatch):
+    provision = launcher.provision
+    monkeypatch.setattr(provision, "run", Mock(side_effect=subprocess.CalledProcessError(1, "identity")))
+    marker = fresh / "enterprise/skill-source.ready"
+    log = Mock()
+    with pytest.raises(subprocess.CalledProcessError):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert not marker.exists()
+    (fresh / "enterprise/access.ready").write_text("1\n", encoding="utf-8")
+    for _ in range(2):
+        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+    assert provision.run.call_count == 2
+    assert marker.read_text(encoding="utf-8") == "manual\n"
+    log.warning.assert_called_once()

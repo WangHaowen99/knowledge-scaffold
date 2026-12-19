@@ -522,6 +522,7 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         provision.initialize_manager(app, settings, platform, model)
         if backends:
             provision.initialize_authorization(kb, settings)
+        provision.connect_skill_source(app, settings, platform, LOG)
         LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
     user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends), app=app)
     if settings is not None:

@@ -88,6 +88,34 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
         self.file = {'file': ('task.zip', bundle(plugin=True))}
         self.assertEqual((await self.submit('publish', digest)).status_code, 409)
 
+    async def offline(self, asset='example-asset', version='1.0.0'):
+        with patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
+            return await self.client.delete(f'assets/{asset}/versions/{version}', headers=self.headers)
+
+    async def test_offline_deletes_only_a_listed_version(self):
+        with patch.object(market, 'listed_version', return_value='example-task') as listed, \
+                patch.object(market, 'hub_request', AsyncMock(return_value={})) as remove:
+            response = await self.offline()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {'asset_id': 'example-asset', 'name': 'example-task', 'version': '1.0.0'})
+            listed.assert_called_once_with('example-asset', '1.0.0')
+            self.assertEqual(remove.await_args.args, ('DELETE', '/api/v1/plugins/example-asset/versions/1.0.0'))
+            self.assertEqual(remove.await_args.kwargs['headers'], {'X-System-Token': market.service_key})
+            listed.return_value = None
+            remove.reset_mock()
+            self.assertEqual((await self.offline('private-asset')).status_code, 404)
+            remove.assert_not_awaited()
+
+    async def test_offline_requires_manager_origin_and_platform_admin(self):
+        with patch.object(market, 'listed_version', return_value='example-task'), \
+                patch.object(market, 'hub_request', AsyncMock(return_value={})) as remove:
+            self.headers['Origin'] = 'https://other.example.org'
+            self.assertEqual((await self.offline()).status_code, 403)
+            self.headers['Origin'] = market.manager_origin
+            self.user['is_platform_admin'] = False
+            self.assertEqual((await self.offline()).status_code, 403)
+            remove.assert_not_awaited()
+
     async def test_invalid_and_oversize_packages(self):
         self.file = {'file': ('task.zip', b'invalid')}
         self.assertEqual((await self.submit()).status_code, 400)

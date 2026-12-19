@@ -443,7 +443,7 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     for module, name in ((start, "check_ports"), (start, "check_knowledge"), (start.provision, "configure_dap"),
                          (start.provision, "configure_weknora"),
                          (start.provision, "initialize_manager"), (start.provision, "initialize_authorization"),
-                         (start.provision, "verify_first_access")):
+                         (start.provision, "connect_skill_source"), (start.provision, "verify_first_access")):
         monkeypatch.setattr(module, name, lambda *a, _step=name, **kw: steps.append(_step))
     platform, knowledge = releases.first_start(start, tmp_path, (app, kb), directory, release, spec)
     expected = (["employee-idp"] if mode == "oauth2-demo" else []) + list(start.PLATFORM[:5])
@@ -459,7 +459,7 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     expected += ["initialize_manager"]
     if authz == "on":
         expected += ["initialize_authorization"]
-    expected += ["verify_first_access"]
+    expected += ["connect_skill_source", "verify_first_access"]
     assert steps == expected
     if authz == "on":
         assert knowledge["services"]["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] == "enforce"
