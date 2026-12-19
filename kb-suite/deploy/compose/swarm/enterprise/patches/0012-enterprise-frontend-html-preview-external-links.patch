@@ -1,0 +1,728 @@
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index b8c21cfb2d964b5505d92c2f595fab798fd60bfa..a6d54e29882f54e22cc1a81b0029869ca9e5bec9 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -234,7 +234,7 @@
+     "test:file-preview-copy": "esbuild src/components/ui/FilePreviewPanel/filePreviewShared.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/file-preview-copy/filePreviewShared.mjs && node --test tests/filePreviewCopy.test.mjs",
+     "test:artifact-copy": "esbuild src/components/ArtifactsPanel/filePreviewModel.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-copy/filePreviewModel.mjs && node --test tests/artifactCopy.test.mjs",
+     "test:artifact-text-decode": "esbuild src/components/ArtifactsPanel/filePreviewModel.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-text-decode/filePreviewModel.mjs && node --test tests/artifactTextDecode.test.mjs",
+-    "test:artifact-text-preview": "esbuild src/components/ArtifactsPanel/FilePreview.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/artifact-text-preview/FilePreview.js --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} && node --test tests/artifactTextPreviewDom.test.mjs",
++    "test:artifact-text-preview": "esbuild src/components/ArtifactsPanel/FilePreview.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/artifact-text-preview/FilePreview.js --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} --define:import.meta.glob=emptyPluginGlob --inject:tests/fixtures/emptyPluginGlob.js && node --test tests/artifactTextPreviewDom.test.mjs",
+     "test:file-icon": "tsc tests/fileIcon.types.ts --target ES2020 --module ESNext --moduleResolution Bundler --jsx react-jsx --types vite/client --skipLibCheck --noEmit && esbuild src/components/FileIcon/index.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/file-icon/index.mjs --loader:.svg=dataurl && node --test tests/fileIcon.test.mjs",
+     "test:ws-event-dedup": "tsc src/utils/wsEventDedup.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/ws-event-dedup --skipLibCheck --noEmitOnError && node --test tests/wsEventDedup.test.mjs",
+     "test:message-id": "tsc src/utils/uuid.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/message-id --skipLibCheck --noEmitOnError && node --test tests/messageId.test.mjs",
+@@ -258,6 +258,7 @@
+     "test:slash-command-semantics": "tsc src/components/ChatPanel/slashCommands/semantics.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/slash-command-semantics --skipLibCheck --noEmitOnError && node --test tests/slashCommandSemantics.test.mjs",
+     "test:artifact-collection": "esbuild src/components/ArtifactsPanel/artifactCollection.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-collection/artifactCollection.mjs && node --test tests/artifactCollection.test.mjs",
+     "test:artifact-html-preview-sandbox": "esbuild src/components/ArtifactsPanel/filePreviewModel.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/artifact-html-preview-sandbox/filePreviewModel.mjs && node --test tests/artifactHtmlPreviewSandbox.test.mjs",
++    "test:artifact-html-preview-external-links": "esbuild src/components/ArtifactsPanel/FilePreview.tsx src/components/ArtifactsPanel/htmlPreviewBridge.ts --bundle --packages=external --platform=node --format=esm --outdir=node_modules/.cache/artifact-html-preview-external-links --out-extension:.js=.mjs --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} --define:import.meta.glob=emptyPluginGlob --inject:tests/fixtures/emptyPluginGlob.js && node --test tests/artifactHtmlPreviewExternalLinks.test.mjs",
+     "test:desktop-save": "esbuild src/utils/desktopSave.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/desktop-save/desktopSave.mjs && node --test tests/desktopSave.test.mjs",
+     "test:external-cli-install-state": "esbuild src/features/settings/modules/agent/externalCliInstallState.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/external-cli-install-state/externalCliInstallState.mjs && esbuild src/components/ExternalCliAgentsSection.tsx src/features/settings/services/settingsContract.ts --bundle --packages=external --platform=node --format=esm --outdir=node_modules/.cache/external-cli-section --out-extension:.js=.mjs --loader:.css=empty --loader:.svg=dataurl && node --test tests/externalCliInstallState.test.mjs",
+     "test:settings-panel": "esbuild src/features/settings/services/settingsContract.ts src/features/settings/services/SettingsSaveQueue.ts src/features/settings/services/createSettingsRequestRouter.ts src/features/settings/registry/accessPolicy.ts src/features/settings/registry/createSettingsPageDefinition.ts src/features/settings/registry/buildSettingsPageDefinition.ts src/features/settings/modules/channels/channelAdapters.ts src/features/settings/modules/channels/channelRequirements.ts src/features/settings/modules/channels/channelGuideUrls.ts src/features/settings/modules/models/modelAdapters.ts src/features/settings/modules/models/modelValidation.ts src/features/settings/modules/models/modelListOperations.ts src/features/settings/modules/agent/mediaCapabilities.ts src/features/settings/modules/agent/mediaModelConfig.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/settings-refactor && node --test tests/settingsRefactor.test.mjs tests/settingsChannelAdapters.test.mjs tests/modelSettings.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/FilePreview.tsx b/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/FilePreview.tsx
+index 5a3e3e0602e7f57f1c51c41242d42f3c1c991ef3..adf354766a3b347ea0d3dce65f6fc4178b8ba153 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/FilePreview.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/FilePreview.tsx
+@@ -1,7 +1,7 @@
+ import { gatewayFetch } from '../../services/gatewayFetch';
+ import { GatewayImage, GatewayVideo, GatewayFrame } from '../../features/webui/client/GatewayResources';
+-import { useEffect, useState } from 'react';
+-import { AlertCircle, LoaderCircle } from 'lucide-react';
++import { useEffect, useRef, useState } from 'react';
++import { AlertCircle, ExternalLink, LoaderCircle, X } from 'lucide-react';
+ import { useTranslation } from 'react-i18next';
+ import { MarkdownRenderer } from '../MarkdownRenderer';
+ import { CodePreview } from './CodePreview';
+@@ -17,6 +17,12 @@ import {
+   previewKind,
+   type PreviewKind,
+ } from './filePreviewModel';
++import {
++  HTML_PREVIEW_OPEN_LINK_MESSAGE,
++  buildSandboxedHtmlPreviewDocument,
++  createPreviewBridgeToken,
++  resolveAllowedExternalLink,
++} from './htmlPreviewBridge';
+ 
+ export type PreviewArtifact = {
+   id: string;
+@@ -29,6 +35,8 @@ export type PreviewArtifact = {
+ 
+ type TextKind = Extract<PreviewKind, 'markdown' | 'text' | 'code' | 'json' | 'jsonl'>;
+ 
++const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
++
+ function Notice({ children }: { children: string }) {
+   return (
+     <div className="flex min-h-[240px] items-center justify-center text-sm text-text-muted" data-testid="artifact-preview-notice">
+@@ -95,6 +103,123 @@ function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: Text
+   );
+ }
+ 
++function isOpenLinkMessage(data: unknown, token: string): data is { href: string } {
++  if (typeof data !== 'object' || data === null || Object.getPrototypeOf(data) !== Object.prototype) return false;
++  const message = data as Record<string, unknown>;
++  return message.type === HTML_PREVIEW_OPEN_LINK_MESSAGE && message.token === token && typeof message.href === 'string';
++}
++
++function HtmlPreview({ artifact, url }: { artifact: PreviewArtifact; url: string }) {
++  const { t } = useTranslation();
++  const iframeRef = useRef<HTMLIFrameElement>(null);
++  const [state, setState] = useState<{ srcDoc: string; token: string; error: boolean; loading: boolean; oversize: boolean }>({
++    srcDoc: '',
++    token: '',
++    error: false,
++    loading: true,
++    oversize: false,
++  });
++  const [blockedExternalUrl, setBlockedExternalUrl] = useState<string | null>(null);
++  useEffect(() => {
++    const controller = new AbortController();
++    const bridgeToken = createPreviewBridgeToken();
++    setState({ srcDoc: '', token: '', error: false, loading: true, oversize: false });
++    setBlockedExternalUrl(null);
++    void gatewayFetch(url, { cache: 'no-store', signal: controller.signal })
++      .then(async response => {
++        if (response.status === 413) throw new Error('file_too_large');
++        if (!response.ok) throw new Error('read_failed');
++        const bytes = await response.arrayBuffer();
++        if (bytes.byteLength > HTML_PREVIEW_MAX_BYTES) throw new Error('file_too_large');
++        return decodeTextBytes(bytes);
++      })
++      .then(html => {
++        if (!controller.signal.aborted)
++          setState({ srcDoc: buildSandboxedHtmlPreviewDocument(html, bridgeToken), token: bridgeToken, error: false, loading: false, oversize: false });
++      })
++      .catch((err: unknown) => {
++        if (!controller.signal.aborted)
++          setState({ srcDoc: '', token: '', error: true, loading: false, oversize: err instanceof Error && err.message === 'file_too_large' });
++      });
++    return () => controller.abort();
++  }, [artifact.id, url]);
++  useEffect(() => {
++    const token = state.token;
++    if (!token) return;
++    const onMessage = (event: MessageEvent) => {
++      const frame = iframeRef.current?.contentWindow;
++      // The sandboxed srcdoc frame always posts from the opaque origin "null".
++      if (!frame || event.source !== frame || event.origin !== 'null') return;
++      if (!isOpenLinkMessage(event.data, token)) return;
++      const safeHref = resolveAllowedExternalLink(event.data.href, window.location.origin);
++      if (!safeHref) return;
++      // The click in the frame also activates this page; with "noopener" a successful
++      // open still returns null, so only a missing activation means the popup was blocked.
++      const activated = (navigator.userActivation as UserActivation | undefined)?.isActive;
++      const opened = window.open(safeHref, '_blank', 'noopener,noreferrer');
++      setBlockedExternalUrl(opened || activated ? null : safeHref);
++    };
++    window.addEventListener('message', onMessage);
++    return () => window.removeEventListener('message', onMessage);
++  }, [state.token]);
++  if (state.loading)
++    return (
++      <div className="flex min-h-[240px] items-center justify-center gap-2 text-sm text-text-muted" data-testid="artifact-text-preview-status" data-variant="loading">
++        <LoaderCircle className="animate-spin" size={16} />
++        {t('common.loading')}
++      </div>
++    );
++  if (state.error) return <Notice>{state.oversize ? t('artifacts.previewTooLarge') : t('artifacts.previewFailed')}</Notice>;
++  return (
++    <div className="flex h-full min-h-0 w-full flex-col">
++      {blockedExternalUrl ? (
++        <div
++          className="flex shrink-0 items-center gap-2 border-b border-border bg-secondary px-3 py-2 text-xs text-text"
++          role="status"
++          data-testid="artifact-html-blocked-link-banner"
++        >
++          <AlertCircle size={14} className="shrink-0 text-text-muted" />
++          <span className="shrink-0">{t('artifacts.externalLinkBlocked')}</span>
++          <span className="min-w-0 flex-1 truncate text-text-muted" title={blockedExternalUrl}>
++            {blockedExternalUrl}
++          </span>
++          <a
++            href={blockedExternalUrl}
++            target="_blank"
++            rel="noopener noreferrer"
++            className="inline-flex shrink-0 items-center gap-1 text-text-link hover:underline"
++            data-testid="artifact-html-open-blocked-link"
++            onClick={() => setBlockedExternalUrl(null)}
++          >
++            <ExternalLink size={13} />
++            {t('artifacts.openExternalLink')}
++          </a>
++          <button
++            type="button"
++            className="inline-flex shrink-0 items-center text-text-muted hover:text-text"
++            title={t('artifacts.dismissExternalLink')}
++            aria-label={t('artifacts.dismissExternalLink')}
++            data-testid="artifact-html-dismiss-blocked-link"
++            onClick={() => setBlockedExternalUrl(null)}
++          >
++            <X size={14} />
++          </button>
++        </div>
++      ) : null}
++      <div className="min-h-0 flex-1">
++        <iframe
++          ref={iframeRef}
++          title={artifact.name}
++          srcDoc={state.srcDoc}
++          sandbox={HTML_PREVIEW_SANDBOX}
++          className="block h-full min-h-full w-full border-0 bg-transparent"
++          data-testid="artifact-html-preview"
++        />
++      </div>
++    </div>
++  );
++}
++
+ export function FilePreview({
+   artifact,
+   onPresentationStructureInvalidChange,
+@@ -116,15 +241,7 @@ export function FilePreview({
+     case 'jsonl':
+       return <TextPreview artifact={artifact} kind={kind} />;
+     case 'html':
+-      return (
+-        <iframe
+-          title={artifact.name}
+-          src={url}
+-          sandbox={HTML_PREVIEW_SANDBOX}
+-          className="block h-full min-h-full w-full border-0 bg-transparent"
+-          data-testid="artifact-html-preview"
+-        />
+-      );
++      return <HtmlPreview artifact={artifact} url={url} />;
+     case 'image':
+       return (
+         <div className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden" data-testid="artifact-image-preview-frame">
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/htmlPreviewBridge.ts b/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/htmlPreviewBridge.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..59e49264223775db076c07eda2a0057b81a77133
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel/htmlPreviewBridge.ts
+@@ -0,0 +1,167 @@
++/**
++ * Host-opened external links for the sandboxed HTML artifact preview.
++ *
++ * The preview iframe keeps ``HTML_PREVIEW_SANDBOX`` (opaque origin, no escaping
++ * popups). A tab opened from inside the frame inherits that sandbox, so an
++ * intranet page opened from an artifact link cannot use its own cookies or
++ * submit an SSO login form. The preview document therefore asks the host page
++ * to open http(s) links instead; the host validates the request and opens the
++ * link as an ordinary, unsandboxed top-level tab without an opener.
++ */
++
++/**
++ * Same directives as the ``/file-api`` inline document policy. ``sandbox`` is
++ * not supported in a ``<meta>`` policy; the iframe ``sandbox`` attribute
++ * (``HTML_PREVIEW_SANDBOX``) supplies it, so both together match the header.
++ */
++export const HTML_PREVIEW_DOCUMENT_CSP =
++  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'";
++
++export const HTML_PREVIEW_OPEN_LINK_MESSAGE = 'jiuwenswarm:artifact-html-open-link';
++
++/** Clicks older than this no longer count as the reason for a ``window.open`` call. */
++const USER_CLICK_WINDOW_MS = 500;
++
++/**
++ * Accept only absolute http(s) URLs on another origin. Relative URLs are
++ * rejected rather than resolved, because the srcdoc document would resolve them
++ * against the host page and turn them into same-origin requests.
++ */
++export function resolveAllowedExternalLink(rawHref: string, hostOrigin: string): string | null {
++  let url: URL;
++  let host: string;
++  try {
++    url = new URL(rawHref);
++    host = new URL(hostOrigin).origin;
++  } catch {
++    return null;
++  }
++  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
++  if (url.origin === host) return null;
++  return url.href;
++}
++
++export function createPreviewBridgeToken(): string {
++  const cryptoApi = globalThis.crypto;
++  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID();
++  if (typeof cryptoApi?.getRandomValues === 'function') {
++    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
++    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
++  }
++  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
++}
++
++function scriptLiteral(value: string): string {
++  // JSON keeps the value a plain string; escaping "<" keeps "</script>" out of the inline script.
++  return JSON.stringify(value).replace(/</g, '\\u003c');
++}
++
++function bridgeScript(bridgeToken: string): string {
++  return `(function () {
++  var MESSAGE_TYPE = ${scriptLiteral(HTML_PREVIEW_OPEN_LINK_MESSAGE)};
++  var TOKEN = ${scriptLiteral(bridgeToken)};
++  var CLICK_WINDOW_MS = ${USER_CLICK_WINDOW_MS};
++  var XLINK_NS = 'http://www.w3.org/1999/xlink';
++  var UrlCtor = window.URL;
++  var host = window.parent;
++  var nativeOpen = window.open;
++  var lastTrustedClickAt = -Infinity;
++  if (document.currentScript) document.currentScript.remove();
++
++  function externalHref(raw) {
++    if (raw === null || raw === undefined) return null;
++    var text = String(raw).trim();
++    if (!text) return null;
++    var parsed;
++    try {
++      parsed = new UrlCtor(text);
++    } catch (error) {
++      return null;
++    }
++    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
++  }
++
++  function isAbsolute(text) {
++    try {
++      new UrlCtor(text);
++      return true;
++    } catch (error) {
++      return false;
++    }
++  }
++
++  function askHostToOpen(href) {
++    host.postMessage({ type: MESSAGE_TYPE, token: TOKEN, href: href }, '*');
++  }
++
++  function isPlainPrimaryClick(event) {
++    return !event.defaultPrevented && event.button === 0 &&
++      !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
++  }
++
++  function linkHref(event) {
++    var node = event.target;
++    if (node && node.nodeType !== 1) node = node.parentElement;
++    var anchor = node && typeof node.closest === 'function' ? node.closest('a') : null;
++    if (!anchor || anchor.hasAttribute('download')) return null;
++    var rawHref = anchor.getAttribute('href');
++    if (rawHref === null) rawHref = anchor.getAttributeNS(XLINK_NS, 'href');
++    return rawHref === null ? null : rawHref.trim();
++  }
++
++  document.addEventListener('click', function (event) {
++    if (event.isTrusted !== true) return;
++    lastTrustedClickAt = Date.now();
++    if (!isPlainPrimaryClick(event)) return;
++    var rawHref = linkHref(event);
++    if (!rawHref || rawHref.charAt(0) === '#') return;
++    var href = externalHref(rawHref);
++    if (!href) return;
++    event.preventDefault();
++    event.stopImmediatePropagation();
++    askHostToOpen(href);
++  }, true);
++
++  // A srcdoc document resolves relative URLs against the host page, so a native
++  // click on "#section" or "page.html" would load the host app inside the frame.
++  // Runs last so that the artifact's own link handlers still take precedence.
++  window.addEventListener('click', function (event) {
++    if (!isPlainPrimaryClick(event)) return;
++    var rawHref = linkHref(event);
++    if (rawHref === null) return;
++    if (rawHref.charAt(0) === '#') {
++      event.preventDefault();
++      location.hash = rawHref.slice(1);
++    } else if (!isAbsolute(rawHref)) {
++      event.preventDefault();
++    }
++  });
++
++  window.open = function (url) {
++    var href = Date.now() - lastTrustedClickAt <= CLICK_WINDOW_MS ? externalHref(url) : null;
++    if (!href) return nativeOpen.apply(window, arguments);
++    askHostToOpen(href);
++    return null;
++  };
++})();`;
++}
++
++function insertAt(source: string, index: number, value: string): string {
++  return source.slice(0, index) + value + source.slice(index);
++}
++
++/**
++ * Prepend the document policy and the link bridge to artifact HTML so both take
++ * effect before any artifact script runs. The original markup is kept as is.
++ */
++export function buildSandboxedHtmlPreviewDocument(rawHtml: string, bridgeToken: string): string {
++  const injection =
++    `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_DOCUMENT_CSP}">` +
++    `<script>${bridgeScript(bridgeToken)}</script>`;
++  const head = /<head(?=[\s/>])[^>]*>/i.exec(rawHtml);
++  if (head) return insertAt(rawHtml, head.index + head[0].length, injection);
++  const html = /<html(?=[\s/>])[^>]*>/i.exec(rawHtml);
++  if (html) return insertAt(rawHtml, html.index + html[0].length, `<head>${injection}</head>`);
++  const doctype = /^\s*<!doctype[^>]*>/i.exec(rawHtml);
++  return insertAt(rawHtml, doctype ? doctype[0].length : 0, `<head>${injection}</head>`);
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index b7156d32c717cfae919ba6cacdb93c368e272fac..96c8edf37a7c83f0fdb75f4cc2c2ef1a503773e7 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -2837,6 +2837,9 @@
+     "previewMissingPath": "No downloadable resource is available for this artifact preview",
+     "previewFailed": "Failed to load the file preview",
+     "previewTooLarge": "This file is too large to preview (over 10 MB). Please download it instead.",
++    "externalLinkBlocked": "The browser blocked opening this external link. Click to open it manually.",
++    "openExternalLink": "Open in new tab",
++    "dismissExternalLink": "Dismiss",
+     "docxPreviewFailed": "Failed to load the Word document preview",
+     "presentationPreviewFailed": "Failed to load the PowerPoint presentation preview",
+     "presentationLoadFailed": "Failed to download the PowerPoint presentation. Please try again.",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 295d4f4a3eb50b729bb402f664add133252a06f7..e95758855356ef3de03afbd9e384e7c0aea3ba63 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -2837,6 +2837,9 @@
+     "previewMissingPath": "当前产物没有可用于预览的下载资源",
+     "previewFailed": "文件预览加载失败",
+     "previewTooLarge": "文件过大，无法预览（超过 10 MB）。请下载后查看。",
++    "externalLinkBlocked": "浏览器已拦截外部链接跳转，请点击手动打开",
++    "openExternalLink": "在新标签页打开",
++    "dismissExternalLink": "关闭",
+     "docxPreviewFailed": "Word 文档预览加载失败",
+     "presentationPreviewFailed": "PowerPoint 演示文稿预览加载失败",
+     "presentationLoadFailed": "PowerPoint 演示文稿获取失败，请稍后重试",
+diff --git a/jiuwenswarm/channels/web/frontend/tests/artifactHtmlPreviewExternalLinks.test.mjs b/jiuwenswarm/channels/web/frontend/tests/artifactHtmlPreviewExternalLinks.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b90d99d1df78c72acfa1abc8e77d2a85e3a33356
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/artifactHtmlPreviewExternalLinks.test.mjs
+@@ -0,0 +1,323 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { act, createElement } from 'react';
++import { createRoot } from 'react-dom/client';
++import i18next from 'i18next';
++import { I18nextProvider } from 'react-i18next';
++import { JSDOM } from 'jsdom';
++
++import {
++  HTML_PREVIEW_DOCUMENT_CSP,
++  HTML_PREVIEW_OPEN_LINK_MESSAGE,
++  buildSandboxedHtmlPreviewDocument,
++  createPreviewBridgeToken,
++  resolveAllowedExternalLink,
++} from '../node_modules/.cache/artifact-html-preview-external-links/htmlPreviewBridge.mjs';
++import { FilePreview } from '../node_modules/.cache/artifact-html-preview-external-links/FilePreview.mjs';
++
++const HOST = 'https://swarm.example.net';
++const EXTERNAL = 'https://wiki.example.com/articles/42?from=preview#intro';
++const CSP_META = '<meta http-equiv="Content-Security-Policy"';
++
++// "<title>" + GBK bytes of "内部周报" + "</title>": a legacy-encoded artifact.
++const GBK_HTML = Uint8Array.from([
++  ...Buffer.from('<!doctype html><html><head><title>', 'ascii'),
++  0xc4, 0xda, 0xb2, 0xbf, 0xd6, 0xdc, 0xb1, 0xa8,
++  ...Buffer.from(`</title></head><body><a href="${EXTERNAL}">read</a></body></html>`, 'ascii'),
++]);
++
++test('only cross-origin absolute http(s) links may be opened by the host', () => {
++  assert.equal(resolveAllowedExternalLink('https://wiki.example.com/a?b=1#c', HOST), 'https://wiki.example.com/a?b=1#c');
++  assert.equal(resolveAllowedExternalLink('http://intranet.example.org', HOST), 'http://intranet.example.org/');
++  assert.equal(resolveAllowedExternalLink('https://swarm.example.net:8443/x', HOST), 'https://swarm.example.net:8443/x');
++  for (const href of [
++    'https://swarm.example.net/file-api/raw-file?path=a',
++    'HTTPS://SWARM.EXAMPLE.NET/settings',
++    'https://swarm.example.net:443/',
++    '/file-api/raw-file?path=a',
++    'docs/page.html',
++    '//wiki.example.com/a',
++    'javascript:alert(1)',
++    'data:text/html,<p>x</p>',
++    'blob:https://swarm.example.net/0f0e',
++    'file:///etc/hosts',
++    'ftp://files.example.com/a',
++    'https://',
++    '',
++  ]) {
++    assert.equal(resolveAllowedExternalLink(href, HOST), null, href);
++  }
++});
++
++test('bridge tokens are unique', () => {
++  const tokens = new Set(Array.from({ length: 20 }, () => createPreviewBridgeToken()));
++  assert.equal(tokens.size, 20);
++});
++
++function bridgeSegment(documentHtml) {
++  const start = documentHtml.indexOf(CSP_META);
++  const scriptOpen = documentHtml.indexOf('<script>', start);
++  const scriptClose = documentHtml.indexOf('</script>', scriptOpen);
++  return { start, scriptOpen, scriptClose, body: documentHtml.slice(scriptOpen + '<script>'.length, scriptClose) };
++}
++
++for (const [name, source] of [
++  ['a document with a head', '<!DOCTYPE html>\n<html lang="zh"><head data-x="1"><title>t</title><script>window.a = 1;</script></head><body>b</body></html>'],
++  ['an html element without a head', '<!doctype html><html lang="en"><script>window.a = 1;</script><body>b</body></html>'],
++  ['a plain fragment', '<script>window.a = 1;</script><p>fragment</p>'],
++  ['a doctype fragment', '<!doctype html>\n<script>window.a = 1;</script><p>fragment</p>'],
++]) {
++  test(`policy and bridge come before artifact scripts in ${name}`, () => {
++    const token = 'token-"</script>-x';
++    const built = buildSandboxedHtmlPreviewDocument(source, token);
++    const segment = bridgeSegment(built);
++    assert.ok(segment.start >= 0, built);
++    assert.ok(segment.scriptClose < built.indexOf('window.a = 1'), built);
++    assert.equal(built.replace(built.slice(segment.start, segment.scriptClose + '</script>'.length), '').replace(/<head><\/head>/, ''), source);
++    assert.ok(built.includes(`content="${HTML_PREVIEW_DOCUMENT_CSP}"`));
++    assert.ok(!segment.body.includes('</script'), 'the bridge must not close its own script element early');
++    assert.ok(segment.body.includes(JSON.stringify(HTML_PREVIEW_OPEN_LINK_MESSAGE)));
++    assert.doesNotThrow(() => new Function(segment.body));
++    if (/^<!doctype/i.test(source)) assert.match(built, /^<!doctype html>/i);
++  });
++}
++
++test('the document policy matches the file API policy without sandbox escapes', () => {
++  assert.equal(
++    HTML_PREVIEW_DOCUMENT_CSP,
++    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'",
++  );
++  const built = buildSandboxedHtmlPreviewDocument('<p>x</p>', 'abc');
++  for (const token of ['allow-same-origin', 'allow-popups-to-escape-sandbox', 'allow-forms', 'allow-top-navigation']) {
++    assert.ok(!built.includes(token), token);
++  }
++  assert.ok(!/<head[^>]*>[\s\S]*<head/i.test(built.replace('<head>', '')), 'only one head element is added');
++});
++
++function installGlobals(values) {
++  const previousDescriptors = new Map();
++  for (const [name, value] of Object.entries(values)) {
++    previousDescriptors.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
++    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
++  }
++  return () => {
++    for (const [name, descriptor] of previousDescriptors) {
++      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
++      else delete globalThis[name];
++    }
++  };
++}
++
++function createI18n() {
++  const instance = i18next.createInstance();
++  void instance.init({
++    lng: 'en',
++    fallbackLng: 'en',
++    initImmediate: false,
++    showSupportNotice: false,
++    resources: {
++      en: {
++        translation: {
++          common: { loading: 'Loading' },
++          artifacts: {
++            previewFailed: 'Preview failed',
++            previewTooLarge: 'Too large',
++            externalLinkBlocked: 'Link blocked',
++            openExternalLink: 'Open in new tab',
++            dismissExternalLink: 'Dismiss',
++          },
++        },
++      },
++    },
++  });
++  return instance;
++}
++
++async function settle(rounds = 20) {
++  for (let index = 0; index < rounds; index += 1) {
++    await act(async () => {
++      await new Promise(resolve => setTimeout(resolve, 0));
++    });
++  }
++}
++
++async function renderHtmlPreview({ body, status = 200 }) {
++  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${HOST}/chat` });
++  const restoreGlobals = installGlobals({
++    Event: dom.window.Event,
++    HTMLElement: dom.window.HTMLElement,
++    IS_REACT_ACT_ENVIRONMENT: true,
++    Node: dom.window.Node,
++    document: dom.window.document,
++    navigator: dom.window.navigator,
++    window: dom.window,
++  });
++  const originalFetch = globalThis.fetch;
++  const requests = [];
++  globalThis.fetch = async (input, init) => {
++    requests.push({ url: String(input), cache: init?.cache });
++    return new Response(body, { status, headers: { 'Content-Type': 'text/html' } });
++  };
++  const opened = [];
++  let openResult = {};
++  dom.window.open = (...args) => {
++    opened.push(args);
++    return openResult;
++  };
++  const container = dom.window.document.querySelector('#root');
++  let root;
++  await act(async () => {
++    root = createRoot(container);
++    root.render(createElement(
++      I18nextProvider,
++      { i18n: createI18n() },
++      createElement(FilePreview, {
++        artifact: { id: 'wiki', name: 'wiki.html', mimeType: 'text/html', downloadUrl: '/file-api/download?token=wiki' },
++      }),
++    ));
++  });
++  await settle();
++  const iframe = container.querySelector('[data-testid="artifact-html-preview"]');
++  const tokenMatch = iframe?.getAttribute('srcdoc')?.match(/var TOKEN = "([^"]+)"/);
++  return {
++    dom,
++    container,
++    iframe,
++    requests,
++    opened,
++    token: tokenMatch?.[1],
++    setOpenResult(value) {
++      openResult = value;
++    },
++    async post(data, { origin = 'null', source = iframe.contentWindow } = {}) {
++      await act(async () => {
++        dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, origin, source }));
++      });
++    },
++    async cleanup() {
++      if (root) await act(async () => root.unmount());
++      globalThis.fetch = originalFetch;
++      restoreGlobals();
++      dom.window.close();
++    },
++  };
++}
++
++test('html artifacts are fetched and rendered as a sandboxed srcdoc frame', async () => {
++  for (const body of [GBK_HTML, new TextEncoder().encode('<html><head><title>内部周报</title></head><body>ok</body></html>')]) {
++    const view = await renderHtmlPreview({ body });
++    try {
++      assert.deepEqual(view.requests, [{ url: '/file-api/download?token=wiki&inline=1', cache: 'no-store' }]);
++      assert.ok(view.iframe, view.container.textContent ?? '');
++      assert.equal(view.iframe.getAttribute('sandbox'), 'allow-scripts allow-popups');
++      assert.equal(view.iframe.hasAttribute('src'), false);
++      const srcdoc = view.iframe.getAttribute('srcdoc');
++      assert.ok(srcdoc.includes('<title>内部周报</title>'), srcdoc);
++      assert.ok(srcdoc.indexOf(CSP_META) < srcdoc.indexOf('<title>'));
++      assert.match(view.token ?? '', /^[\w-]{16,}$/);
++    } finally {
++      await view.cleanup();
++    }
++  }
++});
++
++test('failed and oversized html downloads show a notice instead of a frame', async () => {
++  for (const [options, message] of [
++    [{ body: 'nope', status: 500 }, 'Preview failed'],
++    [{ body: 'nope', status: 413 }, 'Too large'],
++    [{ body: new Uint8Array(10 * 1024 * 1024 + 1) }, 'Too large'],
++  ]) {
++    const view = await renderHtmlPreview(options);
++    try {
++      assert.equal(view.iframe, null);
++      assert.equal(view.container.querySelector('[data-testid="artifact-preview-notice"]')?.textContent, message);
++    } finally {
++      await view.cleanup();
++    }
++  }
++});
++
++test('the host opens a validated link requested by its own preview frame', async () => {
++  const view = await renderHtmlPreview({ body: '<a href="https://wiki.example.com/">x</a>' });
++  try {
++    await view.post({ type: HTML_PREVIEW_OPEN_LINK_MESSAGE, token: view.token, href: EXTERNAL });
++    assert.deepEqual(view.opened, [[EXTERNAL, '_blank', 'noopener,noreferrer']]);
++    assert.equal(view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]'), null);
++  } finally {
++    await view.cleanup();
++  }
++});
++
++test('forged or unsafe link requests are ignored', async () => {
++  const view = await renderHtmlPreview({ body: '<p>x</p>' });
++  try {
++    const valid = { type: HTML_PREVIEW_OPEN_LINK_MESSAGE, token: view.token, href: EXTERNAL };
++    const otherFrame = view.dom.window.document.createElement('iframe');
++    view.dom.window.document.body.append(otherFrame);
++    await view.post({ ...valid, token: 'wrong-token' });
++    await view.post(valid, { origin: HOST });
++    await view.post(valid, { origin: 'https://wiki.example.com' });
++    await view.post(valid, { source: otherFrame.contentWindow });
++    await view.post(valid, { source: null });
++    await view.post({ ...valid, href: `${HOST}/settings` });
++    await view.post({ ...valid, href: '/settings' });
++    await view.post({ ...valid, href: 'javascript:alert(1)' });
++    await view.post({ ...valid, href: 'data:text/html,x' });
++    await view.post({ ...valid, type: 'other' });
++    await view.post({ ...valid, href: 42 });
++    await view.post(JSON.stringify(valid));
++    assert.deepEqual(view.opened, []);
++  } finally {
++    await view.cleanup();
++  }
++});
++
++test('a blocked popup offers a manual link that can be opened or dismissed', async () => {
++  const view = await renderHtmlPreview({ body: '<p>x</p>' });
++  try {
++    view.setOpenResult(null);
++    const message = { type: HTML_PREVIEW_OPEN_LINK_MESSAGE, token: view.token, href: EXTERNAL };
++    await view.post(message);
++    const banner = view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]');
++    assert.ok(banner);
++    assert.ok(banner.textContent.includes('Link blocked'));
++    assert.ok(banner.querySelector(`[title="${EXTERNAL}"]`));
++    const link = view.container.querySelector('[data-testid="artifact-html-open-blocked-link"]');
++    assert.equal(link.getAttribute('href'), EXTERNAL);
++    assert.equal(link.getAttribute('target'), '_blank');
++    assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
++    // JSDOM cannot navigate; React's root listener still runs before this one.
++    view.container.addEventListener('click', event => event.preventDefault());
++    await act(async () => {
++      link.dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
++    });
++    assert.equal(view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]'), null);
++
++    await view.post(message);
++    const dismiss = view.container.querySelector('[data-testid="artifact-html-dismiss-blocked-link"]');
++    assert.ok(dismiss);
++    await act(async () => {
++      dismiss.dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
++    });
++    assert.equal(view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]'), null);
++  } finally {
++    await view.cleanup();
++  }
++});
++
++test('a null result after user activation is a noopener open, not a blocked popup', async () => {
++  const view = await renderHtmlPreview({ body: '<p>x</p>' });
++  try {
++    view.setOpenResult(null);
++    Object.defineProperty(view.dom.window.navigator, 'userActivation', { configurable: true, value: { isActive: true } });
++    await view.post({ type: HTML_PREVIEW_OPEN_LINK_MESSAGE, token: view.token, href: EXTERNAL });
++    assert.equal(view.opened.length, 1);
++    assert.equal(view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]'), null);
++
++    Object.defineProperty(view.dom.window.navigator, 'userActivation', { configurable: true, value: { isActive: false } });
++    await view.post({ type: HTML_PREVIEW_OPEN_LINK_MESSAGE, token: view.token, href: EXTERNAL });
++    assert.ok(view.container.querySelector('[data-testid="artifact-html-blocked-link-banner"]'));
++  } finally {
++    await view.cleanup();
++  }
++});
