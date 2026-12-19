@@ -112,26 +112,30 @@ def initialize_manager(app, settings, platform, model):
     private_write(directory / "manager.ready", group + "\n")
 
 
-def connect_skill_source(app, settings, platform, log):
-    """Offer the managed SkillHub on the default assistant once; the administrator owns it afterwards."""
+HUB_SOURCE_MARKERS = {"skill": "skill-source.ready", "connector": "connector-source.ready"}
+
+
+def connect_hub_sources(app, settings, platform, log):
+    """Offer each managed SkillHub catalog on the default assistant once; the administrator owns it afterwards."""
     directory = settings / "enterprise"
-    marker = directory / "skill-source.ready"
-    if marker.exists() or "skillhub" not in platform.get("networks", {}):
+    pending = [kind for kind, name in HUB_SOURCE_MARKERS.items() if not (directory / name).exists()]
+    if not pending or "skillhub" not in platform.get("networks", {}):
         return
     script = (NATIVE / "seed.py").read_text(encoding="utf-8")
+    state = "1\n"
     try:
         token = _admin_token(app, directory, script, organization(settings), employee.local_user_enabled())
         run(*app, "exec", "-T", "manager", "python", "-c", script,
-            data=json.dumps({"phase": "skills", "access_token": token}).encode())
+            data=json.dumps({"phase": "sources", "kinds": pending, "access_token": token}).encode())
     except (subprocess.SubprocessError, OSError, KeyError, ValueError):
         if not (directory / "access.ready").exists():
             raise
         # The initial admin password may have changed since installation. Try once, never lock the account.
-        log.warning("Enterprise skill source not configured automatically; add it in Manager "
+        log.warning("Enterprise marketplace sources not configured automatically; add them in Manager "
                     "as described in private-hub/README.md.")
-        private_write(marker, "manual\n")
-        return
-    private_write(marker, "1\n")
+        state = "manual\n"
+    for kind in pending:
+        private_write(directory / HUB_SOURCE_MARKERS[kind], state)
 
 
 def verify_first_access(settings, user_url, timeout):

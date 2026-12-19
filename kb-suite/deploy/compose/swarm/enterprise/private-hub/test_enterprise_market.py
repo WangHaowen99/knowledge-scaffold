@@ -25,6 +25,36 @@ def bundle(plugin=False):
     return data.getvalue()
 
 
+def archive(files):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as package:
+        for name, content in files.items():
+            package.writestr(name, content if isinstance(content, str) else json.dumps(content))
+    return data.getvalue()
+
+
+SUMMARY = {'version': '1.0.0', 'description': 'Example asset'}
+APP_YAML = ('name: example-app\nversion: 1.0.0\ndisplay_name: Example App\ndescription: Example application\n'
+            'runtime:\n  type: app\nmetadata:\n  author: example\n  app:\n    requires_project: false\n'
+            '    permissions: []\n')
+APP_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Example App</title>'
+            '<meta name="application-version" content="1.0.0" /></head><body><main id="app"></main></body></html>\n')
+# Bare manifests are wrapped by the Hub; apps use its market layout: <top>/plugin.yaml and <top>/<name>/.
+ASSETS = {
+    'agent-mcp': {'manifest.json': {**SUMMARY, 'package_type': 'mcp', 'id': 'example-connector',
+                                    'name': 'example-connector',
+                                    'integration': {'type': 'remote-mcp', 'file': 'mcp.json'}},
+                  'mcp.json': {'mcpServers': {'example': {'url': 'https://example.com/mcp'}}}},
+    'agent-template': {'manifest.json': {**SUMMARY, 'package_type': 'agent_template', 'name': 'example-expert',
+                                         'persona': {'dir': 'persona'}},
+                       'persona/persona.md': '# Persona\n\nAnswer with the requested facts.\n'},
+    'agent-group': {'manifest.json': {**SUMMARY, 'package_type': 'agent_group', 'name': 'example-team',
+                                      'instruction': 'The leader assigns each task to the analyst.',
+                                      'agents': ['leader', 'analyst']}},
+    'app': {'example-app/plugin.yaml': APP_YAML, 'example-app/example-app/index.html': APP_PAGE},
+}
+
+
 class MarketTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=market.app),
@@ -79,6 +109,24 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
         result = await self.submit()
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()['plugin_type'], 'agent-plugin')
+
+    async def test_connector_expert_team_and_app_preview(self):
+        for kind, files in ASSETS.items():
+            with self.subTest(kind=kind):
+                self.file = {'file': ('example-asset.zip', archive(files))}
+                result = await self.submit()
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()['plugin_type'], kind)
+
+    async def test_system_plugin_is_rejected(self):
+        # A system plugin extends the shared AgentServer process, so it never enters the enterprise catalog.
+        self.file = {'file': ('example-extension.zip', archive({'manifest.json': {
+            'package_type': 'extension', 'schemaVersion': 1,
+            'package': {'id': 'example-extension', 'version': '1.0.0', 'domain': 'agentserver'},
+            'display': {'name': {'en': 'Example'}, 'description': {'en': 'Example'}}, 'extensions': [],
+        }}))}
+        result = await self.submit()
+        self.assertEqual(result.status_code, 400, result.text)
 
     async def test_changed_file_or_actor_needs_preview(self):
         digest = (await self.submit()).json()['digest']
