@@ -1,0 +1,97 @@
+diff --git a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+index f13998f..e768a05 100644
+--- a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
++++ b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+@@ -59,11 +59,19 @@ class IdentityFederationService:
+         self._handler = handler
+         self._settings = settings
+         self._system_context = SystemContext(db=handler)
+-        self._store = IdentityCenterFederatedIdentityStore(handler)
++        direct_ids = frozenset(
++            registration.connection.connection_id for registration in registrations
++            if registration.provider_type == "oauth2_userinfo"
++            and registration.options.user_id_strategy == "external_subject"
++        )
++        self._store = IdentityCenterFederatedIdentityStore(handler, direct_ids=direct_ids)
+         self._connections = {
+             registration.connection.connection_id: registration
+             for registration in registrations
+         }
++        self.federation_only = settings.federation_only
++        if self.federation_only and not any(self.surface(key) == "user" for key in self._connections):
++            raise ValueError("Federation-only mode requires an employee login connection")
+         self._coordinators = {
+             registration.connection.connection_id: FederationCoordinator(
+                 provider=registration.provider,
+diff --git a/applications/manager/identity_center/src/identity_center/core/federation/store.py b/applications/manager/identity_center/src/identity_center/core/federation/store.py
+index 0359deb..685d582 100644
+--- a/applications/manager/identity_center/src/identity_center/core/federation/store.py
++++ b/applications/manager/identity_center/src/identity_center/core/federation/store.py
+@@ -34,7 +34,10 @@ from identity_center.models.identity_models import (
+ class IdentityCenterFederatedIdentityStore(FederatedIdentityStore):
+     """Map an external subject to local user/org rows in one DB transaction."""
+ 
+-    def __init__(self, handler: SQLAlchemyHandler) -> None:
++    def __init__(
++        self, handler: SQLAlchemyHandler, *, direct_ids: frozenset[str] = frozenset()
++    ) -> None:
++        self._direct_ids = direct_ids
+         if not callable(getattr(handler, "session_factory", None)):
+             raise TypeError("federated identity store requires a SQLAlchemy DB handler")
+         self._handler = handler
+@@ -168,8 +171,15 @@ class IdentityCenterFederatedIdentityStore(FederatedIdentityStore):
+                     external_subject=identity.external_subject,
+                 )
+             now = utc_now()
++            direct = connection.connection_id in self._direct_ids
+             if identity_row is None:
+-                user_id = f"fuser_{uuid4().hex}"
++                user_id = identity.external_subject if direct else f"fuser_{uuid4().hex}"
++                if direct:
++                    existing = await _one_mapping(
++                        session, select(self._users.c.user_id).where(self._users.c.user_id == user_id)
++                    )
++                    if existing is not None:
++                        raise FederationBindingError("External identifier already in use")
+                 await session.execute(
+                     insert(self._users).values(
+                         user_id=user_id,
+@@ -204,6 +214,8 @@ class IdentityCenterFederatedIdentityStore(FederatedIdentityStore):
+                 )
+             else:
+                 user_id = str(identity_row["user_id"])
++                if direct and user_id != identity.external_subject:
++                    raise FederationBindingError("Existing binding uses a different platform user ID")
+                 user_row = await _one_mapping(
+                     session,
+                     select(self._users).where(self._users.c.user_id == user_id),
+diff --git a/applications/manager/identity_center/src/identity_center/infrastructure/config.py b/applications/manager/identity_center/src/identity_center/infrastructure/config.py
+index 55db784..548dd80 100644
+--- a/applications/manager/identity_center/src/identity_center/infrastructure/config.py
++++ b/applications/manager/identity_center/src/identity_center/infrastructure/config.py
+@@ -93,6 +93,7 @@ class Settings(BaseSettings):
+     def federation_oidc_name(self) -> str:
+         return "Keycloak"
+ 
++    federation_only: bool = Field(default=False, validation_alias="IDENTITY_FEDERATION_ONLY")
+     federation_demo_enabled: bool = Field(
+         default=False,
+         validation_alias="IDENTITY_FEDERATION_DEMO_ENABLED",
+diff --git a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+index bff3aed..f9e33e2 100644
+--- a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
++++ b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+@@ -51,9 +51,10 @@ async def token(
+ 
+     （Swagger 右上角 Authorize 即调用此端点。）
+     """
+-    result = await IdentityAuthService(handler).login(
+-        form.username, form.password, surface=login_surface(request, surface) or "manager",
+-    )
++    target = login_surface(request, surface) or "manager"
++    if target == "user" and request.app.state.federation_service.federation_only:
++        raise HTTPException(status_code=403, detail="enterprise login required")
++    result = await IdentityAuthService(handler).login(form.username, form.password, surface=target)
+     if isinstance(result, str):
+         _raise(result)
+     return TokenResponse(**{k: result[k] for k in ("access_token", "token_type", "expires_in", "refresh_token")})

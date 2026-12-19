@@ -32,7 +32,10 @@ test -d /root/.m2/repository/com/openjiuwen/agent-core-ext-react-rails \
   || { echo "agent-core-ext-react-rails missing in kbs-m2: run ./kbsuite.sh build-da first" >&2; exit 1; }
 $M -N -f agent-solution/pom.xml install
 $M -f agent-solution/common/agents/loop-forest/pom.xml install -DskipTests
-$M -f lf-service/pom.xml package
+# Use the exact module just built, even when the solution branch bumps its revision.
+version=$(sed -n 's/^version=//p' agent-solution/common/agents/loop-forest/target/maven-archiver/pom.properties)
+test -n "$version" || { echo "Missing Loop Forest artifact version" >&2; exit 1; }
+$M -f lf-service/pom.xml package "-Dloop-forest.version=$version"
 SH
 mount_work="$(docker_host_path "$WORK")"
 MSYS_NO_PATHCONV=1 docker run --rm -m "${LF_BUILD_MEMORY:-3g}" -e MAVEN_OPTS="${LF_MAVEN_OPTS:--Xmx1536m}" \

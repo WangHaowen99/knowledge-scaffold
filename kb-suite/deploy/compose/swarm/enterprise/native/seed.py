@@ -91,15 +91,15 @@ def templates(admin, model):
     return agent, runtime
 
 
-def initialize_identity(password):
+def initialize_identity(password, group=GROUP, local_user=True):
     admin = Admin(IDENTITY)
     reply = admin.wait_for("/auth/token?surface=manager", {"username": "admin", "password": password})
     token = reply.get("access_token")
     if not token:
         raise ValueError("Identity did not return an access token")
     admin.headers["Authorization"] = "Bearer " + token
-    admin.ensure("/orgs/", {"group_id": GROUP, "display_name": "WorkSwarm"}, "group_id")
-    admin.call(f"/orgs/{GROUP}/members", {"user_ids": ["admin", "user1"]})
+    admin.ensure("/orgs/", {"group_id": group, "display_name": "WorkSwarm"}, "group_id")
+    admin.call(f"/orgs/{group}/members", {"user_ids": ["admin", "user1"] if local_user else ["admin"]})
     return token
 
 
@@ -113,20 +113,26 @@ def install(model):
         "runtime_host": "https://runtime-disabled.invalid", "namespace": "default",
     }, "cluster_id")
     if model["phase"] == "grant":
-        grant_resources(admin, agent, runtime)
+        grant_resources(admin, agent, runtime, model.get("organization_id", GROUP), model.get("local_user", True))
 
 
-def grant_resources(admin, agent, runtime):
-    for kind, field, ids in (("users", "user_ids", ["admin", "user1"]), ("orgs", "group_ids", [GROUP])):
+def grant_resources(admin, agent, runtime, group=GROUP, local_user=True):
+    grants = [("orgs", "group_ids", [group])]
+    if local_user:
+        grants.insert(0, ("users", "user_ids", ["admin", "user1"]))
+    for kind, field, ids in grants:
         path = f"{INSTANCE}/{kind}"
         existing = admin.call(path)[field]
         missing = [item for item in ids if item not in existing]
         if missing:
             admin.call(path, {"ids": missing})
     for kind, ref in (("service", runtime), ("agent", agent)):
+        rules = [f'group_id in ({json.dumps(group)})']
+        if local_user:
+            rules.insert(0, 'user_id in ("user1", "admin")')
         admin.ensure(f"{INSTANCE}/{kind}-resources", {
             "ref_template_id": ref, "resource_id": f"compose-{kind}", "resource_name": f"WorkSwarm {kind}",
-            "match_exprs": [['user_id in ("user1", "admin")']],
+            "match_exprs": [rules],
         }, "resource_id")
 
 
@@ -135,7 +141,9 @@ if __name__ == "__main__":
         payload = json.load(sys.stdin)
         if payload.get("phase") == "identity":
             # Private pipe captured by the launcher, never the user's terminal.
-            json.dump(initialize_identity(payload["password"]), sys.stdout)
+            token = initialize_identity(payload["password"], payload.get("organization_id", GROUP),
+                                        payload.get("local_user", True))
+            json.dump(token, sys.stdout)
         else:
             install(payload)
     except HTTPError as error:

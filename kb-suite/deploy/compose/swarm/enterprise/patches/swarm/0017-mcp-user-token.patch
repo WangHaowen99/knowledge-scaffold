@@ -1,0 +1,461 @@
+diff --git a/jiuwenswarm/common/employee_mcp.py b/jiuwenswarm/common/employee_mcp.py
+new file mode 100644
+index 0000000..e8eddc3
+--- /dev/null
++++ b/jiuwenswarm/common/employee_mcp.py
+@@ -0,0 +1,119 @@
++"""Forward employee OAuth authorization only to a live, Manager-approved remote MCP."""
++
++from __future__ import annotations
++
++import contextvars
++import re
++from typing import Any
++from urllib.parse import urlsplit
++
++import httpx
++
++
++Endpoint = tuple[str, str]
++FORWARD_USER = "forward_user_token"
++_REMOTE = {"sse", "http", "streamable-http", "streamable_http"}
++_RESERVED = {"authorization", "x-actor-token", "x-user-token", "host"}
++ENDPOINTS: contextvars.ContextVar[frozenset[Endpoint]] = contextvars.ContextVar(
++    "managed_employee_mcp_endpoints", default=frozenset(),
++)
++CONNECT_ENDPOINT: contextvars.ContextVar[Endpoint | None] = contextvars.ContextVar(
++    "employee_mcp_connection", default=None,
++)
++
++
++def valid_entry(entry: dict[str, Any]) -> bool:
++    """Do not let a placeholder, alternate host or static credential select the recipient."""
++    if str(entry.get("transport") or "").strip().lower() not in _REMOTE:
++        return False
++    if str(entry.get("dynamic_token_url") or "").strip() or entry.get("server_tls_verify", True) is not True:
++        return False
++    for field in ("headers", "auth_headers"):
++        headers = entry.get(field) or {}
++        if not isinstance(headers, dict) or any(str(k).strip().lower() in _RESERVED for k in headers):
++            return False
++    url = str(entry.get("url") or "").strip()
++    if re.search(r"[{}\\#\s\x00-\x1f\x7f]", url):
++        return False
++    try:
++        target = urlsplit(url)
++        if target.username is not None or target.port == 0:
++            return False
++        return target.scheme in {"http", "https"} and bool(target.hostname)
++    except ValueError:
++        return False
++
++
++def policy_endpoints(policy: Any) -> frozenset[Endpoint]:
++    """Read only Manager entities, before optional user connectors are merged."""
++    by_name = {}
++    for row in getattr(policy, "mcp", None) or ():
++        if not isinstance(row, dict) or row.get("enabled", True) is not True:
++            continue
++        entry = row.get("mcp_entry")
++        if not isinstance(entry, dict):
++            continue
++        name = str(entry.get("name") or "").strip()
++        if name:
++            by_name[name] = entry
++    approved = set()
++    for name, entry in by_name.items():
++        if entry.get(FORWARD_USER) is True and valid_entry(entry):
++            approved.add((name, str(entry["url"]).strip()))
++    return frozenset(approved)
++
++
++def bind_policy(policy: Any) -> None:
++    ENDPOINTS.set(policy_endpoints(policy))
++
++
++def managed_name(name: str) -> bool:
++    """Resolve a managed employee connector from the template, never a local namesake."""
++    return any(endpoint_name == name for endpoint_name, _ in ENDPOINTS.get())
++
++
++def endpoint(cfg: Any) -> Endpoint | None:
++    if (getattr(cfg, "params", None) or {}).get(FORWARD_USER) is True:
++        return cfg.server_name, cfg.server_path
++    return None
++
++
++def authorization(target: Endpoint, user: str) -> str:
++    """Recheck the target in the sending task. A pooled connection is not permission."""
++    from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_source
++
++    source = team_mcp_turn_source()
++    if source is None:
++        allowed = ENDPOINTS.get()
++    else:
++        turn = source()
++        if turn is None:
++            return ""
++        allowed, user = turn.employee_endpoints, turn.user
++    if target not in allowed or not re.fullmatch(r"Bearer [!-~]+", user or "", re.IGNORECASE):
++        return ""
++    return user
++
++
++def apply_authorization(request: httpx.Request, target: Endpoint, user: str) -> None:
++    # SSE announces its message endpoint during the handshake. Never follow it to another origin.
++    expected = httpx.URL(target[1])
++    actual = request.url
++    if not user or (actual.scheme, actual.host, actual.port) != (expected.scheme, expected.host, expected.port):
++        raise PermissionError("Employee identity or permitted MCP destination unavailable")
++    for key in ("X-Actor-Token", "X-User-Token"):
++        request.headers.pop(key, None)
++    request.headers["Authorization"] = user
++
++
++def changed_connections(adapter: Any, names: set[str]) -> set[str]:
++    """Reconnect selected presets when Manager changes their target or identity mode."""
++    registered = getattr(adapter, "_registered_mcp_servers", None) or {}
++    before = {cfg.server_name: endpoint(cfg) for cfg in registered.values()}
++    after = dict(ENDPOINTS.get())
++    changed = set()
++    for name in names:
++        current = (name, after[name]) if name in after else None
++        if before.get(name) != current:
++            changed.add(name)
++    return changed
+diff --git a/jiuwenswarm/common/mcp_config.py b/jiuwenswarm/common/mcp_config.py
+index 70d72dc..1ba78d4 100644
+--- a/jiuwenswarm/common/mcp_config.py
++++ b/jiuwenswarm/common/mcp_config.py
+@@ -18,6 +18,7 @@ from urllib.parse import urlparse
+ from openjiuwen.core.common.logging import logger
+ from openjiuwen.core.foundation.tool import McpServerConfig
+
++from jiuwenswarm.common import employee_mcp
+ from jiuwenswarm.common.config import coerce_config_bool, get_mcp_server_config
+ from jiuwenswarm.common.external_providers import provider
+ from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
+@@ -225,7 +226,7 @@ def build_mcp_server_config(
+         "client_type": transport,
+     }
+     explicit_server_id = str(entry.get("server_id", "") or "").strip()
+-    if explicit_server_id:
++    if explicit_server_id and entry.get(employee_mcp.FORWARD_USER) is not True:
+         payload["server_id"] = explicit_server_id
+
+     if transport == "stdio":
+@@ -282,6 +283,11 @@ def build_mcp_server_config(
+         timeout_s = entry.get("timeout_s")
+         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
+             params["timeout_s"] = int(timeout_s)
++        if entry.get(employee_mcp.FORWARD_USER) is True:
++            if not employee_mcp.valid_entry(entry):
++                return None
++            # Part of the connection fingerprint. No employee token is stored in the config.
++            params[employee_mcp.FORWARD_USER] = True
+         if entry.get("server_tls_verify") is False:
+             params["server_tls_verify"] = False
+         # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
+@@ -603,7 +609,15 @@ async def preflight_mcp_server_reachable(
+     if team_gateway is not None:
+         dynamic_token_url = team_gateway.token_url
+         ssl_verify = team_gateway.ssl_verify
+-    if dynamic_token_url:
++    employee_target = employee_mcp.endpoint(cfg)
++    if employee_target is not None:
++        from jiuwenswarm.common.mcp_dynamic_token_patch import _current_user_authorization
++
++        user = employee_mcp.authorization(employee_target, _current_user_authorization())
++        if not user or dynamic_token_url or url != employee_target[1]:
++            return False, "auth rejected (employee identity or approved endpoint unavailable)"
++        headers["Authorization"] = user
++    elif dynamic_token_url:
+         # 动态 token（mcp_dynamic_token_patch）：先实时取一次凭证并入探活头。
+         # 取不到不阻断：动态头置空照常探活（与运行时语义一致），网关响应决定
+         # 可达性；token 服务自身的不可达不会让网关被误判为不可注册。
+diff --git a/jiuwenswarm/common/mcp_dynamic_token_patch.py b/jiuwenswarm/common/mcp_dynamic_token_patch.py
+index 83ed9ff..bbb7760 100644
+--- a/jiuwenswarm/common/mcp_dynamic_token_patch.py
++++ b/jiuwenswarm/common/mcp_dynamic_token_patch.py
+@@ -114,6 +114,7 @@ from typing import Any, AsyncGenerator
+ import httpx
+ from openjiuwen.core.foundation.tool.auth.auth import ToolAuthResult
+
++from jiuwenswarm.common import employee_mcp
+ from jiuwenswarm.common.team_mcp_auth import (
+     TeamGateway, current_team_mcp_turn, team_mcp_turn_source, team_mcp_worker,
+ )
+@@ -254,6 +255,10 @@ def extract_dispatched_credentials(enterprise: Any) -> dict[str, str] | None:
+
+ def apply_dispatched_credentials(enterprise: Any) -> None:
+     """Replace credentials from the private Agent registration field, or clear them."""
++    employee_mcp.bind_policy(enterprise)
++    if employee_mcp.ENDPOINTS.get():
++        # A detail card can list tools before the first chat initializes the Agent.
++        apply_mcp_dynamic_token_patch()
+     credentials = extract_dispatched_credentials(enterprise)
+     if credentials is None and getattr(enterprise, "agent_client_credentials", None) is not None:
+         logger.warning(
+@@ -414,6 +419,7 @@ class _ClientRoute:
+     name: str
+     url: str = field(repr=False)
+     gateway: TeamGateway | None = None
++    employee_target: employee_mcp.Endpoint | None = field(default=None, repr=False)
+
+
+ _CLIENT_ROUTES: weakref.WeakKeyDictionary[Any, _ClientRoute] = weakref.WeakKeyDictionary()
+@@ -478,6 +484,8 @@ class _TurnTokenTaggingStream:
+         return self._provider.server_id
+
+     async def send(self, item: Any) -> None:
++        if isinstance(self._provider, DynamicTokenProvider):
++            self._provider.check_employee_request()
+         try:
+             root = getattr(getattr(item, "message", None), "root", None)
+             method = getattr(root, "method", None)
+@@ -620,7 +628,9 @@ def _patch_sdk_session_tagging() -> None:
+         def init_client(client: McpClient, config: McpServerConfig) -> None:
+             client_init(client, config)
+             if isinstance(client, (SseClient, StreamableHttpClient)):
+-                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path)
++                _CLIENT_ROUTES[client] = _ClientRoute(
++                    config.server_name, config.server_path, employee_target=employee_mcp.endpoint(config),
++                )
+
+         setattr(init_client, _TURN_TOKEN_TAGGED_ATTR, True)
+         McpClient.__init__ = init_client
+@@ -691,7 +701,7 @@ def _patch_sdk_session_tagging() -> None:
+             actor = read_instance_credentials()
+             source = team_mcp_turn_source()
+             turn = source() if source is not None else None
+-            route = _CLIENT_ROUTES.get(self) if source is not None else None
++            route = _CLIENT_ROUTES.get(self)
+             gateway = turn.gateway(route.name, route.url) if turn is not None and route is not None else None
+             if gateway is not None:
+                 route.gateway = gateway
+@@ -701,14 +711,20 @@ def _patch_sdk_session_tagging() -> None:
+                 gateway = route.gateway if route is not None else None
+                 captured, actor = "", None
+
++            employee_policy = employee_mcp.ENDPOINTS.get()
++
+             async def _run() -> Any:
+                 pending = _CONNECT_USER_TOKEN.set(captured)
+                 actor_token = _DISPATCHED_CREDENTIALS.set(actor)
+                 gateway_token = _CONNECT_TEAM_GATEWAY.set(gateway)
++                employee = employee_mcp.CONNECT_ENDPOINT.set(route.employee_target if route else None)
++                scope = employee_mcp.ENDPOINTS.set(employee_policy)
+                 try:
+                     with team_mcp_worker(source):
+                         return await cmd()
+                 finally:
++                    employee_mcp.ENDPOINTS.reset(scope)
++                    employee_mcp.CONNECT_ENDPOINT.reset(employee)
+                     _CONNECT_TEAM_GATEWAY.reset(gateway_token)
+                     _DISPATCHED_CREDENTIALS.reset(actor_token)
+                     _CONNECT_USER_TOKEN.reset(pending)
+@@ -987,6 +1003,7 @@ class DynamicTokenProvider(httpx.Auth):
+         ssl_verify: bool = True,
+         team_gateway: TeamGateway | None = None,
+     ) -> None:
++        self._employee_target = employee_mcp.CONNECT_ENDPOINT.get()
+         self._team_gateway = team_gateway
+         self.headers = dict(auth_headers or {})
+         self.query_params = dict(auth_query_params or {})
+@@ -1066,7 +1083,14 @@ class DynamicTokenProvider(httpx.Auth):
+     # 逐轮用户令牌登记表（按连接内聚；写流代理发送侧调用，本类出网消费）
+     # ------------------------------------------------------------------
+
++    def check_employee_request(self) -> None:
++        # Reject a missing or revoked employee identity before queueing a tool call.
++        if self._employee_target is not None and not self._sender_authorization(_effective_send_authorization()).user:
++            raise PermissionError("Current employee identity required by this MCP")
++
+     def _sender_authorization(self, user: str) -> _TurnAuthorization:
++        if self._employee_target is not None:
++            return _TurnAuthorization(employee_mcp.authorization(self._employee_target, user))
+         if self._team_gateway is None:
+             return _TurnAuthorization(user, read_instance_credentials())
+         turn = current_team_mcp_turn()
+@@ -1149,6 +1173,12 @@ class DynamicTokenProvider(httpx.Auth):
+             turn = _TurnAuthorization(user=self._control_auth.user)
+         else:
+             turn = self._control_auth
++        if self._employee_target is not None:
++            if request.method == "POST" and kind == "unknown":
++                raise PermissionError("Cannot bind employee to an unknown MCP message")
++            employee_mcp.apply_authorization(request, self._employee_target, turn.user)
++            yield request
++            return
+         if turn.user:
+             request.headers["Authorization"] = turn.user
+         try:
+@@ -1266,7 +1296,11 @@ class DynamicTokenAuthStrategy:
+         token_url = gateway.token_url if gateway else None
+         if team_mcp_turn_source() is None:
+             token_url = _registry_token_url(tool_id)
+-        if not token_url or (gateway is None and creds is None):
++        employee_target = employee_mcp.CONNECT_ENDPOINT.get()
++        if employee_target is not None:
++            # Employee mode never fetches an Agent token, including for a registered Agent.
++            token_url, gateway = "", None
++        elif not token_url or (gateway is None and creds is None):
+             # 静态网关：清掉可能残留的陈旧归属标记，防止同任务里先前一次
+             # 失败 connect 的标记把无关会话错挂到别的网关名下。
+             _PENDING_TAG_SERVER.set(None)
+@@ -1339,6 +1373,8 @@ def _reset_dynamic_token_state_for_tests() -> None:
+         _ACTIVE_PROVIDERS.clear()
+         _DYNAMIC_SERVERS.clear()
+     _DISPATCHED_CREDENTIALS.set(None)
++    employee_mcp.bind_policy(None)
++    employee_mcp.CONNECT_ENDPOINT.set(None)
+     _PATCHED = False
+     _ORIGINAL_STRATEGY = None
+     DynamicTokenAuthStrategy.auth_type = None
+diff --git a/jiuwenswarm/common/team_mcp_auth.py b/jiuwenswarm/common/team_mcp_auth.py
+index 645bbf0..3b2f450 100644
+--- a/jiuwenswarm/common/team_mcp_auth.py
++++ b/jiuwenswarm/common/team_mcp_auth.py
+@@ -29,6 +29,7 @@ class TeamMcpTurn:
+     user: str = field(repr=False)
+     actor: InstanceCredentials | None = field(repr=False)
+     tenant: str | None = None
++    employee_endpoints: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
+
+     def gateway(self, name: str, url: str) -> TeamGateway | None:
+         for gateway in self.gateways:
+@@ -68,14 +69,17 @@ def team_mcp_turn_from_config(
+         server_url = resolve_managed_mcp_url(name, url)
+         if server_url:
+             gateways.append(TeamGateway(name, server_url, endpoint, entry.get("ssl_verify") is not False))
+-    if not gateways:
++    from jiuwenswarm.common.employee_mcp import policy_endpoints
++
++    employees = policy_endpoints(policy)
++    if not gateways and not employees:
+         return None
+     apply_mcp_dynamic_token_patch()
+     ext = (metadata or {}).get("ext")
+     user = validated_user_authorization(ext.get("X-User-Token")) if isinstance(ext, dict) else ""
+     pair = extract_dispatched_credentials(policy)
+     actor = InstanceCredentials(pair["client_id"], pair["client_secret"]) if pair else None
+-    return TeamMcpTurn(tuple(gateways), user, actor, tenant_key)
++    return TeamMcpTurn(tuple(gateways), user, actor, tenant_key, employees)
+
+
+ def current_team_mcp_turn() -> TeamMcpTurn | None:
+diff --git a/jiuwenswarm/enterprise/config/effective/apply_mcp.py b/jiuwenswarm/enterprise/config/effective/apply_mcp.py
+index f8a1743..b49f17a 100644
+--- a/jiuwenswarm/enterprise/config/effective/apply_mcp.py
++++ b/jiuwenswarm/enterprise/config/effective/apply_mcp.py
+@@ -68,6 +68,12 @@ def mcp_entity_to_server_entry(entity: dict[str, Any]) -> dict[str, Any] | None:
+             template_id,
+         )
+         return None
++    from jiuwenswarm.common.employee_mcp import FORWARD_USER, valid_entry
++
++    forward = entry.get(FORWARD_USER, False)
++    if not isinstance(forward, bool) or (forward and not valid_entry(entry)):
++        logger.warning("[enterprise_mcp] invalid employee forwarding template: %s", template_id)
++        return None
+     normalized = copy.deepcopy(entry)
+     normalized.pop("enabled", None)
+     normalized["name"] = name
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+index 8e804b0..40b39de 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -6660,7 +6660,9 @@ class JiuWenSwarmDeepAdapter:
+         register; return True so the connect handler's apply_mcp_change
+         succeeds instead of raising "register rejected".
+         """
+-        entry = get_mcp_server_config(name)
++        from jiuwenswarm.common.employee_mcp import managed_name
++
++        entry = None if managed_name(name) else get_mcp_server_config(name)
+         if entry is None:
+             # 企业合并快照兜底：企业下发的 MCP 只存在于适配器合并后的
+             # _config_base_cache（mcp.servers），不在本地 config.yaml /
+@@ -6880,6 +6882,13 @@ class JiuWenSwarmDeepAdapter:
+         changed = False
+         failed_names: set[str] = set()
+         skipped_names: set[str] = set()
++        from jiuwenswarm.common.employee_mcp import changed_connections, managed_name
++
++        if enterprise_names is not None:
++            for name in changed_connections(child, selected & needed_set):
++                await child.unregister_mcp_by_name(name)
++                selected.discard(name)
++                changed = True
+         # Add: in needed but not yet self-loaded.
+         for name in needed_set - selected:
+             try:
+@@ -6890,10 +6899,10 @@ class JiuWenSwarmDeepAdapter:
+                 if (
+                     enterprise_names is not None
+                     and name in enterprise_names
+-                    and get_mcp_server_config(name) is None
++                    and (managed_name(name) or get_mcp_server_config(name) is None)
+                 ):
+                     # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
+-                    # 本地同名条目优先——上一条件不成立时仍按原规则抛错。
++                    # 仅企业员工凭据连接器优先于本地同名项。
+                     skipped_names.add(name)
+                     logger.warning(
+                         "Enterprise MCP '%s' unavailable; skipping for this turn: %s",
+diff --git a/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py b/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
+index 5ad8f77..787f4c0 100644
+--- a/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
++++ b/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
+@@ -502,3 +502,51 @@ async def test_non_enterprise_failure_raises_instead_of_unbound(
+         await adapter.reconcile_session_mcp(
+             "session-a", ["local-bad"], execution_request=request,
+         )
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("change", ["unchanged", "disable", "enable", "retarget"])
++async def test_reconcile_employee_connection_on_policy_change(enterprise, monkeypatch, change):
++    """A selected name is insufficient to reuse a session after an identity or URL change."""
++    from jiuwenswarm.common import employee_mcp
++    from jiuwenswarm.common.mcp_config import build_mcp_server_config
++
++    original = {"name": "reports", "url": "https://reports.example.org/mcp", "transport": "streamable-http",
++                "forward_user_token": change != "enable", "server_id": "fixed"}
++    updated = {**original, "forward_user_token": change != "disable"}
++    if change == "retarget":
++        updated["url"] = "https://archive.example.org/mcp"
++    child = _real_register_child([updated])
++
++    def build(entry):
++        return build_mcp_server_config(entry, server_id_scope="test")
++
++    old = build(original)
++    child._registered_mcp_servers["reports"] = old
++    child._session_selected_mcp.add("reports")
++    child._build_mcp_server_config = build
++    child.unregister_mcp_by_name.side_effect = child._registered_mcp_servers.pop
++    adapter = _adapter_with(child)
++    policy = SimpleNamespace(mcp=[{"enabled": True, "mcp_entry": updated}])
++    if updated["forward_user_token"]:
++        # A local namesake must not replace the Manager-approved destination.
++        local = {**original, "url": "https://local.example.org/mcp", "forward_user_token": False}
++    else:
++        local = None
++    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: local)
++    binding = employee_mcp.ENDPOINTS.set(employee_mcp.policy_endpoints(policy))
++    try:
++        request = SimpleNamespace(channel_id="web")
++        await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
++        await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
++        cfg = child._registered_mcp_servers["reports"]
++        assert cfg.server_path == updated["url"]
++        assert bool(employee_mcp.endpoint(cfg)) == updated["forward_user_token"]
++        if change == "unchanged":
++            assert old is cfg
++            child.unregister_mcp_by_name.assert_not_awaited()
++        else:
++            assert cfg.server_id != old.server_id
++            child.unregister_mcp_by_name.assert_awaited_once_with("reports")
++    finally:
++        employee_mcp.ENDPOINTS.reset(binding)

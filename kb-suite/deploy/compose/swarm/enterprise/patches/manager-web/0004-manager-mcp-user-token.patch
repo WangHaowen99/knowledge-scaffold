@@ -1,0 +1,432 @@
+diff --git a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+index bdddda4..fc7d731 100644
+--- a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
++++ b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+@@ -1085,6 +1085,32 @@ _VALID_MCP_TRANSPORTS = frozenset(
+ )
+
+
++def _validate_employee_forwarding(entry: dict[str, Any], transport: str) -> None:
++    """Only the Manager can authorize forwarding to one fixed remote MCP."""
++    enabled = entry.get("forward_user_token", False)
++    if not isinstance(enabled, bool):
++        raise ValueError("mcp_entry.forward_user_token must be a JSON boolean")
++    if not enabled:
++        return
++    if transport == "stdio" or str(entry.get("dynamic_token_url") or "").strip():
++        raise ValueError("Employee forwarding requires remote MCP without dynamic_token_url")
++    url = str(entry.get("url") or "").strip()
++    parsed = urlsplit(url)
++    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.port == 0:
++        raise ValueError("Employee forwarding requires a fixed HTTP(S) endpoint")
++    if parsed.username is not None or re.search(r"[{}\\#\s\x00-\x1f\x7f]", url):
++        raise ValueError("Employee endpoint must not contain credentials, placeholders or a fragment")
++    if entry.get("server_tls_verify", True) is not True:
++        raise ValueError("Employee forwarding requires TLS verification")
++    for field in ("headers", "auth_headers"):
++        headers = entry.get(field) or {}
++        if not isinstance(headers, dict):
++            raise ValueError("MCP headers must be a JSON object")
++        if any(str(key).strip().lower() in {"authorization", "x-actor-token", "x-user-token", "host"}
++               for key in headers):
++            raise ValueError("Remove static identity or Host headers before enabling employee forwarding")
++
++
+ def validate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
+     """校验 MCP 模板内的 ``mcp_entry``（对齐 servers[] 结构，但不保留条目级 enabled）。
+
+@@ -1102,6 +1128,7 @@ def validate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
+         raise ValueError(
+             "mcp_entry.transport must be one of: " + ", ".join(sorted(_VALID_MCP_TRANSPORTS))
+         )
++    _validate_employee_forwarding(normalized, transport)
+     if transport == "stdio":
+         command = str(normalized.get("command", "")).strip()
+         if not command:
+diff --git a/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py b/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
+index f374557..e4b3689 100644
+--- a/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
++++ b/applications/manager/manager_server/tests/unit_tests/manager/test_mcp_template_custom_config.py
+@@ -56,11 +56,16 @@ async def test_mcp_without_dynamic_token_url_keeps_existing_contract(manager_api
+
+
+ @pytest.mark.asyncio
+-async def test_mcp_extensions_are_published_and_updated_on_gateway(manager_api: ManagerApiHarness):
++@pytest.mark.parametrize("employee", [False, True])
++async def test_mcp_extensions_are_published_and_updated_on_gateway(manager_api: ManagerApiHarness, employee):
+     h = manager_api
+     jid = await h.create_instance()
+     await h.handler.update("instance_info", {"cluster_id": jid}, {"gateway_status": "online"})
+-    mcp = await _create(h, _ENTRY)
++    entry = dict(_ENTRY)
++    if employee:
++        entry.pop("dynamic_token_url")
++        entry["forward_user_token"] = True
++    mcp = await _create(h, entry)
+     tid = mcp["template_id"]
+     agent = await h.http.post(
+         "/api/v1/agent-templates/",
+@@ -77,9 +82,11 @@ async def test_mcp_extensions_are_published_and_updated_on_gateway(manager_api:
+         body for _jid, method, path, body in h.gateway_sim.calls
+         if method == "POST" and path == "/api/v1/mcp-templates"
+     ]
+-    assert pushes[-1]["mcp_entry"] == _ENTRY
++    assert pushes[-1]["mcp_entry"] == entry
+
+-    changed = {**_ENTRY, "dynamic_token_url": f"{_TOKEN_URL}?revision=2"}
++    changed = {**entry, "forward_user_token": False} if employee else {
++        **entry, "dynamic_token_url": f"{_TOKEN_URL}?revision=2",
++    }
+     edited = await h.http.patch(f"/api/v1/mcp-templates/{tid}", json={"mcp_entry": changed})
+     assert edited.status_code == 200
+     updates = [
+@@ -87,3 +94,22 @@ async def test_mcp_extensions_are_published_and_updated_on_gateway(manager_api:
+         if method == "PATCH" and path == f"/api/v1/mcp-templates/{tid}"
+     ]
+     assert updates[-1]["mcp_entry"] == changed
++
++
++@pytest.mark.asyncio
++async def test_employee_switch_round_trip_and_downgrade(manager_api):
++    entry = {"name": "reports", "transport": "sse", "url": "https://tools.example.org/sse",
++             "forward_user_token": True}
++    row = await _create(manager_api, entry)
++    assert row["mcp_entry"] == entry
++    url = "/api/v1/mcp-templates/" + row["template_id"]
++    for invalid in ({"dynamic_token_url": _TOKEN_URL}, {"forward_user_token": "true"},
++                    {"headers": {"aUtHoRiZaTiOn": "static"}}, {"auth_headers": {"X-Actor-Token": "static"}},
++                    {"transport": "stdio", "command": "example"}, {"server_tls_verify": False},
++                    {"url": "https://{host}/sse"}, {"url": "https://tools.example.org/sse#part"}):
++        bad = await manager_api.http.patch(url, json={"mcp_entry": {**entry, **invalid}})
++        assert bad.status_code in {400, 422}
++    entry.pop("forward_user_token")
++    response = await manager_api.http.patch(url, json={"mcp_entry": entry})
++    assert response.status_code == 200
++    assert response.json()["data"]["mcp_entry"] == entry
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index f351c33..0be6c39 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -1199,6 +1199,18 @@
+     "deleteConfirm": "Delete this embedding template?"
+   },
+   "mcpTemplate": {
++    "employeeHeadersHint": "Authorization is set automatically. Add only other headers required by the service.",
++    "employeeCustomHint": "Optional. No Agent registration or token URL is needed.",
++    "employeeDualHint": "Dual authentication is configured. Remove dynamic_token_url below to forward only the current user.",
++    "employeeDualBadge": "Dual authentication",
++    "employeeOnly": "Forward current user identity",
++    "employeeBadge": "User only",
++    "employeeOnlyHint": "Send only the current employee’s access token to this trusted service. Re-enable after changing the URL.",
++    "employeeHttpWarning": "HTTP sends tokens in clear text. Use HTTPS in production.",
++    "employeeDynamicConflict": "Remove dynamic_token_url to switch from dual authentication to user-only forwarding.",
++    "employeeHeaderConflict": "Remove static Authorization, X-User-Token, X-Actor-Token or Host headers first.",
++    "employeeUrlConflict": "Use a fixed HTTP or HTTPS endpoint without credentials, variables or a fragment.",
++    "employeeTlsConflict": "Enable TLS certificate verification for the service.",
+     "title": "Preset connectors",
+     "subtitle": "Manage preset connectors that Agent config templates can reference",
+     "new": "New preset connector",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 5bf6aef..b1a0dd0 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -1199,6 +1199,18 @@
+     "deleteConfirm": "确认删除该 Embedding 模板？"
+   },
+   "mcpTemplate": {
++    "employeeHeadersHint": "系统自动填写 Authorization。这里仅需添加业务服务要求的其他请求头。",
++    "employeeCustomHint": "可留空。此模式无需 Agent 注册或令牌地址。",
++    "employeeDualHint": "此连接器已配置双身份认证。若要仅传员工身份，请先移除下方的 dynamic_token_url。",
++    "employeeDualBadge": "双身份认证",
++    "employeeOnly": "传递当前用户身份",
++    "employeeBadge": "仅员工身份",
++    "employeeOnlyHint": "仅向此服务发送当前员工的企业访问令牌，由服务鉴权。更改地址后请重新开启。",
++    "employeeHttpWarning": "HTTP 会明文传输令牌。生产环境请使用 HTTPS。",
++    "employeeDynamicConflict": "当前配置了双身份认证。仅传递员工身份时，请移除 dynamic_token_url。",
++    "employeeHeaderConflict": "请先移除静态 Authorization、X-User-Token、X-Actor-Token 或 Host 请求头。",
++    "employeeUrlConflict": "请输入固定的 HTTP 或 HTTPS 服务地址，去掉账号、密码、变量和片段。",
++    "employeeTlsConflict": "请开启服务端 TLS 证书校验。",
+     "title": "预置连接器",
+     "subtitle": "维护可在 Agent 配置模板中引用的预置连接器",
+     "new": "新建预置连接器",
+diff --git a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+index c5438a3..7a5e2b3 100644
+--- a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useState, type ReactNode } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { ConfigRefreshCostHint } from '../../components/ConfigRefreshCostHint';
++import { Switch } from '../../components/Switch';
+ import { JsonField } from '../../components/JsonField';
+ import { LimitedTextInput } from '../../components/LimitedTextInput';
+ import { Modal, ModalCancelButton } from '../../components/Modal';
+@@ -21,6 +22,8 @@ import {
+   reservedMcpCustomFields,
+ } from './mcpTemplateCustomConfig';
+ import {
++  employeeForwardingError,
++  suggestedConnectorName,
+   headerRowsFromRecord,
+   headersRecordFromEntry,
+   headersRecordFromRows,
+@@ -68,6 +71,7 @@ interface FormState {
+   url: string;
+   timeout_s: string;
+   headerRows: HeaderRow[];
++  forward_user_token: boolean;
+   custom_config: string;
+ }
+
+@@ -79,6 +83,7 @@ const empty = (): FormState => ({
+   url: '',
+   timeout_s: '',
+   headerRows: [newHeaderRow()],
++  forward_user_token: false,
+   custom_config: '',
+ });
+
+@@ -93,6 +98,7 @@ function dirtySnapshot(form: FormState) {
+     timeout_s: form.timeout_s,
+     headers: form.headerRows.map(({ key, value }) => ({ key, value })),
+     custom_config: form.custom_config,
++    forward_user_token: form.forward_user_token,
+   };
+ }
+
+@@ -137,6 +143,7 @@ function buildMcpEntry(
+     transport: form.transport,
+     url: form.url.trim(),
+   };
++  if (form.forward_user_token) entry.forward_user_token = true;
+   if (headers && Object.keys(headers).length > 0) {
+     entry.headers = headers;
+   }
+@@ -171,6 +178,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+           timeout_s: timeoutTextFromEntry(sourceEntry),
+           headerRows: headerRowsFromRecord(headersRecordFromEntry(sourceEntry)),
+           custom_config: customConfigFromMcpEntry(sourceEntry),
++          forward_user_token: Boolean(template) && sourceEntry.forward_user_token === true,
+         }
+       : empty();
+     if (!template && copyFrom) next.template_name = `${next.template_name.slice(0, 117)} - copy`;
+@@ -190,6 +198,18 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+       ? t('mcpTemplate.customConfigReserved', { fields: reservedFields.join(', ') })
+       : '';
+
++  const dualIdentity = !!String(customConfig?.dynamic_token_url ?? '').trim();
++  const identityError = form.forward_user_token && customConfig
++    ? employeeForwardingError(form.url, form.headerRows, customConfig) : '';
++  const toggleIdentity = (enabled: boolean) => {
++    const suggestion = enabled ? suggestedConnectorName(form.url) : '';
++    setForm(current => ({
++      ...current, forward_user_token: enabled,
++      mcp_name: current.mcp_name.trim() ? current.mcp_name : suggestion,
++      template_name: current.template_name.trim() ? current.template_name : suggestion,
++    }));
++  };
++
+   const updateHeaderRows = (rows: HeaderRow[]) => {
+     update('headerRows', rows.length > 0 ? rows : [newHeaderRow()]);
+   };
+@@ -200,6 +220,8 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+     if (!parsed) return;
+     setForm((current) => ({
+       ...current,
++      // Imported JSON must never silently opt an endpoint into receiving employee tokens.
++      forward_user_token: false,
+       mcp_name: parsed.name
+         ? parsed.name.slice(0, FIELD_MAX_LENGTH.mcp_name)
+         : current.mcp_name,
+@@ -222,6 +244,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+   };
+
+   const submit = async () => {
++    if (identityError) return;
+     if (customConfig === undefined || customConfigError) {
+       toast('warn', customConfigError || t('mcpTemplate.customConfigInvalid'));
+       return;
+@@ -301,7 +324,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+           <button
+             className="btn primary"
+             onClick={() => void submit()}
+-            disabled={saving || !!customConfigError}
++            disabled={saving || !!customConfigError || !!identityError}
+           >
+             {saving ? t('common.loading') : t('common.save')}
+           </button>
+@@ -358,13 +381,34 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+           <LimitedTextInput
+             value={form.url}
+             maxLength={FIELD_MAX_LENGTH.url}
+-            onChange={(value) => update('url', value)}
++            onChange={url => setForm(current => ({
++              ...current, url, forward_user_token: current.forward_user_token && url.trim() === current.url.trim(),
++            }))}
+             placeholder={t('mcpTemplate.urlHint')}
+           />
+         </div>
++        <div className="md:col-span-2">
++          <div className="flex items-center justify-between gap-4 rounded-lg border border-line px-3 py-2.5">
++            <div>
++              <div className="text-sm font-medium">{t('mcpTemplate.employeeOnly')}</div>
++              <div className="mt-1 text-xs text-muted">
++                {t(dualIdentity && !form.forward_user_token ? 'mcpTemplate.employeeDualHint' : 'mcpTemplate.employeeOnlyHint')}
++              </div>
++              {form.forward_user_token && /^http:/i.test(form.url.trim()) && (
++                <div className="mt-1 text-xs text-danger">{t('mcpTemplate.employeeHttpWarning')}</div>
++              )}
++              {identityError && <div role="alert" className="mt-1 text-xs text-danger">
++                {t('mcpTemplate.' + identityError)}
++              </div>}
++            </div>
++            <Switch checked={form.forward_user_token} onChange={toggleIdentity}
++              aria-label={t('mcpTemplate.employeeOnly')} disabled={!form.forward_user_token && (dualIdentity || !isValidHttpUrl(form.url))} />
++          </div>
++        </div>
+         <div className="md:col-span-2">
+           <FieldLabel>{t('mcpTemplate.headers')}</FieldLabel>
+-          <p className="mb-2 text-xs text-muted">{t('mcpTemplate.headersHint')}</p>
++          <p className="mb-2 text-xs text-muted">{t(form.forward_user_token
++            ? 'mcpTemplate.employeeHeadersHint' : 'mcpTemplate.headersHint')}</p>
+           <div className="flex flex-col gap-2">
+             {form.headerRows.map((row) => (
+               <div key={row.id} className="flex items-center gap-2">
+@@ -429,7 +473,7 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+         <div className="md:col-span-2" data-testid="mcp-template-custom-config">
+           <JsonField
+             label={t('mcpTemplate.customConfig')}
+-            hint={t('mcpTemplate.customConfigHint')}
++            hint={t(form.forward_user_token ? 'mcpTemplate.employeeCustomHint' : 'mcpTemplate.customConfigHint')}
+             value={form.custom_config}
+             onChange={(value) => update('custom_config', value)}
+             rows={5}
+diff --git a/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx b/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
+index d1ca2dd..15b014b 100644
+--- a/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
++++ b/applications/manager/manager_web/src/pages/templates/McpTemplatesPage.tsx
+@@ -245,6 +245,12 @@ export function McpTemplatesPage({
+                       <td className="mono max-w-[12rem] break-all text-xs">{entryName(row) || '—'}</td>
+                       <td className="whitespace-nowrap">
+                         {entryTransport(row) ? <span className="tag">{entryTransport(row)}</span> : '—'}
++                        {!!String(row.mcp_entry?.dynamic_token_url ?? '').trim() && (
++                          <div className="mt-1 text-xs text-muted">{t('mcpTemplate.employeeDualBadge')}</div>
++                        )}
++                        {row.mcp_entry?.forward_user_token === true && (
++                          <div className="mt-1 text-xs text-muted">{t('mcpTemplate.employeeBadge')}</div>
++                        )}
+                       </td>
+                       <td className="mono max-w-[16rem] text-[11px] text-muted" title={entryUrl(row)}>
+                         {entryUrl(row) ? truncate(entryUrl(row), 40) : '—'}
+diff --git a/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts b/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
+index 4f6fd63..545dd76 100644
+--- a/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
++++ b/applications/manager/manager_web/src/pages/templates/mcpTemplateCustomConfig.ts
+@@ -1,7 +1,7 @@
+ import type { McpEntry } from '../../types';
+ import { jsonContentForValidation } from '../../utils/jsonExample';
+
+-const BASE_FIELDS = new Set(['name', 'transport', 'url', 'headers', 'auth_headers', 'timeout_s', 'enabled']);
++const BASE_FIELDS = new Set(['name', 'transport', 'url', 'headers', 'auth_headers', 'timeout_s', 'enabled', 'forward_user_token']);
+
+ export function customConfigFromMcpEntry(entry: McpEntry): string {
+   const custom = Object.fromEntries(Object.entries(entry).filter(([key]) => !BASE_FIELDS.has(key)));
+diff --git a/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts b/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
+index a94ee6d..975d03b 100644
+--- a/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
++++ b/applications/manager/manager_web/src/pages/templates/mcpTemplateForm.ts
+@@ -9,7 +9,7 @@ export interface HeaderRow {
+
+ const PASTE_BASE_FIELDS = new Set([
+   'name', 'transport', 'type', 'url', 'headers', 'auth_headers', 'timeout_s', 'timeout', 'enabled',
+-  'command', 'args', 'env',
++  'command', 'args', 'env', 'forward_user_token',
+ ]);
+
+ export interface ParsedMcpServersPaste {
+@@ -134,3 +134,34 @@ export function parseMcpServersPaste(raw: string): ParsedMcpServersPaste | null
+
+   return result;
+ }
++
++/** Derive editable names without copying URL parameters or employee credentials. */
++export function suggestedConnectorName(url: string): string {
++  try {
++    const { hostname, pathname } = new URL(url);
++    const service = pathname.split('/').find(part => part && !['mcp', 'sse'].includes(part));
++    return [hostname, service].filter(Boolean).join('-').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 64);
++  } catch {
++    return '';
++  }
++}
++
++export function employeeForwardingError(
++  url: string,
++  rows: HeaderRow[],
++  custom: Record<string, unknown>,
++): string {
++  if (String(custom.dynamic_token_url ?? '').trim()) return 'employeeDynamicConflict';
++  if (rows.some(row => /^(authorization|x-actor-token|x-user-token|host)$/i.test(row.key.trim()))) {
++    return 'employeeHeaderConflict';
++  }
++  if (custom.server_tls_verify !== undefined && custom.server_tls_verify !== true) return 'employeeTlsConflict';
++  try {
++    const target = new URL(url.trim());
++    if (!/^https?:\/\//i.test(url.trim()) || /[{}\\#\s]/.test(url.trim()) ||
++        target.username || target.password || target.port === '0') return 'employeeUrlConflict';
++  } catch {
++    return 'employeeUrlConflict';
++  }
++  return '';
++}
+diff --git a/applications/manager/manager_web/src/types/template.ts b/applications/manager/manager_web/src/types/template.ts
+index 069bf75..c54645b 100644
+--- a/applications/manager/manager_web/src/types/template.ts
++++ b/applications/manager/manager_web/src/types/template.ts
+@@ -188,6 +188,7 @@ export type McpRemoteTransport = 'sse' | 'streamable-http' | 'http';
+
+ export interface McpEntry {
+   name: string;
++  forward_user_token?: boolean;
+   transport: McpRemoteTransport | string;
+   url: string;
+   headers?: Record<string, string> | null;
+diff --git a/applications/manager/manager_web/tests/mcpTemplateCustomConfig.test.mjs b/applications/manager/manager_web/tests/mcpTemplateCustomConfig.test.mjs
+index c4ce6cb..f69a97f 100644
+--- a/applications/manager/manager_web/tests/mcpTemplateCustomConfig.test.mjs
++++ b/applications/manager/manager_web/tests/mcpTemplateCustomConfig.test.mjs
+@@ -52,3 +52,8 @@ test('JSON object values preserve empty token URLs and arbitrary nested settings
+   assert.deepEqual(parseMcpCustomConfig(JSON.stringify(extra)), extra);
+   assert.deepEqual(reservedMcpCustomFields(extra), []);
+ });
++
++test('employee forwarding is represented by a separate control, not opaque JSON', () => {
++  assert.deepEqual(reservedMcpCustomFields({forward_user_token: true}), ['forward_user_token']);
++  assert.equal(customConfigFromMcpEntry({forward_user_token: true, name: 'tools'}), '');
++});
+diff --git a/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs b/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
+index 4a470b4..ac87994 100644
+--- a/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
++++ b/applications/manager/manager_web/tests/mcpTemplateForm.test.mjs
+@@ -108,3 +108,21 @@ test('parseMcpServersPaste rejects stdio and url-less configs', () => {
+   assert.equal(parseMcpServersPaste('{'), null);
+   assert.equal(parseMcpServersPaste(''), null);
+ });
++
++test('employee forwarding requires a deliberate opt-in at a fixed remote destination', async () => {
++  const { employeeForwardingError, suggestedConnectorName } = await server.ssrLoadModule(
++    '/src/pages/templates/mcpTemplateForm.ts',
++  );
++  const url = 'https://tools.example.org/reports/mcp';
++  assert.equal(suggestedConnectorName(url + '?view=demo'), 'tools-example-org-reports');
++  assert.equal(employeeForwardingError(url, [], {}), '');
++  assert.equal(employeeForwardingError(url, [], { dynamic_token_url: url }), 'employeeDynamicConflict');
++  assert.equal(employeeForwardingError(url, [], { server_tls_verify: false }), 'employeeTlsConflict');
++  for (const key of ['authorization', 'X-ACTOR-token', 'X-User-Token', 'Host']) {
++    assert.equal(employeeForwardingError(url, headerRowsFromRecord({ [key]: '' }), {}), 'employeeHeaderConflict');
++  }
++  for (const endpoint of ['ftp://tools.example.org', url + '#part', 'https://{host}/mcp']) {
++    assert.equal(employeeForwardingError(endpoint, [], {}), 'employeeUrlConflict');
++  }
++  assert.equal(parseMcpServersPaste(JSON.stringify({ demo: { url, forward_user_token: true } })).custom_config, undefined);
++});
