@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，共 63 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，共 64 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -81,6 +81,7 @@
 | `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 按当前助手绑定的企业源显示插件链接，托管站点优先使用部署时注入的地址 | 切换绑定与未绑定助手，变更站点端口后检查入口 | 上游支持按源配置插件入口 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 | `patches/0012-enterprise-frontend-html-preview-external-links.patch` | HTML 预览 · 保留 | 在 HTML 产物预览里点开外部链接时，新标签页沿用预览框架的沙箱，没有自己的源，无法带上内网 Cookie 或提交企业 SSO 登录表单 | 预览框架的沙箱和文档安全策略保持不变，由宿主页面校验后在新标签页打开跨源 http(s) 链接；浏览器拦截弹窗时显示手动打开的链接 | `npm run test:artifact-html-preview-external-links`、`npm run test:artifact-html-preview-sandbox`，在预览中点击链接和调用 `window.open` 的按钮 | 上游预览能在沙箱外打开外部链接，且不放宽预览框架的沙箱 |
+| `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 
 ## agent-gateway
 
@@ -112,7 +113,7 @@
 | `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
-| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
 | `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。

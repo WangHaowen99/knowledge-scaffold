@@ -473,7 +473,7 @@ LINKED = {"networks": {"default": {}, "skillhub": {"name": "demo-skills_link"}}}
 
 
 @pytest.mark.parametrize("organization, local_user", [("workswarm", True), ("example-org", False)])
-def test_skill_source_is_offered_once_and_only_with_the_managed_gallery(
+def test_hub_sources_are_offered_once_and_only_with_the_managed_gallery(
         fresh, monkeypatch, organization, local_user):
     import secrets
     provision = launcher.provision
@@ -491,31 +491,45 @@ def test_skill_source_is_offered_once_and_only_with_the_managed_gallery(
         if payload["phase"] == "identity":
             assert (payload["organization_id"], payload["local_user"]) == (organization, local_user)
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
-        assert "manager" in args and payload == {"phase": "skills", "access_token": token}
+        assert "manager" in args
+        assert payload == {"phase": "sources", "kinds": ["skill", "connector"], "access_token": token}
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(provision, "run", runner)
     log = Mock()
-    provision.connect_skill_source(["compose"], fresh, {"networks": {"default": {}}}, log)
+    provision.connect_hub_sources(["compose"], fresh, {"networks": {"default": {}}}, log)
     assert phases == []
     for _ in range(2):
-        provision.connect_skill_source(["compose"], fresh, LINKED, log)
-    assert phases == ["identity", "skills"]
-    assert (fresh / "enterprise/skill-source.ready").read_text(encoding="utf-8") == "1\n"
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
+    assert phases == ["identity", "sources"]
+    for marker in ("skill-source.ready", "connector-source.ready"):
+        assert (fresh / "enterprise" / marker).read_text(encoding="utf-8") == "1\n"
     log.warning.assert_not_called()
 
 
-def test_skill_source_failure_blocks_first_install_but_existing_install_tries_once(fresh, monkeypatch):
+def test_upgrade_offers_only_the_new_connector_source(fresh, monkeypatch):
+    provision = launcher.provision
+    # The administrator may have removed the skill source since the first installation; leave that choice alone.
+    (fresh / "enterprise/skill-source.ready").write_text("1\n", encoding="utf-8")
+    monkeypatch.setattr(provision, "_admin_token", Mock(return_value="example-token"))
+    monkeypatch.setattr(provision, "run", Mock())
+    provision.connect_hub_sources(["compose"], fresh, LINKED, Mock())
+    payload = json.loads(provision.run.call_args.kwargs["data"])
+    assert payload["kinds"] == ["connector"]
+    assert (fresh / "enterprise/connector-source.ready").read_text(encoding="utf-8") == "1\n"
+
+
+def test_hub_source_failure_blocks_first_install_but_existing_install_tries_once(fresh, monkeypatch):
     provision = launcher.provision
     monkeypatch.setattr(provision, "run", Mock(side_effect=subprocess.CalledProcessError(1, "identity")))
-    marker = fresh / "enterprise/skill-source.ready"
+    markers = [fresh / "enterprise" / name for name in ("skill-source.ready", "connector-source.ready")]
     log = Mock()
     with pytest.raises(subprocess.CalledProcessError):
-        provision.connect_skill_source(["compose"], fresh, LINKED, log)
-    assert not marker.exists()
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
+    assert not any(marker.exists() for marker in markers)
     (fresh / "enterprise/access.ready").write_text("1\n", encoding="utf-8")
     for _ in range(2):
-        provision.connect_skill_source(["compose"], fresh, LINKED, log)
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
     assert provision.run.call_count == 2
-    assert marker.read_text(encoding="utf-8") == "manual\n"
+    assert [marker.read_text(encoding="utf-8") for marker in markers] == ["manual\n", "manual\n"]
     log.warning.assert_called_once()

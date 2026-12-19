@@ -14,18 +14,33 @@ MANAGER = "http://127.0.0.1:8765/api/v1/"
 GROUP = "workswarm"
 INSTANCE = "/instances/workswarm"
 AGENT_TEMPLATE = "WorkSwarm 通用助手"
-SKILL_SOURCE_ID = "corp-skills"
 # skills.example.org is the managed SkillHub edge's alias on its private link network.
+HUB_HOST = "skills.example.org"
+SKILL_SOURCE_ID = "corp-skills"
 SKILL_SOURCE = {
     "template_name": "企业技能广场", "description": "内置私有技能广场", "kind": "skill", "enabled": True,
     "source_entry": {
         "source_id": SKILL_SOURCE_ID, "provider_type": "swarmskillhub", "enabled": True,
-        "endpoint_ref": "https://skills.example.org",
+        "endpoint_ref": f"https://{HUB_HOST}",
         "capabilities": ["search", "check_updates", "get_artifact"],
-        "download_policy": {"allowed_hosts": ["skills.example.org"]},
+        "download_policy": {"allowed_hosts": [HUB_HOST]},
         "options": {"display_name": "企业技能广场"},
     },
 }
+# Reusing the built-in Hub source ID replaces the public connector catalog instead of listing both.
+CONNECTOR_SOURCE_ID = "openjiuwen-hub"
+CONNECTOR_SOURCE = {
+    "template_name": "企业连接器广场", "description": "内置私有技能广场的连接器目录", "kind": "connector",
+    "enabled": True,
+    "source_entry": {
+        "source_id": CONNECTOR_SOURCE_ID, "provider_type": "openjiuwen-hub", "enabled": True, "priority": 100,
+        "endpoint_ref": f"https://{HUB_HOST}",
+        "capabilities": ["search", "get_detail", "get_artifact", "check_updates"],
+        "download_policy": {"allowed_hosts": [HUB_HOST]},
+        "options": {"display_name": "企业连接器广场"},
+    },
+}
+HUB_SOURCES = {"skill": SKILL_SOURCE, "connector": CONNECTOR_SOURCE}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -153,25 +168,31 @@ def items_of(result):
     return result if isinstance(result, list) else result.get("items", [])
 
 
-def connect_skill_source(admin):
-    """Bind the managed SkillHub catalog to the default assistant, keeping other references."""
+def managed_source(admin, template):
+    kind, source_id = template["kind"], template["source_entry"]["source_id"]
+    query = urlencode({"kind": kind, "search": source_id, "page_size": 200})
+    for item in items_of(admin.call(f"/source-config-templates?{query}")):
+        same_kind = item.get("kind", kind) == kind
+        if same_kind and (item.get("source_entry") or {}).get("source_id") == source_id:
+            return item
+    return admin.call("/source-config-templates", template)
+
+
+def connect_hub_sources(admin, kinds=tuple(HUB_SOURCES)):
+    """Bind the managed SkillHub catalogs to the default assistant, keeping other references."""
     admin.wait_for("/instances/")
-    query = urlencode({"kind": "skill", "search": SKILL_SOURCE_ID, "page_size": 200})
-    sources = items_of(admin.call(f"/source-config-templates?{query}"))
-    source = next((item for item in sources
-                   if (item.get("source_entry") or {}).get("source_id") == SKILL_SOURCE_ID), None)
-    if source is None:
-        source = admin.call("/source-config-templates", SKILL_SOURCE)
     query = urlencode({"search": AGENT_TEMPLATE, "page_size": 200})
     agents = [item for item in items_of(admin.call(f"/agent-templates/?{query}"))
               if item.get("template_name") == AGENT_TEMPLATE]
     if not agents:
         raise ValueError("Default agent template is missing")
+    sources = [managed_source(admin, HUB_SOURCES[kind])["template_id"] for kind in kinds]
     path = f"/agent-templates/{agents[0]['template_id']}"
     refs = dict(admin.call(path).get("template_ref") or {})
     selected = list(refs.get("source_config") or [])
-    if source["template_id"] not in selected:
-        refs["source_config"] = [*selected, source["template_id"]]
+    missing = [source for source in sources if source not in selected]
+    if missing:
+        refs["source_config"] = [*selected, *missing]
         admin.call(path, {"template_ref": refs}, method="PATCH")
 
 
@@ -183,10 +204,10 @@ if __name__ == "__main__":
             token = initialize_identity(payload["password"], payload.get("organization_id", GROUP),
                                         payload.get("local_user", True))
             json.dump(token, sys.stdout)
-        elif payload.get("phase") == "skills":
+        elif payload.get("phase") == "sources":
             manager = Admin(MANAGER)
             manager.headers["Authorization"] = "Bearer " + payload["access_token"]
-            connect_skill_source(manager)
+            connect_hub_sources(manager, payload["kinds"])
         else:
             install(payload)
     except HTTPError as error:

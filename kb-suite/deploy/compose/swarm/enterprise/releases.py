@@ -299,7 +299,7 @@ def activate(api, root, release, targets):
         employee.check_entry(user, employee.read_connection(Path(source)))
     verify(api, release)
     if port:
-        api.provision.connect_skill_source(app, root.parent.parent, platform, api.LOG)
+        api.provision.connect_hub_sources(app, root.parent.parent, platform, api.LOG)
     else:
         api.skillhub.stop(api, root.parent / "skillhub", platform["name"])
 
