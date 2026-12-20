@@ -10,6 +10,7 @@ import { canDownload, canOpenOriginal } from './permissions';
 import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
 import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
+import { documentErrors } from './documentErrors';
 import { docTabs, type DocView } from './docTabs';
 import { accessDenied, rpc } from './rpc';
 import { usePolling } from './usePolling';
@@ -542,6 +543,19 @@ export default function DocDrawer({
     if (doc && (await confirm({ title: '删除文件', message: `删除「${doc.title}」？删除后不可恢复。` }))) void act('docs.delete', '已删除', true);
   };
 
+  const messages = doc && documentErrors(doc, 'detail');
+  const errors = doc && messages && (
+    <>
+      {messages.parse ? (
+        <div className="error-box doc-upstream-error">
+          {doc.error_code ? `[${doc.error_code}] ` : ''}
+          {messages.parse}
+        </div>
+      ) : null}
+      {messages.summary ? <div className="error-box doc-upstream-error">{messages.summary}</div> : null}
+    </>
+  );
+
   const head = !doc ? null : card ? (
     <div className="doc-card-head">
       <div className="doc-card-title-row">
@@ -614,15 +628,7 @@ export default function DocDrawer({
           </span>
         ))}
       </div>
-      {doc.parse_status === 'failed' && doc.error_message ? (
-        <div className="error-box doc-upstream-error">
-          {doc.error_code ? `[${doc.error_code}] ` : ''}
-          {doc.error_message}
-        </div>
-      ) : null}
-      {doc.summary_status === 'failed' && doc.summary_error ? (
-        <div className="error-box doc-upstream-error">摘要生成失败：{doc.summary_error}</div>
-      ) : null}
+      {errors}
       {exportMenu || docActions.length ? (
         <div className="drawer-actions">
           {exportMenu}
@@ -656,15 +662,7 @@ export default function DocDrawer({
           </Badge>
         ))}
       </div>
-      {doc.parse_status === 'failed' && doc.error_message ? (
-        <div className="error-box doc-upstream-error">
-          {doc.error_code ? `[${doc.error_code}] ` : ''}
-          {doc.error_message}
-        </div>
-      ) : null}
-      {doc.summary_status === 'failed' && doc.summary_error ? (
-        <div className="error-box doc-upstream-error">摘要生成失败：{doc.summary_error}</div>
-      ) : null}
+      {errors}
       <div className="drawer-actions">
         {allowFile ? (
           <Button size="sm" icon={<Download size={13} />} onClick={download}>
@@ -724,7 +722,7 @@ export default function DocDrawer({
             </>
           ) : doc.summary_status === 'failed' ? (
             <div className="doc-upstream-error">
-              <Empty title="暂无摘要" hint={doc.summary_error ? `摘要生成失败：${doc.summary_error}` : '摘要生成失败，可以重新解析。'} />
+              <Empty title="暂无摘要" hint={messages?.summary ?? undefined} />
             </div>
           ) : summaryBusy(doc) || st?.busy ? (
             <Empty icon={<Spinner size={18} />} title="摘要生成中" hint="文档处理完成后会自动生成摘要。" />

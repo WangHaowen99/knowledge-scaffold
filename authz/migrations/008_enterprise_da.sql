@@ -2,7 +2,10 @@
 ALTER TABLE enterprise_spaces ADD COLUMN IF NOT EXISTS name text;
 ALTER TABLE enterprise_spaces ADD COLUMN IF NOT EXISTS create_all boolean NOT NULL DEFAULT TRUE;
 INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id)
-    SELECT tenant_id, 'dap_default', 'dap' FROM enterprise_tenants WHERE TRUE
+    SELECT tenant_id, 'dap_default', 'dap' FROM enterprise_tenants
+    -- After 010 the service creates defaults according to the enabled backends, even on restart.
+    WHERE NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='enterprise_spaces'::regclass
+                      AND conname='enterprise_spaces_backend')
     ON CONFLICT DO NOTHING;
 UPDATE enterprise_spaces SET name=CASE WHEN space_id='dap_default' THEN '默认空间' ELSE space_id END
     WHERE name IS NULL;

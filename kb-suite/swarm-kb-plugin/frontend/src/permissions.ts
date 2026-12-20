@@ -1,13 +1,27 @@
 import type { BackendInfo } from './backend';
 import type { DocumentItem, KnowledgeBase, SearchHit } from './types';
 
-// Only the gateway's ownership decision conveys kb.delete. Configuration is delegable.
-export function daOwner(kb: KnowledgeBase | null, enterprise: boolean) {
-  return enterprise && kb?.backend?.id === 'dap' && kb.backend.type !== 'ojw-knora' && kb.access?.role === 'owner';
+const MANAGED_BACKENDS = new Set(['dap', 'weknora']);
+
+export function isManagedBackend(kb: KnowledgeBase | null | undefined) {
+  const backend = kb?.backend;
+  return Boolean(backend && backend.type !== 'ojw-knora' && MANAGED_BACKENDS.has(backend.id));
 }
 
+// Only the gateway's ownership decision conveys kb.delete. Configuration is delegable.
+export function managedOwner(kb: KnowledgeBase | null, enterprise: boolean) {
+  return enterprise && isManagedBackend(kb) && kb?.access?.role === 'owner';
+}
+
+export const daOwner = managedOwner;
+
 export function canShare(kb: KnowledgeBase, enterprise: boolean) {
-  return daOwner(kb, enterprise) && Array.isArray(kb.access?.actions);
+  return managedOwner(kb, enterprise) && Array.isArray(kb.access?.actions);
+}
+
+export function libraryConfigSchema(backend: Pick<BackendInfo, 'id' | 'config_schema'> | undefined, enterprise: boolean) {
+  if (enterprise && backend?.id !== 'weknora') return null;
+  return backend?.config_schema ?? null;
 }
 
 export function canRead(kb: KnowledgeBase | null) {
@@ -22,32 +36,32 @@ const ownerFeatures = new Set([
 export function libraryForPage(kb: KnowledgeBase, enterprise: boolean): KnowledgeBase {
   if (!enterprise) return kb;
   const ojw = kb.backend?.id === 'ojw' || kb.backend?.type === 'ojw-knora';
-  const da = !ojw && kb.backend?.id === 'dap';
+  const managed = isManagedBackend(kb);
   const actions = kb.access?.actions;
-  // Older deployments have no actions and already filter features on the gateway.
-  if (!ojw && (!da || !actions)) return kb;
-  const owner = daOwner(kb, enterprise);
+  const owner = managedOwner(kb, enterprise);
   const read = canRead(kb);
   const features = kb.features?.filter((feature) => {
     if (feature === 'settings') return false; // backend-wide, outside library configuration
+    // Older gateways already filter library features when actions are absent.
+    if (!ojw && (!managed || !actions)) return true;
     if (ojw && actions && !actions.includes('download') &&
         ['documents.file', 'documents.file.range', 'documents.export'].includes(feature)) return false;
-    if (feature.startsWith('ingest.') || feature === 'uploads') return da && actions?.includes('upload');
-    if (feature === 'kbs.write') return da && actions?.includes('config');
+    if (feature.startsWith('ingest.') || feature === 'uploads') return managed && actions?.includes('upload');
+    if (feature === 'kbs.write') return managed && actions?.includes('config');
     if (!read) return false;
-    if (feature === 'documents.reprocess') return da && actions?.includes('update');
-    if (feature === 'documents.delete') return da && actions?.includes('delete');
+    if (feature === 'documents.reprocess') return managed && actions?.includes('update');
+    if (feature === 'documents.delete') return managed && actions?.includes('delete');
     if (ownerFeatures.has(feature)) return owner;
     // Keep range and export capabilities for documents with an independent download grant.
-    if (da && feature === 'documents.file') return actions?.includes('download');
+    if (managed && feature === 'documents.file') return actions?.includes('download');
     return true;
   });
-  return { ...kb, features };
+  return features?.length === kb.features?.length ? kb : { ...kb, features };
 }
 
-export function supportsCreate(backend: Pick<BackendInfo, 'id' | 'readonly' | 'features' | 'spaces'>, enterprise: boolean) {
+export function supportsCreate(backend: Pick<BackendInfo, 'id' | 'readonly' | 'features' | 'spaces'> & { type?: string }, enterprise: boolean) {
   if (backend.readonly || !backend.features.includes('kbs.write')) return false;
-  if (enterprise && backend.id !== 'dap') return false;
+  if (enterprise && (!MANAGED_BACKENDS.has(backend.id) || backend.type === 'ojw-knora')) return false;
   return backend.spaces === undefined ? !enterprise : Boolean(backend.spaces?.length);
 }
 

@@ -1,7 +1,7 @@
 // Synthetic snippets and counts only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, termRanges, traceNote, wikiMeta } from '../src/searchView.ts';
+import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, searchNotice, termRanges, traceNote, wikiMeta } from '../src/searchView.ts';
 
 test('the funnel keeps the recalls that found something and hides 重排过阈值 without a rerank', () => {
   const counts = { vector: 40, keyword: 26, question_vector: 0, wiki_vector: 6, fused: 52, after_rerank: 8, selected: 0, returned: 5 };
@@ -122,4 +122,13 @@ test('term ranges: longest first, no overlaps, whole words for Latin terms, capp
 test('the WeKnora adapter exact-identifier count shows as a recall step', () => {
   const f = funnelOf({ counts: { selected: 6, exact: 2, returned: 5 }, reranked: false });
   assert.deepEqual(f.recall.map((s) => s.label), ['编号命中']);
+});
+
+test('a search failure takes precedence over warnings and a retry hides old feedback', () => {
+  const error = '向量检索模型调用失败：401 unauthorized\n请检查模型配置。';
+  const warnings = ['向量检索暂不可用', '仅返回关键词命中'];
+  assert.equal(searchNotice(true, error, warnings), null);
+  assert.deepEqual(searchNotice(false, error, warnings), { kind: 'error', text: error });
+  assert.deepEqual(searchNotice(false, null, warnings), { kind: 'warning', text: warnings.join('\n') });
+  assert.equal(searchNotice(false, null, []), null);
 });

@@ -42,9 +42,9 @@ GREP_MAX_RESULTS = 200
 GREP_MAX_LINES_PER_DOC = 100
 STRUCTURE_MAX_CHARS = 200000
 
-DA_FEATURES = {
+MANAGED_FEATURES = {
     "download": {"documents.file", "documents.file.range", "documents.export"},
-    "upload": {"ingest.file", "ingest.text", "uploads"},
+    "upload": {"ingest.file", "ingest.text", "ingest.url", "uploads"},
     "update": {"documents.reprocess"},
     "delete": {"documents.delete"},
     "config": {"kbs.write"},
@@ -62,10 +62,11 @@ async def with_enterprise_access(principal: Principal, kb: dict, access: dict) -
     owner = access["role"] == "owner"
     if not owner:
         features -= WRITE_FEATURES | {"jobs"}
-    if backend.enterprise_da:
+    if backend.enterprise_managed:
         actions = access["actions"]
         readable = "read" in actions
         downloadable = "download" in actions
+        config = kb.get("config") if "config" in actions else None
         if not readable or (not owner and (await state().authz.documents(principal, kb["id"], [])).restricted):
             stats = {}
             if readable:
@@ -78,7 +79,9 @@ async def with_enterprise_access(principal: Principal, kb: dict, access: dict) -
             description = kb.get("description") if "config" in actions else ""
             kb = {key: kb[key] for key in ("id", "name", "backend", "space_id") if key in kb}
             kb.update(description=description or "", config={}, stats=stats)
-        for action, supported in DA_FEATURES.items():
+        if backend.id == "weknora":
+            kb = {**kb, "config": config or {}}
+        for action, supported in MANAGED_FEATURES.items():
             granted = downloadable if action == "download" else action in actions
             if granted:
                 features.update(backend.features & supported)
@@ -200,12 +203,12 @@ async def require_document(registry: Registry, principal: Principal | None, doc_
         if backend.enterprise and (not isinstance(document, dict) or document.get("id") != doc_id):
             raise AuthzNotFound()
         kb_id = document.get("kb_id") if isinstance(document, dict) else None
-        if backend.enterprise_da:
+        if backend.enterprise_managed:
             da_documents.check_metadata(backend, kb_id, [document])
         # A document reader may have no library-wide export grant.
-        check = backend.enterprise_da and action in {VIEW, RETRIEVE, EXPORT}
+        check = backend.enterprise_managed and action in {VIEW, RETRIEVE, EXPORT}
         await require_kb(registry, principal, kb_id, VIEW if check and action == EXPORT else action, owner=backend)
-        if backend.enterprise_da and action in DOCUMENT_MUTATIONS:
+        if backend.enterprise_managed and action in DOCUMENT_MUTATIONS:
             policy = state().authz
             if kb_id not in await policy.decisions(principal, DELETE, {kb_id}):
                 await require_kb(registry, principal, kb_id, VIEW, owner=backend)
@@ -221,23 +224,23 @@ async def require_document(registry: Registry, principal: Principal | None, doc_
 
 
 async def enterprise_roles(principal: Principal, ids: set[str]) -> dict[str, dict]:
-    """Batch each decision across visible DA libraries, never across requests or tenants."""
+    """Batch each decision across visible managed libraries, never across requests or tenants."""
     gateway = state()
-    da = {kb for kb in ids if gateway.registry.route(kb).enterprise_da}
+    managed = {kb for kb in ids if gateway.registry.route(kb).enterprise_managed}
     roles = {kb: {"managed_by": "authz", "role": "viewer", "owner": None, "shared": None} for kb in ids}
-    if not da:
+    if not managed:
         return roles
     permissions = (VIEW, RETRIEVE, EXPORT, UPLOAD, UPDATE, REMOVE_DOCUMENT, CONFIGURE, DELETE)
-    decisions = await asyncio.gather(*(gateway.authz.decisions(principal, action, da) for action in permissions))
+    decisions = await asyncio.gather(*(gateway.authz.decisions(principal, action, managed) for action in permissions))
     view, retrieve, export, upload, update, remove, config, owners = decisions
     read = view & retrieve
     granted = {"read": read, "download": read & export, "upload": upload, "update": read & update,
                "delete": read & remove, "config": config}
-    for kb in da:
+    for kb in managed:
         backend = gateway.registry.route(kb)
         actions = []
         for name, libraries in granted.items():
-            if kb in libraries and (name == "read" or backend.features & DA_FEATURES[name]):
+            if kb in libraries and (name == "read" or backend.features & MANAGED_FEATURES[name]):
                 actions.append(name)
         roles[kb]["actions"] = actions
         if kb in owners and not backend.config.readonly:
@@ -441,14 +444,14 @@ async def require_wiki_sources(
     source_kbs = await _source_kbs(registry, sources) if isinstance(sources, list) and sources else None
     if backend.enterprise and (source_kbs != {kb_id} or page.get("kb_id", kb_id) != kb_id):
         raise AuthzNotFound()
-    if backend.enterprise_da:
+    if backend.enterprise_managed:
         access = await policy.documents(principal, kb_id, sources)
         if not set(sources) <= access.read:
             raise AuthzNotFound()
         for row in page.get("sources") or []:
             if not isinstance(row, dict) or row.get("id") not in access.read:
                 raise AuthzNotFound()
-        # DA inserts cross-page titles and slugs into the Markdown itself when there are links.
+        # Linked pages can expose titles and slugs in the Markdown itself.
         restricted_links = access.restricted and (page.get("links_to") or page.get("linked_from"))
         if restricted_links and kb_id not in await policy.decisions(principal, DELETE, {kb_id}):
             raise AuthzNotFound()
@@ -499,7 +502,7 @@ async def filter_hits(
         ids = {kb_id}
         doc_id = hit.get("doc_id")
         required = set()
-        if backend.enterprise_da and hit.get("chunk_type") != "wiki_page" and hit.get("wiki_sources"):
+        if backend.enterprise_managed and hit.get("chunk_type") != "wiki_page" and hit.get("wiki_sources"):
             return ids, False
         if backend.enterprise and (doc_id or hit.get("chunk_type") != "wiki_page"):
             anchor = hit.get("anchor_id")
@@ -523,7 +526,7 @@ async def filter_hits(
                 if backend.enterprise and isinstance(page, dict) and page.get("kb_id", kb_id) != kb_id:
                     return ids, False
                 sources = page.get("source_doc_ids") if isinstance(page, dict) else None
-                if backend.enterprise_da and isinstance(sources, list):
+                if backend.enterprise_managed and isinstance(sources, list):
                     if page.get("links_to") or page.get("linked_from"):
                         linked_wiki.add(id(hit))
                     for row in page.get("sources") or []:
@@ -536,7 +539,7 @@ async def filter_hits(
                     if not await belongs_to(backend, source, kb_id):
                         return ids, False
                     required.add(source)
-                if backend.enterprise_da:
+                if backend.enterprise_managed:
                     hit["wiki_sources"] = sources
             else:
                 source_kbs = await _source_kbs(registry, sources)
@@ -547,7 +550,7 @@ async def filter_hits(
         in_scope = (not scope or kb_id in scope) and (
             not principal.kb_allowlist or ids.issubset(principal.kb_allowlist)
         )
-        if backend.enterprise_da and in_scope:
+        if backend.enterprise_managed and in_scope:
             hit_sources[id(hit)] = required
         return ids, in_scope
 
@@ -582,7 +585,7 @@ async def filter_hits(
             continue
         required, in_scope = next(reviewed)
         denied = registry.authz_ids(required) - allowed
-        if backend.enterprise_da and in_scope and not denied:
+        if backend.enterprise_managed and in_scope and not denied:
             sources = hit_sources.get(id(hit))
             if sources is None:
                 raise KeyError(id(hit))
@@ -621,8 +624,8 @@ class SearchOutcome(NamedTuple):
 
 
 def _candidate_limit(backend: Backend, requested: int, maximum: int) -> int:
-    # DA can only narrow by KB. Leave room for denied hits before applying the user's limit.
-    if backend.enterprise_da and state().authz.settings.authz_mode == "enforce":
+    # Providers narrow by KB. Leave room for denied hits before applying the user's limit.
+    if backend.enterprise_managed and state().authz.settings.authz_mode == "enforce":
         return min(maximum, requested * 3)
     return requested
 
@@ -690,7 +693,7 @@ async def search(
             codes.pop() if len(codes) == 1 else "backend_error",
             "所有知识后端检索都失败了：" + "；".join(f"{f['label']}：{f['error']}" for f in failed),
         )
-    if selected is None and any(backend.enterprise_da for backend, _ in groups):
+    if selected is None and any(backend.enterprise_managed for backend, _ in groups):
         tagged_hits = [(registry.by_id[hit["backend"]], hit) for rows in lists for hit in rows]
         kept = {id(hit) for _, hit in await filter_hits(registry, principal, groups, tagged_hits)}
         lists = [[hit for hit in rows if id(hit) in kept] for rows in lists]
@@ -753,8 +756,8 @@ async def get_document(registry: Registry, doc_id: str) -> dict | None:
 
 
 async def readable_da_documents(registry: Registry, principal: Principal, doc_ids: list[str]) -> dict[str, dict]:
-    """Resolve the DA part of a batch expansion, then authorize before requesting any outlines."""
-    ids = list(dict.fromkeys(d for d in doc_ids if d and registry.route(d).enterprise_da))
+    """Resolve managed documents in a batch expansion, then authorize before requesting any outlines."""
+    ids = list(dict.fromkeys(d for d in doc_ids if d and registry.route(d).enterprise_managed))
     if not ids:
         return {}
     results = await asyncio.gather(*(get_document(registry, d) for d in ids))
@@ -793,7 +796,7 @@ async def read_chunks(registry: Registry, doc_id: str, offset: int, limit: int) 
     backend = registry.route(doc_id)
     require(backend)
     page = await backend.json("GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit})
-    if backend.enterprise_da:
+    if backend.enterprise_managed:
         da_documents.check_references(doc_id, page)
     return page
 
@@ -803,7 +806,7 @@ async def list_documents(registry: Registry, kb_id: str, *, principal: Principal
     backend = registry.route(kb_id)
     require(backend)
     out: list[dict] = []
-    if backend.enterprise_da:
+    if backend.enterprise_managed:
         async for doc in da_documents.visible(backend, principal, kb_id, {"status": status} if status else {}):
             out.append(doc)
             if len(out) >= limit:
@@ -873,7 +876,7 @@ async def grep(
         first = outcomes[0]
         raise first if isinstance(first, UpstreamError) else UpstreamError(502, "backend_unavailable", str(first))
     matches = [(backend, match) for backend, result in found for match in result.get("matches") or []]
-    candidates = matches if any(backend.enterprise_da for backend, _ in groups) else matches[:max_results]
+    candidates = matches if any(backend.enterprise_managed for backend, _ in groups) else matches[:max_results]
     reviewed = await filter_hits(registry, principal, groups, candidates)
     more_visible = len(reviewed) > max_results
     reviewed = reviewed[:max_results]
@@ -956,7 +959,7 @@ async def structure(
         params["heading"] = heading
     try:
         page = await backend.json("GET", f"/v1/documents/{doc_id}/structure", params=params)
-        if backend.enterprise_da:
+        if backend.enterprise_managed:
             da_documents.check_references(doc_id, page)
         return page
     except UpstreamError as exc:

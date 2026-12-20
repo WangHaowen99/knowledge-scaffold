@@ -17,6 +17,7 @@ from ..enterprise_schemas import (
     ScopeChange,
     Session,
     SpaceChange,
+    SpaceQuery,
 )
 from ..management import FullOverview
 from .access import Recorded
@@ -32,8 +33,8 @@ async def session(request: Request, body: Session, caller=Depends(gateway)) -> R
     return Recorded()
 
 
-@router.post("/spaces")
-async def spaces(request: Request, body: Session, caller=Depends(gateway)) -> CreatableSpaces:
+@router.post("/spaces", response_model_exclude_unset=True)
+async def spaces(request: Request, body: SpaceQuery, caller=Depends(gateway)) -> CreatableSpaces:
     return await request.app.state.service.spaces(caller, body)
 
 

@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronRight, Crosshair, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, ChevronRight, Crosshair, SlidersHorizontal } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import FileView, { canPreview } from './FileView';
 import Markdown from './Markdown';
@@ -6,12 +6,12 @@ import SchemaForm, { schemaDefaults } from './SchemaForm';
 import { has, offers, useKbScope, type JsonSchema } from './backend';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
-import { canOpenOriginal, hitSources, readableHits } from './permissions';
+import { canOpenOriginal, hitSources, isManagedBackend, readableHits } from './permissions';
 import { locatorText, typeTag } from './format';
 import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
 import { accessDenied, rpc } from './rpc';
 import { usePolling } from './usePolling';
-import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, termRanges, traceNote, wikiMeta } from './searchView';
+import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, searchNotice, termRanges, traceNote, wikiMeta } from './searchView';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, SearchHit, SearchTrace, WikiPage } from './types';
 import { Badge, Button, Empty, Spinner, Switch } from './ui';
@@ -570,6 +570,8 @@ export default function SearchTab({
   const notify = useToast();
   const [topK, setTopK] = useState(DEFAULT_TOP_K);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [searched, setSearched] = useState('');
   const [trace, setTrace] = useState<SearchTrace | null>(null);
   const [busy, setBusy] = useState(false);
@@ -657,11 +659,13 @@ export default function SearchTab({
       notify(errorText(err), true);
     }
   }, [kb.id, hits, removeHits, notify]);
-  usePolling(recheck, 15000, rpc.enterprise && kb.backend?.id === 'dap' && Boolean(hits?.length) && !busy);
+  usePolling(recheck, 15000, rpc.enterprise && isManagedBackend(kb) && Boolean(hits?.length) && !busy);
 
   const run = useCallback(async () => {
     if (!query.trim()) return;
     const seq = ++searchSeq.current;
+    setSearchError(null);
+    setWarnings([]);
     const { topK: top, includeWiki: wiki, options: opts } = request.current;
     if (rpc.enterprise) {
       setPreview(null);
@@ -672,7 +676,7 @@ export default function SearchTab({
     }
     setBusy(true);
     try {
-      const res = await rpc.call<{ items: SearchHit[]; trace?: SearchTrace }>('search', {
+      const res = await rpc.call<{ items: SearchHit[]; trace?: SearchTrace; warnings?: string[] }>('search', {
         query: query.trim(),
         kb_ids: [kb.id],
         top_k: top,
@@ -681,6 +685,7 @@ export default function SearchTab({
         trace: true,
       });
       if (seq !== searchSeq.current) return;
+      setWarnings(res.warnings ?? []);
       setHits(res.items);
       setSearched(query.trim());
       setTrace(res.trace ?? null);
@@ -688,7 +693,14 @@ export default function SearchTab({
       if (res.items.length) void pick(res.items[0]);
       else setPreview(null);
     } catch (err) {
-      if (seq === searchSeq.current) notify(errorText(err), true);
+      if (seq !== searchSeq.current) return;
+      const message = errorText(err);
+      notify(message, true);
+      setSearchError(message);
+      setHits(null);
+      setPreview(null);
+      setTrace(null);
+      hitsOut.current?.(null);
     } finally {
       if (seq === searchSeq.current) setBusy(false);
     }
@@ -699,6 +711,7 @@ export default function SearchTab({
     void run();
   }, [run, topK]);
 
+  const notice = searchNotice(busy, searchError, warnings);
 
   return (
     <div className="search-page">
@@ -747,7 +760,16 @@ export default function SearchTab({
 
       <div className={`search-split ${preview ? 'search-split-open' : ''}`}>
         <div className="hits">
-          {busy ? (
+          {notice?.kind === 'warning' ? (
+            <div className="search-warning doc-upstream-error" role="status">{notice.text}</div>
+          ) : null}
+          {notice?.kind === 'error' ? (
+            <div className="error-box doc-upstream-error search-error-box" role="alert">
+              <strong><AlertCircle size={18} aria-hidden="true" />检索失败</strong>
+              <div>{notice.text}</div>
+              <Button size="sm" onClick={() => void run()}>重新检索</Button>
+            </div>
+          ) : busy ? (
             <div className="empty">
               <Spinner size={18} />
             </div>

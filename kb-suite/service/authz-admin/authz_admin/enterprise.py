@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
+from .enterprise_models import settings_router
 from .enterprise_schemas import (
+    BACKEND_PREFIX, MANAGED_BACKENDS, Backend,
     Assignment, AssignmentChange, Candidate, Change, Document, DocumentChange, Event, Grant, GrantChange,
     Group, GroupChange, Identifier, KnowledgeBase, Lookup, LookupResult, OverviewQuery,
     Policy, PolicyChange, PolicyPreview, PreviewResult, Role, RoleChange, Scope, ScopeChange,
@@ -21,11 +23,14 @@ if TYPE_CHECKING:
 
 
 enterprise_router = APIRouter(prefix="/api/enterprise")
+enterprise_router.include_router(settings_router)
 CurrentActor = Annotated[Actor, Depends(require_actor)]
 Result = TypeVar("Result", bound=BaseModel)
 
 
 class Overview(BaseModel):
+    enabled_backends: list[Backend] = Field(default_factory=list)
+    weknora_settings_enabled: bool = False
     tenants: list[Tenant]
     tenant_id: Identifier | None
     scope: Literal["platform", "tenant", "space"]
@@ -62,17 +67,17 @@ class Overview(BaseModel):
 
         if self.scope == "space":
             assigned = {s.space_id for s in self.scopes if s.role == "space" and s.user_id == actor.actor_id}
-            self.spaces = [s for s in self.spaces if s.space_id in assigned and s.backend_id == "dap"]
+            self.spaces = [s for s in self.spaces if s.space_id in assigned and s.backend_id in MANAGED_BACKENDS]
             if not self.spaces:
                 raise HTTPException(403, "当前账号没有可管理的知识空间。")
             self.roles = [r for r in self.roles if r.enabled and r.actions]
-        self.spaces = [s for s in self.spaces if s.backend_id in {"dap", "ojw"}]
+        self.spaces = [s for s in self.spaces if s.backend_id in BACKEND_PREFIX]
         backend_by_space = {s.space_id: s.backend_id for s in self.spaces}
         kbs = []
         for kb in self.kbs:
             if backend_by_space.get(kb.space_id) != kb.backend_id:
                 continue
-            prefix = f"{kb.backend_id}_"
+            prefix = BACKEND_PREFIX[kb.backend_id]
             if kb.kb_id.startswith(prefix) and len(kb.kb_id) > len(prefix):
                 kbs.append(kb)
         self.kbs = kbs
@@ -83,25 +88,33 @@ class Overview(BaseModel):
                 scopes.append(scope)
         self.scopes = scopes
         visible = {kb.kb_id: kb.space_id for kb in self.kbs}
-        da = {kb.kb_id for kb in self.kbs if kb.backend_id == "dap"}
+        managed = {}
+        for kb in self.kbs:
+            if kb.backend_id in MANAGED_BACKENDS:
+                managed[kb.kb_id] = BACKEND_PREFIX[kb.backend_id]
         docs = []
         for doc in self.documents:
-            if doc.kb_id in da and doc.doc_id.startswith("dap_") and len(doc.doc_id) > 4:
+            prefix = managed.get(doc.kb_id)
+            if prefix and doc.doc_id.startswith(prefix) and len(doc.doc_id) > len(prefix):
                 docs.append(doc)
         self.documents = docs
         document_keys = {(d.kb_id, d.doc_id) for d in self.documents}
         group_ids = {g.group_id for g in self.groups}
         assignments = []
         for assignment in self.assignments:
-            if assignment.kb_id not in da or not assignment.actions:
+            if assignment.kb_id not in managed or not assignment.actions:
                 continue
             if assignment.subject_type != "group" or assignment.subject_id in group_ids:
                 assignments.append(assignment)
         self.assignments = assignments
-        self.policies = [p for p in self.policies if p.space_id is None or backend_by_space.get(p.space_id) == "dap"]
+        policies = []
+        for policy in self.policies:
+            if policy.space_id is None or backend_by_space.get(policy.space_id) in MANAGED_BACKENDS:
+                policies.append(policy)
+        self.policies = policies
         grants = []
         for grant in self.grants:
-            if grant.kb_id not in da:
+            if grant.kb_id not in managed:
                 continue
             if grant.doc_id is not None and (grant.kb_id, grant.doc_id) not in document_keys:
                 continue
@@ -137,8 +150,8 @@ class Overview(BaseModel):
         if change.space_id is None:
             if self.scope == "space":
                 raise HTTPException(403, "空间管理员不能修改组织共享上限。")
-        elif not any(s.space_id == change.space_id and s.backend_id == "dap" for s in self.spaces):
-            raise HTTPException(403, "请选择管理范围内的 DA 空间。")
+        elif not any(s.space_id == change.space_id and s.backend_id in MANAGED_BACKENDS for s in self.spaces):
+            raise HTTPException(403, "请选择管理范围内的知识空间。")
         if change.inherit:
             return
         if change.role_ids and set(change.role_ids).difference(r.role_id for r in self.roles):
@@ -195,10 +208,14 @@ class Overview(BaseModel):
             return set()
         if isinstance(change, SpaceChange):
             space = next((s for s in self.spaces if s.space_id == change.space_id), None)
-            non_da_space = space is not None and space.backend_id != "dap"
-            outside_scope = space is None and self.scope == "space"
-            if change.space_id == "ojw_default" or non_da_space or outside_scope:
-                raise HTTPException(403, "只能配置管理范围内的 DA 空间。")
+            reserved = {"dap_default": "dap", "wk_default": "weknora", "ojw_default": "ojw"}
+            if space and space.backend_id != change.backend_id:
+                raise HTTPException(403, "不能更改知识空间所属的后端。")
+            if reserved.get(change.space_id, change.backend_id) != change.backend_id:
+                raise HTTPException(403, "默认空间与知识后端不匹配。")
+            enabled = not self.enabled_backends or change.backend_id in self.enabled_backends
+            if not space and (self.scope == "space" or not enabled):
+                raise HTTPException(403, "只能在已启用且有权管理的知识后端新建空间。")
             if self.scope == "space" and space and space.name != change.name:
                 raise HTTPException(403, "空间管理员只能调整建库权限，不能修改空间名称。")
             return self.check_members(
@@ -228,8 +245,8 @@ class Overview(BaseModel):
             if self.scope == "space" or (change.role == "tenant" and self.scope != "platform"):
                 raise HTTPException(403, "无权变更该管理角色。")
             if change.role == "space":
-                if not any(s.space_id == change.space_id and s.backend_id == "dap" for s in self.spaces):
-                    raise HTTPException(403, "只能指派或移除可管理的 DA 空间角色。")
+                if not any(s.space_id == change.space_id and s.backend_id in MANAGED_BACKENDS for s in self.spaces):
+                    raise HTTPException(403, "只能指派或移除可管理的知识空间角色。")
             if change.remove:
                 for scope in self.scopes:
                     if scope.user_id != change.user_id or scope.role != change.role:
@@ -241,8 +258,8 @@ class Overview(BaseModel):
         if not isinstance(change, (DocumentChange, GrantChange, AssignmentChange, ShareRevocation, Lookup)):
             raise HTTPException(403, "无权执行此操作。")
         kb = next((kb for kb in self.kbs if kb.kb_id == change.kb_id), None)
-        if not kb or kb.backend_id != "dap":
-            raise HTTPException(403, "请选择管理范围内的 DA 知识库。")
+        if not kb or kb.backend_id not in MANAGED_BACKENDS:
+            raise HTTPException(403, "请选择管理范围内的知识库。")
         if isinstance(change, Lookup):
             return self.check_members([change.user_id], [])
         if isinstance(change, AssignmentChange):
@@ -325,7 +342,8 @@ PUBLIC_REASONS = frozenset({
     "空间不能扩大组织允许的共享对象或操作",
     "空间不能扩大组织允许的角色范围",
     "空间管理员不能修改组织共享上限",
-    "请选用当前组织的 DA 空间",
+    "请选用当前组织的可管理知识空间",
+    "space backend cannot be changed",
     "策略或共享记录已变化，请重新预览后保存",
     "成员已离开组织",
 })
@@ -346,6 +364,8 @@ async def _management(
     if 200 <= status < 300:
         return data
     if status in (400, 403, 409, 422) and detail and detail.removesuffix("。") in PUBLIC_REASONS:
+        if detail.removesuffix("。") == "space backend cannot be changed":
+            detail = "不能更改知识空间所属的后端。"
         raise HTTPException(status, detail)
     if status in (403, 404):
         raise HTTPException(403, "当前账号无权管理该范围，或目标已不可用。")
@@ -374,7 +394,12 @@ async def _overview(runtime: AdminRuntime, actor: Actor, query: OverviewQuery) -
 
 @enterprise_router.post("/overview")
 async def overview(request: Request, actor: CurrentActor, body: OverviewQuery) -> Overview:
-    view = await _overview(request.app.state.runtime, actor, body)
+    runtime = request.app.state.runtime
+    view = await _overview(runtime, actor, body)
+    view.weknora_settings_enabled = bool(
+        actor.platform_admin and runtime.weknora_settings_ready()
+        and (not view.enabled_backends or "weknora" in view.enabled_backends)
+    )
     if view.tenant_id and view.users:
         try:
             active = await active_members(request, view.tenant_id, [member.user_id for member in view.users])
@@ -441,7 +466,7 @@ async def policy_preview(request: Request, actor: CurrentActor, body: PolicyPrev
     preview = _validated(PreviewResult, data)
     visible = set()
     for kb in current.kbs:
-        if kb.backend_id == "dap" and (body.space_id is None or kb.space_id == body.space_id):
+        if kb.backend_id in MANAGED_BACKENDS and (body.space_id is None or kb.space_id == body.space_id):
             visible.add(kb.kb_id)
     if any(impact.kb_id not in visible for impact in preview.impacts):
         # Never let an operator confirm an incomplete list of changes.
@@ -449,13 +474,13 @@ async def policy_preview(request: Request, actor: CurrentActor, body: PolicyPrev
     return preview
 
 
-@enterprise_router.post("/lookup")
+@enterprise_router.post("/lookup", response_model_exclude_unset=True)
 async def lookup(request: Request, actor: CurrentActor, body: Lookup) -> LookupResult:
     current = await _checked_overview(request, actor, body)
     data = await _management(request.app.state.runtime, actor, "lookup", body)
     result = _validated(LookupResult, data)
-    visible = {s.space_id for s in current.spaces if s.backend_id == "dap"}
-    result.creatable_spaces = [s for s in result.creatable_spaces if s.space_id in visible]
+    visible = {s.space_id: s.backend_id for s in current.spaces if s.backend_id in MANAGED_BACKENDS}
+    result.creatable_spaces = [s for s in result.creatable_spaces if visible.get(s.space_id) == s.backend_id]
     return result
 
 

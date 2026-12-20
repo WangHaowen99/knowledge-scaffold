@@ -1,4 +1,4 @@
-"""DA document metadata and decisions under the enterprise store lock."""
+"""Managed document metadata and decisions under the enterprise store lock."""
 
 from fastapi import HTTPException
 
@@ -6,15 +6,18 @@ from .enterprise_schemas import DocumentAccess
 from .enterprise_store import MEMBERSHIPS, assigned_actions
 
 
-async def da_library(conn, body):
+async def managed_library(conn, body):
     kb = await conn.fetchrow(
         """SELECT space_id, owner FROM enterprise_kbs
-           WHERE tenant_id=$1 AND kb_id=$2 AND backend_id='dap' AND NOT removed""",
+           WHERE tenant_id=$1 AND kb_id=$2 AND backend_id IN ('dap', 'weknora') AND NOT removed""",
         body.tenant_id, body.kb_id,
     )
     if not kb:
-        raise HTTPException(403, "registered DA library required")
+        raise HTTPException(403, "registered managed library required")
     return kb
+
+
+da_library = managed_library
 
 
 USER_GRANTS = MEMBERSHIPS + """
@@ -32,11 +35,11 @@ async def sync_metadata(conn, body, owner):
         if body.remove_ids:
             permitted = await mutable_ids(conn, body, owner, body.remove_ids, "delete", actions)
             if set(body.remove_ids) != set(permitted):
-                raise HTTPException(403, "insufficient DA document access")
+                raise HTTPException(403, "insufficient document access")
         if not actions and not await conn.fetchrow(
             USER_GRANTS + " LIMIT 1", body.tenant_id, body.user_id, body.kb_id,
         ):
-            raise HTTPException(403, "insufficient DA library access")
+            raise HTTPException(403, "insufficient library access")
 
     target = (body.tenant_id, body.kb_id)
     if body.items:

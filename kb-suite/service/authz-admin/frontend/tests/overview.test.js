@@ -59,3 +59,19 @@ test('dynamic all-members grants paginate across libraries, preserving owners an
   assert.equal(accessPage(updated, names, '', 1, 10).total, 12);
   assert.equal(accessPage(updated, names, 'operator_a', 1, 10).total, 0);
 });
+
+test('combined DA and WeKnora access is searchable by backend, with OJW excluded', () => {
+  const space = { space_id: 'wk_default', backend_id: 'weknora', name: '示例空间' };
+  const view = {
+    ...data, spaces: [...data.spaces, space],
+    kbs: [...data.kbs, { ...data.kbs[0], ...space, kb_id: 'wk_a', name: '示例知识库' }],
+    assignments: [...data.assignments, { ...data.assignments[0], kb_id: 'wk_a' }],
+  };
+  const index = accessIndex(view, libraryScope(view).libraries);
+  const page = (term) => accessPage(index, resourceNames(view), term, 1, 20);
+  assert.equal(page('').total, 8);
+  assert.equal(page('WeKNORA').total, 2);
+  assert.equal(page('DA').total, 6);
+  assert.equal(page('OJW').total, 0);
+  assert.deepEqual(page('weknora').rows[1].actions, ['read']);
+});

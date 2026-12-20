@@ -1,5 +1,5 @@
 // The 文件 tab: the knowledge base home (pipeline numbers, status bar, folder cards) or a folder, and its files.
-import { ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
@@ -21,13 +21,14 @@ import {
   type StatusSegment,
 } from './overview';
 import { accessDenied, rpc } from './rpc';
+import { documentErrors, failureSummary } from './documentErrors';
 import { documentListKey, DocumentListCache } from './documentListCache';
 import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, WikiStatus } from './types';
 import type { UploadState } from './uploader';
 import { uploadTypeTag } from './uploadHelpers';
-import { Badge, Empty, Spinner, useConfirm } from './ui';
+import { Badge, Button, Empty, Spinner, useConfirm } from './ui';
 
 const LIST_LIMIT = 200;
 /** The home shows the first top-level folders in the same order as the sidebar. */
@@ -296,7 +297,10 @@ function DocStatus({ doc }: { doc: DocumentItem }) {
         ? enrichItems(doc)
             .filter((e) => e.status !== 'completed')
             .map((e) => (
-              <span key={e.key} className={`enrich enrich-${e.tone}`} title={e.key === 'wiki' ? doc.wiki_error ?? undefined : undefined}>
+              <span key={e.key} className={`enrich enrich-${e.tone}`} title={
+                e.key === 'summary' && e.status === 'failed' ? doc.summary_error?.trim() || '摘要生成失败'
+                  : e.key === 'wiki' ? doc.wiki_error ?? undefined : undefined
+              }>
                 {e.tone === 'info' ? <Spinner size={10} /> : null}
                 {`${e.label} ${ENRICH_LABEL[e.status] ?? e.status}`}
               </span>
@@ -496,6 +500,8 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
 
   const rowsOf = (list: DocumentItem[]) =>
     list.map((doc) => {
+      const { parse, summary } = documentErrors(doc, 'list');
+      const message = parse ?? summary;
       const where = filtering ? relativeFolder(doc.folder_path, folder) : '';
       return (
         <tr key={doc.id} className={openDoc === doc.id ? 'row-active' : ''} onClick={() => onOpenDoc(doc.id)}>
@@ -510,15 +516,10 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
               </span>
             </div>
             {where ? <div className="doc-path">{where}</div> : null}
-            {doc.parse_status === 'failed' && doc.error_message ? (
-              <div className="doc-error" title={doc.error_message}>
-                {doc.error_code ? <code>{doc.error_code}</code> : null}
-                {doc.error_message}
-              </div>
-            ) : null}
-            {doc.parse_status !== 'failed' && doc.summary_status === 'failed' && doc.summary_error ? (
-              <div className="doc-error" title={doc.summary_error}>
-                摘要失败：{doc.summary_error}
+            {message ? (
+              <div className="doc-error" title={message}>
+                {parse && doc.error_code ? <code>{doc.error_code}</code> : null}
+                <span>{message}</span>
               </div>
             ) : null}
           </td>
@@ -638,6 +639,9 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
                       {doc.parse_status === 'completed' ? (
                         <>
                           {doc.chunk_count} 分块{showQuestions ? ` · ${doc.question_count} 问` : ''}
+                          {doc.summary_status === 'failed' ? (
+                            <span className="text-danger" title={doc.summary_error?.trim() || '摘要生成失败'}> · 摘要失败</span>
+                          ) : null}
                         </>
                       ) : (
                         <span className={`text-${statusOf(doc).tone}`}>{statusOf(doc).label}</span>
@@ -684,6 +688,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
     );
   }
 
+  const failures = failureSummary(docs ?? []);
   return (
     <div className="files">
       {empty ? (
@@ -742,6 +747,26 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
           ) : !filtering && children.length && docs?.length ? (
             // a folder with subfolders: the table below holds only this level
             <div className="list-sub muted">这一层 {total} 个文件</div>
+          ) : null}
+          {failures ? (
+            <div className="error-box files-error-banner" role="alert">
+              <AlertCircle size={18} aria-hidden="true" />
+              <div className="grow">
+                <strong>
+                  {[
+                    failures.parseCount ? `${failures.parseCount} 篇文档解析/向量化失败` : '',
+                    failures.summaryCount ? `${failures.summaryCount} 篇文档摘要生成失败` : '',
+                  ].filter(Boolean).join('，')}
+                </strong>
+                <div className="doc-upstream-error">{failures.message}</div>
+              </div>
+              <div className="files-error-actions">
+                <Button size="sm" title={failures.example.title} onClick={() => onOpenDoc(failures.example.id)}>查看详情</Button>
+                {failures.parseCount && status !== 'failed' ? (
+                  <Button size="sm" onClick={() => setStatus('failed')}>只看解析失败</Button>
+                ) : null}
+              </div>
+            </div>
           ) : null}
           {listBody}
         </>

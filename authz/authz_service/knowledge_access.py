@@ -3,16 +3,16 @@
 from fastapi import HTTPException
 
 from .enterprise import audit, require_member
-from .enterprise_documents import da_library
+from .enterprise_documents import managed_library
 from .enterprise_groups import groups, spaces
-from .enterprise_schemas import Management
+from .enterprise_schemas import MANAGED_BACKENDS, Management
 from .knowledge_data import assignments, audit_reduction, policies, roles, save_assignment
 from .knowledge_policy import effective, retained
 from .knowledge_schemas import ACTIONS, Assignment, Effective, ShareOptions, ordered
 
 
 async def library(conn, body, actor=None):
-    kb = await da_library(conn, body)
+    kb = await managed_library(conn, body)
     if isinstance(body, Management):
         actor.check_space(kb["space_id"])
     else:
@@ -132,7 +132,7 @@ def membership_paths(graph, subject_type, subject_id, user):
     return paths
 
 
-async def lookup(conn, body, actor):
+async def lookup(conn, body, actor, *, enabled_backends=MANAGED_BACKENDS):
     kb = await library(conn, body, actor)
     tenant, user = body.tenant_id, body.user_id
     await require_member(conn, tenant, user)
@@ -148,7 +148,7 @@ async def lookup(conn, body, actor):
             sources.append(dict(source=grant.source, role_name=grant.role_name, actions=grant.actions,
                                 version=grant.version, paths=paths))
     for space in await spaces(conn, tenant, actor.spaces):
-        if space["backend_id"] != "dap":
+        if space["backend_id"] not in MANAGED_BACKENDS or space["backend_id"] not in enabled_backends:
             continue
         paths = []
         if space["create_all"]:
@@ -159,6 +159,7 @@ async def lookup(conn, body, actor):
             for group_id in space["create_groups"]:
                 paths += membership_paths(graph, "group", group_id, user)
         if paths:
-            creation.append(dict(space_id=space["space_id"], name=space["name"], paths=paths))
+            creation.append(dict(space_id=space["space_id"], name=space["name"],
+                                 backend_id=space["backend_id"], paths=paths))
     return Effective(owner=owner, actions=ordered({a for s in sources for a in s["actions"]}),
                      sources=sources, creatable_spaces=creation)
