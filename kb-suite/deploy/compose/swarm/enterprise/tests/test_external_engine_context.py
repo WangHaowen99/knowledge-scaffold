@@ -75,6 +75,14 @@ class ExternalEngineContext(unittest.TestCase):
         }
         self.token = enterprise._SETTINGS.set(settings)
         packages = {"demo-plugin": self.plugin}
+
+        def plugin_dir(name):
+            # 与真实实现一致：未安装的插件抛 ValueError。
+            found = packages.get(name)
+            if found is None:
+                raise ValueError(f"plugin package not found: {name}")
+            return found
+
         patches = [
             patch("jiuwenswarm.enterprise.is_enterprise", return_value=True),
             patch.object(skills_mcp, "_enterprise_tenant_root", return_value=(True, self.tenant)),
@@ -83,7 +91,7 @@ class ExternalEngineContext(unittest.TestCase):
             patch.object(skills_mcp, "_session_equipment", side_effect=lambda _sid: dict(self.equipment)),
             patch.object(skills_mcp, "_preferred_language", return_value="zh"),
             patch("jiuwenswarm.common.utils.get_agent_skills_dir", return_value=self.skills_dir),
-            patch.object(equipment, "resolve_plugin_dir", side_effect=lambda name: packages[name]),
+            patch.object(equipment, "resolve_plugin_dir", side_effect=plugin_dir),
             patch.object(equipment, "resolve_agent_template_dir", return_value=self.expert),
             patch("jiuwenswarm.server.runtime.mcp.state_store.connected_mcp_skill_dirs",
                   return_value=[{"name": "kb-search", "dir": str(self.mcp_skills)},
@@ -160,7 +168,7 @@ class ExternalEngineContext(unittest.TestCase):
         self.assertNotIn(SECRET, note)
 
     def test_host_mcp_is_mounted_without_skills(self):
-        entry = {"name": "swarm_skills", "url": "http://198.51.100.10/trust/v1/skills/mcp", "headers": {}}
+        entry = {"name": "swarm_skills", "url": "https://host.example.net/trust/v1/skills/mcp", "headers": {}}
         with patch("jiuwenswarm.enterprise.is_enterprise", return_value=False), patch(
             "jiuwenswarm.server.runtime.session.session_metadata.get_session_equipment", return_value={}
         ), patch("jiuwenswarm.trust.runtime.session_skills_mcp_entry", return_value=entry):
