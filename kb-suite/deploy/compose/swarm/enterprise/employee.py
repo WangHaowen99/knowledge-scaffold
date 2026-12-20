@@ -160,7 +160,7 @@ def _saved_mode(settings, key, filename, default, existing, aliases=None):
     requested = os.getenv(key)
     if bound is not None and requested is not None and requested != bound:
         coexisting = key == MODE and ({bound, requested} == {"local", "oauth2-demo"}
-                                     or (bound, requested) == ("oauth2-demo", "oauth2"))
+                                      or (bound, requested) == ("oauth2-demo", "oauth2"))
         if not coexisting:
             raise ValueError(f"{key} 已绑定为 {bound}。请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
     return requested if requested is not None else bound or default
@@ -197,7 +197,8 @@ def configure(settings, action, log):
         requested = knowledge_backends()
         if saved_backends is not None and os.getenv(BACKENDS, "").strip() and \
                 tuple(saved_backends.split(",")) != requested:
-            raise ValueError(f"KBS_KNOWLEDGE_BACKENDS 已绑定为 {saved_backends}。切换后端请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
+            raise ValueError(f"KBS_KNOWLEDGE_BACKENDS 已绑定为 {saved_backends}。"
+                             "切换后端请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
         backends = tuple(saved_backends.split(",")) if saved_backends else requested
         os.environ[BACKENDS] = ",".join(backends)
     install = action in ("up", "configure-login")

@@ -30,9 +30,11 @@ def required_fields(backends=None):
         fields["enterprise/enterprise.env"] = tuple(k for k in names if k != "USER_PASSWORD")
     if employee.authz_enabled():
         selected = tuple(backends if backends is not None else employee.knowledge_backends())
-        fields["gateway.env"] = tuple(
-            key for name, key in (("dap", "KBGW_DAP_ADAPTER_KEY"), ("weknora", "KBGW_WEKNORA_ADAPTER_KEY"))
-            if name in selected)
+        gateway = []
+        for name, key in (("dap", "KBGW_DAP_ADAPTER_KEY"), ("weknora", "KBGW_WEKNORA_ADAPTER_KEY")):
+            if name in selected:
+                gateway.append(key)
+        fields["gateway.env"] = tuple(gateway)
         if "weknora" in selected:
             fields["weknora.env"] = RANDOM_FIELDS["weknora.env"]
         else:
