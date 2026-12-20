@@ -137,7 +137,8 @@ fi
 # unreachable (deploy.env / environment above override them).
 : "${KBS_PYPI_INDEX:=https://pypi.tuna.tsinghua.edu.cn/simple}"
 : "${KBS_PGDG_MIRROR:=http://mirrors.aliyun.com/postgresql/repos/apt}"
-export KBS_PYPI_INDEX KBS_PGDG_MIRROR
+: "${KBS_APT_MIRROR:=http://mirrors.huaweicloud.com}"
+export KBS_PYPI_INDEX KBS_PGDG_MIRROR KBS_APT_MIRROR
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
