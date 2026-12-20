@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
@@ -168,6 +168,19 @@ def registry(names):
     return json.dumps({"backends": rows}, ensure_ascii=False)
 
 
+def weknora_ssrf_hosts(settings):
+    """Hosts WeKnora must be allowed to call: its model endpoints plus any configured MinerU hosts."""
+    current = os.environ.get("KBS_MINERU_SSRF_ALLOW", "host.docker.internal")
+    hosts = [item.strip() for item in current.split(",") if item.strip()]
+    for name in ("secrets.env", "weknora.env"):
+        values = first_install.values(settings / name)
+        for key in ("KBS_LLM_BASE_URL", "WEKNORA_CHAT_BASE_URL", "WEKNORA_EMBED_BASE_URL"):
+            host = urlsplit(values.get(key, "").strip()).hostname
+            if host and host not in hosts:
+                hosts.append(host)
+    return ",".join(hosts) or "host.docker.internal"
+
+
 def projects(settings, options=None, *, action="status"):
     options = options_for(settings) if options is None else options
     selected = options.get("knowledge_backends")
@@ -184,6 +197,8 @@ def projects(settings, options=None, *, action="status"):
     files = ["gateway.env", "onto.env", "deploy.env"]
     if not selected or "weknora" in selected:
         files.insert(1, "weknora.env")
+    if not selected:
+        os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
     if not selected or "dap" in selected:
         files.insert(-2, "da-platform.env")
     for name in files:
@@ -220,6 +235,8 @@ def projects(settings, options=None, *, action="status"):
         required(registration / "registration.json")
         app += ["-f", str(HERE / "compose.agent-registration.yaml")]
     if selected:
+        if "weknora" in selected:
+            os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
         credentials = ["--env-file", required(settings / "enterprise-authz.env")]
         os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
         os.environ["KBS_AUTHZ_ENABLED_BACKENDS"] = ",".join(selected)

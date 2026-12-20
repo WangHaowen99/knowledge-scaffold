@@ -432,3 +432,16 @@ def test_legacy_release_records_default_to_dap_only():
     assert start.releases.release_backends(
         start, {"images": {"kb-gateway": "x", "authz": "y"}, "backends": ["dap", "weknora"]}) == ("dap", "weknora")
     assert start.releases.release_backends(start, {"images": {}}) == ()
+
+
+def test_weknora_ssrf_allows_configured_model_hosts(settings, monkeypatch):
+    monkeypatch.delenv("KBS_MINERU_SSRF_ALLOW", raising=False)
+    (settings / "secrets.env").write_text(
+        "KBS_LLM_BASE_URL=https://llm.intranet.example/v1\nKBS_LLM_API_KEY=x\nDA_ENGINE_SECRET=y\n")
+    (settings / "weknora.env").write_text("WEKNORA_EMBED_BASE_URL=http://10.1.2.3:8000/v1\n")
+    hosts = start.weknora_ssrf_hosts(settings).split(",")
+    assert "host.docker.internal" in hosts
+    assert "llm.intranet.example" in hosts and "10.1.2.3" in hosts
+    monkeypatch.setenv("KBS_MINERU_SSRF_ALLOW", "mineru.internal")
+    hosts = start.weknora_ssrf_hosts(settings).split(",")
+    assert hosts[0] == "mineru.internal" and "llm.intranet.example" in hosts
