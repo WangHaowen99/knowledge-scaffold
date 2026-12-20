@@ -1,0 +1,128 @@
+diff --git a/agent_gateway/common/expert_http_routes.py b/agent_gateway/common/expert_http_routes.py
+index e3dd808..725de64 100644
+--- a/agent_gateway/common/expert_http_routes.py
++++ b/agent_gateway/common/expert_http_routes.py
+@@ -1,6 +1,6 @@
+ # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ 
+-"""专家包 HTTP 的线上路径。
++"""专家包和插件包 HTTP 的线上路径。
+ 
+ 只保留方法、动词和路径。不读产品形态，不含北向查询参数或说明文字。
+ """
+@@ -69,6 +69,16 @@ EXPERT_GROUP_HTTP_ROUTES: tuple[ExpertHttpRoute, ...] = (
+ )
+ 
+ 
++# 企业用户端插件广场专用网址。插件包目录和启停都在执行服务上，但企业版
++# 用户端只走 HTTP 北向，需要与专家包一样从专用网址进入。
++PLUGIN_PACKAGE_HTTP_ROUTES: tuple[ExpertHttpRoute, ...] = (
++    ExpertHttpRoute("plugin_packages.list", "POST", "/plugin-packages/actions/list"),
++    ExpertHttpRoute("plugin_packages.show", "POST", "/plugin-packages/actions/show"),
++    ExpertHttpRoute("plugin_packages.install", "POST", "/plugin-packages/actions/install"),
++    ExpertHttpRoute("plugin_packages.uninstall", "POST", "/plugin-packages/actions/uninstall"),
++)
++
++
+ def expert_http_routes() -> tuple[ExpertHttpRoute, ...]:
+-    """当前已约定的专家包和专家团专用网址。"""
+-    return EXPERT_TEMPLATE_HTTP_ROUTES + EXPERT_GROUP_HTTP_ROUTES
++    """当前已约定的专家包、专家团和插件包专用网址。"""
++    return EXPERT_TEMPLATE_HTTP_ROUTES + EXPERT_GROUP_HTTP_ROUTES + PLUGIN_PACKAGE_HTTP_ROUTES
+diff --git a/agent_gateway/enterprise/capabilities/experts/http_routes.py b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+index 4904f6c..c4828f3 100644
+--- a/agent_gateway/enterprise/capabilities/experts/http_routes.py
++++ b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+@@ -1,6 +1,6 @@
+ # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ 
+-"""企业版北向专家包路由。路径来自公共报文，这里只补 Gateway 北向字段。"""
++"""企业版北向专家包和插件包路由。路径来自公共报文，这里只补 Gateway 北向字段。"""
+ 
+ from __future__ import annotations
+ 
+@@ -113,6 +113,30 @@ _NORTHBOUND: dict[str, dict] = {
+         "path_to_param": {"id": "id"},
+         "accept_body": True,
+     },
++    "plugin_packages.list": {
++        "summary": "列出可见的插件包",
++        "query_keys": (),
++        "path_to_param": {},
++        "accept_body": True,
++    },
++    "plugin_packages.show": {
++        "summary": "插件包详情",
++        "query_keys": (),
++        "path_to_param": {},
++        "accept_body": True,
++    },
++    "plugin_packages.install": {
++        "summary": "安装插件包",
++        "query_keys": (),
++        "path_to_param": {},
++        "accept_body": True,
++    },
++    "plugin_packages.uninstall": {
++        "summary": "卸载插件包",
++        "query_keys": (),
++        "path_to_param": {},
++        "accept_body": True,
++    },
+ }
+ 
+ 
+diff --git a/tests/unit_tests/gateway/test_enterprise_plugin_http_routes.py b/tests/unit_tests/gateway/test_enterprise_plugin_http_routes.py
+new file mode 100644
+index 0000000..7d470ce
+--- /dev/null
++++ b/tests/unit_tests/gateway/test_enterprise_plugin_http_routes.py
+@@ -0,0 +1,48 @@
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++
++"""插件广场的四条 HTTP 专用网址只在企业版挂出，并与南向路径一致。"""
++
++from __future__ import annotations
++
++import pytest
++
++from agent_gateway.channel_manager.web.http_routes.mapped import mapped_routes_for_edition
++from agent_gateway.channel_manager.web.outbound import bind_http_session
++from agent_gateway.enterprise.capabilities.experts.http_routes import pod_http_routes
++from agent_gateway.southbound.data.rest_map import _lookup_route
++
++PLUGIN_MARKET_METHODS = (
++    "plugin_packages.list",
++    "plugin_packages.show",
++    "plugin_packages.install",
++    "plugin_packages.uninstall",
++)
++
++
++@pytest.mark.parametrize("method", PLUGIN_MARKET_METHODS)
++def test_enterprise_mounts_plugin_market_routes(method: str) -> None:
++    routes = {route.rpc_method: route for route in mapped_routes_for_edition(enterprise=True)}
++    route = routes.get(method)
++    assert route is not None
++    assert (route.http_method, route.path) == pod_http_routes()[method]
++    assert route.path == f"/plugin-packages/actions/{method.rsplit('.', 1)[1]}"
++
++
++@pytest.mark.parametrize("method", PLUGIN_MARKET_METHODS)
++def test_personal_omits_plugin_market_routes(method: str) -> None:
++    routes = {route.rpc_method for route in mapped_routes_for_edition(enterprise=False)}
++    assert method not in routes
++
++
++def test_enterprise_looks_up_plugin_market_southbound_routes(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
++    for method in PLUGIN_MARKET_METHODS:
++        assert _lookup_route(method, is_stream=False) == pod_http_routes()[method]
++
++
++def test_plugin_market_uses_shared_user_route_without_session_param() -> None:
++    envelope, params = bind_http_session(
++        "plugin_packages.list", {"user_id": "demo-user", "filter": "plaza"}, bind_param=False,
++    )
++    assert envelope == "shared_user_demo-user"
++    assert params == {"user_id": "demo-user", "filter": "plaza"}

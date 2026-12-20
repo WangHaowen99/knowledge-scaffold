@@ -1,0 +1,34 @@
+diff --git a/jiuwenswarm/server/worker/execution_requests.py b/jiuwenswarm/server/worker/execution_requests.py
+index e5e24bd..772b00d 100644
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -3972,7 +3972,7 @@ class ExecutionRequests:
+         if request.req_method is None:
+             return False
+         method = request.req_method.value
+-        if method in cls._ROUTED_CONNECTOR_SETUP:
++        if method in cls._ROUTED_CONNECTOR_SETUP or method in cls._ROUTED_PLUGIN_MARKET_WRITES:
+             return cls._is_user_connector_route(request)
+         if method in cls._ROUTED_CATALOG_READS:
+             params = request.params if isinstance(request.params, dict) else {}
+@@ -3992,6 +3992,12 @@ class ExecutionRequests:
+         "mcp.oauth.start", "mcp.wait_auth", "mcp.cancel_connect",
+     })
+ 
++    # 插件广场的安装和卸载由用户发起、作用于用户级路由，和连接器安装同属
++    # 无任务的用户操作；目录读取走 _ROUTED_CATALOG_READS。
++    _ROUTED_PLUGIN_MARKET_WRITES = frozenset({
++        "plugin_packages.install", "plugin_packages.uninstall",
++    })
++
+     @staticmethod
+     def _is_user_connector_route(request: AgentRequest) -> bool:
+         params = request.params
+@@ -4013,6 +4019,7 @@ class ExecutionRequests:
+         "agent_groups.file.list", "agent_groups.file.read",
+         "team.list", "team.quota.get",
+         "mcp.list", "mcp.show", "mcp.sources.providers",
++        "plugin_packages.list", "plugin_packages.show",
+         "models.list", "locale.get_conf",
+     })
+ 

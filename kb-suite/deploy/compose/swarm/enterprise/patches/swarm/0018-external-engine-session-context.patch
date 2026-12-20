@@ -1,0 +1,670 @@
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -1051,7 +1051,6 @@ def _build_external_mcp_servers(
+ ) -> tuple[ProtocolMcpServerConfig, ...]:
+     """Collect session MCPs, portable plugin MCPs, and the host Session Skill MCP."""
+     from jiuwenswarm.common.config import get_mcp_server_config
+-    from jiuwenswarm.trust import skills_mcp
+     from jiuwenswarm.trust.runtime import session_skills_mcp_entry
+ 
+     remote = _is_remote_provider(provider_name)
+@@ -1084,18 +1083,12 @@ def _build_external_mcp_servers(
+         if spec is not None and spec.name not in servers:
+             servers[spec.name] = spec
+ 
+-    # Mount host Session Skill MCP whenever host/project/plugin/MCP skills are available.
+-    host_skills = skills_mcp.collect_session_skills(
+-        session_id,
+-        extra_plugin_names=plugin_names,
+-        extra_mcp_names=all_connector_names,
+-    )
+-    if host_skills:
+-        skill_entry = session_skills_mcp_entry(session_id, actor, remote=remote)
+-        if skill_entry is not None:
+-            spec = _entry_to_protocol_mcp(skill_entry, provider_name=provider_name, actor=actor, remote=remote)
+-            if spec is not None:
+-                servers[spec.name] = spec
++    # The host MCP serves skills and the session context, so it is mounted even without skills.
++    skill_entry = session_skills_mcp_entry(session_id, actor, remote=remote)
++    if skill_entry is not None:
++        spec = _entry_to_protocol_mcp(skill_entry, provider_name=provider_name, actor=actor, remote=remote)
++        if spec is not None:
++            servers[spec.name] = spec
+ 
+     return tuple(servers.values())
+ 
+@@ -1262,26 +1255,45 @@ def _augment_external_query_with_skills(
+     return query
+ 
+ 
+-def _skills_system_hint(session_id: str, params: Mapping[str, Any] | None) -> str:
+-    """Build a compact catalog note for session startup when host skills are mounted."""
++def _skills_system_hint(
++    session_id: str,
++    params: Mapping[str, Any] | None,
++    *,
++    current_model: str = "",
++    tool_available: bool = True,
++) -> str:
++    """Build the session-start note: the session context the native engine gets, then the skill catalog."""
+     from jiuwenswarm.trust import skills_mcp
+ 
+     mcp_names, plugin_names = _resolve_external_equipment_lists(session_id, params)
++    sections: list[str] = []
++    try:
++        context = skills_mcp.build_session_context(
++            session_id,
++            plugin_names=plugin_names,
++            mcp_names=mcp_names,
++            current_model=current_model,
++        )
++        sections.append(skills_mcp.format_session_context(context, tool_available=tool_available))
++    except Exception:  # noqa: BLE001 - the note is informative; the turn still starts
++        logger.warning("External Harness session context note failed for session %s", session_id, exc_info=True)
+     host_skills = skills_mcp.collect_session_skills(
+         session_id,
+         extra_plugin_names=plugin_names,
+         extra_mcp_names=mcp_names,
+     )
+-    if not host_skills:
+-        return ""
+-    lines = [
+-        "【WorkSwarm 宿主技能目录】宿主已通过 MCP 服务 `swarm_skills` 暴露以下可用技能（工具：`list_host_skills`、`read_host_skill`）。"
+-        "当任务匹配某项技能时，调用 `read_host_skill(name=...)` 读取完整指引："
+-    ]
+-    for entry in list(host_skills.values())[:25]:
+-        desc = f"：{entry.description[:100]}" if entry.description else ""
+-        lines.append(f"- {entry.name}{desc}")
+-    return "\n".join(lines)
++    if host_skills and tool_available:
++        lines = [
++            "【WorkSwarm 宿主技能目录】宿主已通过 MCP 服务 `swarm_skills` 暴露以下可用技能（工具：`list_host_skills`、`read_host_skill`）。"
++            "当任务匹配某项技能时，调用 `read_host_skill(name=...)` 读取完整指引："
++        ]
++        for entry in list(host_skills.values())[:25]:
++            desc = f"：{entry.description[:100]}" if entry.description else ""
++            lines.append(f"- {entry.name}{desc}")
++        if len(host_skills) > 25:
++            lines.append(f"- ……共 {len(host_skills)} 个，其余请调用 `list_host_skills` 分页查看")
++        sections.append("\n".join(lines))
++    return "\n\n".join(sections)
+ 
+ 
+ async def start_external_harness(
+@@ -1843,7 +1855,12 @@ async def _ensure_external_harness(
+         session_id=session_id,
+         provider_name=provider_name,
+     )
+-    skills_hint = _skills_system_hint(session_id, req_params) or None
++    skills_hint = _skills_system_hint(
++        session_id,
++        req_params,
++        current_model=model_choice.model if model_choice is not None else "",
++        tool_available=any(s.name == "swarm_skills" for s in extra_mcp_servers),
++    ) or None
+     io = await start_external_harness(
+         session_id=session_id,
+         agent_template_name=str(binding["agent_template_name"]),
+diff --git a/jiuwenswarm/trust/enterprise.py b/jiuwenswarm/trust/enterprise.py
+--- a/jiuwenswarm/trust/enterprise.py
++++ b/jiuwenswarm/trust/enterprise.py
+@@ -69,6 +69,26 @@ def model_for_request(request, session_id):
+     raise TrustError(403, "model is not assigned to this enterprise Agent")
+ 
+ 
++def model_catalog(session_meta: dict) -> list[dict]:
++    """Models this enterprise Agent may use, as alias and model name only; the current one is marked."""
++    models = ((_SETTINGS.get() or {}).get("models") or {}).get("defaults") or []
++    selection = session_meta.get("model_selection") if isinstance(session_meta, dict) else None
++    selected = selection.get("id") if isinstance(selection, dict) else None
++    out = []
++    for entry in models:
++        name = str((entry.get("model_client_config") or {}).get("model_name") or "").strip()
++        if not name:
++            continue
++        out.append({
++            "alias": str(entry.get("alias") or name).strip()[:80],
++            "model_name": name[:80],
++            "current": bool(selected) and selected in {entry.get("model_id"), entry.get("template_id")},
++        })
++    if out and not any(item["current"] for item in out):
++        out[0]["current"] = True
++    return out
++
++
+ def request_for_routing(routing):
+     return SimpleNamespace(metadata={"routing": {"group_id": routing["group_id"], "bot_id": routing["bot_id"]},
+                                      "user_id": routing["user_id"]}, user_id=routing["user_id"])
+diff --git a/jiuwenswarm/trust/enterprise_routes.py b/jiuwenswarm/trust/enterprise_routes.py
+--- a/jiuwenswarm/trust/enterprise_routes.py
++++ b/jiuwenswarm/trust/enterprise_routes.py
+@@ -161,7 +161,7 @@ async def connector(request: Request, name: str):
+ 
+ @router.api_route("/trust/v1/skills/mcp", methods=["POST", "DELETE"])
+ async def skills(request: Request):
+-    from jiuwenswarm.trust.skills_mcp import dispatch_jsonrpc
++    from jiuwenswarm.trust.skills_mcp import CONTEXT_TOOL_NAME, dispatch_jsonrpc
+ 
+     ticket = _ticket(request, "mcp:invoke")
+     sid = ticket["sid"]
+@@ -172,6 +172,9 @@ async def skills(request: Request):
+         return Response(status_code=204)
+     payload = await _body(request)
+     routing = ticket["routing"]
++    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
++    if payload.get("method") == "tools/call" and params.get("name") == CONTEXT_TOOL_NAME:
++        await _settings(routing)  # connectors and models come from the Agent template
+     with TenantContext.scoped(build_tenant_key(**routing), **routing):
+         reply = dispatch_jsonrpc(payload, session_id=sid)
+     return Response(status_code=202) if reply is None else JSONResponse(reply)
+diff --git a/jiuwenswarm/trust/skills_mcp.py b/jiuwenswarm/trust/skills_mcp.py
+--- a/jiuwenswarm/trust/skills_mcp.py
++++ b/jiuwenswarm/trust/skills_mcp.py
+@@ -6,6 +6,10 @@ Serves Swarm's enabled workspace/project/plugin/MCP skills over Streamable HTTP
+ LoopForest, etc.) can list and read Swarm skills without sharing the host
+ filesystem or modifying their own local skill stores.
+ 
++``get_host_session_context`` reports what the native engine is given for the
++same session: the bound expert, the selected plugins and connectors, the models
++assigned to the Agent and the size of the skill library.
++
+ Tools are intentionally named ``list_host_skills`` / ``read_host_skill`` so they
+ never collide with DeepAnalyze's native ``list_skills`` / ``skill_invoke`` tools.
+ """
+@@ -27,14 +31,28 @@ MCP_PROTOCOL_VERSION = "2025-03-26"
+ MAX_READ_CHARS = 32_000
+ DEFAULT_READ_CHARS = 16_000
+ SKILLS_MCP_SERVER_NAME = "swarm_skills"
++CONTEXT_TOOL_NAME = "get_host_session_context"
++DEFAULT_LIST_LIMIT = 30
++MAX_LIST_LIMIT = 50
++MAX_LIST_FILES = 15
++MAX_DESCRIPTION_CHARS = 200
++MAX_NAME_CHARS = 80
++MAX_CONTEXT_PLUGINS = 20
++MAX_CONTEXT_CONNECTORS = 30
++MAX_CONTEXT_MODELS = 20
++MAX_PLUGIN_PARTS = 10
++# get_host_session_context never returns more than this many characters.
++MAX_CONTEXT_CHARS = 24_000
+ 
+ _TOOLS = (
+     {
+         "name": "list_host_skills",
+         "description": (
+             "List skills enabled on the WorkSwarm host for this session (including "
+-            "skills configured in the WorkSwarm Skills menu and portable plugins). "
+-            "Use this to discover host-managed skills instead of engine-local skills."
++            "skills configured in the WorkSwarm Skills menu, project skills, portable "
++            "plugins and selected connectors). Use this to discover host-managed skills "
++            "instead of engine-local skills. Results are paged; pass next_offset as "
++            "offset to read the next page."
+         ),
+         "inputSchema": {
+             "type": "object",
+@@ -42,7 +60,20 @@ _TOOLS = (
+                 "query": {
+                     "type": "string",
+                     "description": "Optional substring filter over skill name or description.",
+-                }
++                },
++                "offset": {
++                    "type": "integer",
++                    "description": "Index of the first skill to return (default: 0).",
++                    "default": 0,
++                    "minimum": 0,
++                },
++                "limit": {
++                    "type": "integer",
++                    "description": f"Maximum skills to return (default: {DEFAULT_LIST_LIMIT}, max: {MAX_LIST_LIMIT}).",
++                    "default": DEFAULT_LIST_LIMIT,
++                    "minimum": 1,
++                    "maximum": MAX_LIST_LIMIT,
++                },
+             },
+             "additionalProperties": False,
+         },
+@@ -84,6 +115,17 @@ _TOOLS = (
+             "additionalProperties": False,
+         },
+     },
++    {
++        "name": CONTEXT_TOOL_NAME,
++        "description": (
++            "Return what the WorkSwarm host has equipped for this session: the current "
++            "expert and engine, the selected plugins and connectors, the models assigned "
++            "to this Agent and the number of host skills. Call it whenever the user asks "
++            "which experts, plugins, connectors, skills or models are available, instead "
++            "of answering from engine-local configuration."
++        ),
++        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
++    },
+ )
+ 
+ 
+@@ -158,16 +200,20 @@ def _session_equipment(session_id: str) -> dict[str, Any]:
+         return {}
+ 
+ 
+-def _session_project_dir(session_id: str) -> str:
++def _session_metadata(session_id: str) -> dict[str, Any]:
+     if not session_id:
+-        return ""
++        return {}
+     try:
+         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+ 
+         meta = get_session_metadata(session_id, cache_bust=True) or {}
+-        return str(meta.get("project_dir") or "").strip()
++        return meta if isinstance(meta, dict) else {}
+     except Exception:  # noqa: BLE001
+-        return ""
++        return {}
++
++
++def _session_project_dir(session_id: str) -> str:
++    return str(_session_metadata(session_id).get("project_dir") or "").strip()
+ 
+ 
+ def _scan_root(root: Path, *, source: str, disabled: set[str], out: dict[str, HostSkillEntry]) -> None:
+@@ -234,6 +280,19 @@ def _collect_plugin_skill_dirs(plugin_names: list[str]) -> list[tuple[str, Path]
+     return dirs
+ 
+ 
++def _enterprise_tenant_root() -> tuple[bool, Path | None]:
++    """Return ``(enterprise, tenant_root)``; enterprise without a bound tenant yields no root."""
++    from jiuwenswarm.enterprise import is_enterprise
++
++    if not is_enterprise():
++        return False, None
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    if not TenantContext.current_tenant_key():
++        return True, None
++    return True, TenantContext.current_tenant_root()
++
++
+ def collect_session_skills(
+     session_id: str,
+     *,
+@@ -247,30 +306,32 @@ def collect_session_skills(
+     2. Project-level skills dirs (``.agents/skills``, ``.claude/skills``)
+     3. Skills bundled in this session's enabled portable plugins
+     4. Skills bundled in this session's selected MCP connectors
++
++    Enterprise scans the same roots as the native engine, but only for a bound
++    tenant: a symlinked skills root and a project outside the tenant root are skipped.
+     """
++    enterprise, tenant_root = _enterprise_tenant_root()
++    if enterprise and tenant_root is None:
++        return {}
++    tenant_root = tenant_root.resolve() if tenant_root is not None else None
+     disabled = _disabled_skill_names()
+     out: dict[str, HostSkillEntry] = {}
+     try:
+         from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
+ 
+-        from jiuwenswarm.enterprise import is_enterprise
+         root = Path(get_agent_skills_dir())
+-        if is_enterprise():
+-            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+-            if TenantContext.current_tenant_key() and not root.is_symlink():
+-                _scan_root(root, source="host", disabled=disabled, out=out)
+-            return out
+-        _scan_root(root, source="host", disabled=disabled, out=out)
++        if tenant_root is None or not root.is_symlink():
++            _scan_root(root, source="host", disabled=disabled, out=out)
+         project_dir = _session_project_dir(session_id)
+         if project_dir:
+             for proj_root in get_project_skills_dirs(project_dir):
+-                _scan_root(Path(proj_root), source="project", disabled=disabled, out=out)
++                candidate = Path(proj_root)
++                if tenant_root is not None and not candidate.resolve().is_relative_to(tenant_root):
++                    continue
++                _scan_root(candidate, source="project", disabled=disabled, out=out)
+     except Exception:  # noqa: BLE001
+         logger.debug("[skills_mcp] failed scanning agent/project skill dirs", exc_info=True)
+ 
+-    from jiuwenswarm.enterprise import is_enterprise
+-    if is_enterprise():
+-        return out
+     equip = _session_equipment(session_id)
+     plugins = list(dict.fromkeys([*(equip.get("plugin_names") or []), *(extra_plugin_names or [])]))
+     for src, path in _collect_plugin_skill_dirs(plugins):
+@@ -321,20 +382,39 @@ def _skill_files(root: Path, limit: int = 30) -> list[str]:
+     return files
+ 
+ 
++def _int_arg(args: dict[str, Any], key: str, default: int, *, low: int, high: int | None = None) -> int:
++    raw = args.get(key)
++    try:
++        value = default if raw is None else int(raw)
++    except (TypeError, ValueError):
++        value = default
++    value = max(low, value)
++    return min(high, value) if high is not None else value
++
++
+ def _call_list_skills(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
++    """One page of host skills; worst case ``MAX_LIST_LIMIT`` entries with at most ``MAX_LIST_FILES`` files each."""
+     query = str(args.get("query") or "").strip().lower()
++    offset = _int_arg(args, "offset", 0, low=0)
++    limit = _int_arg(args, "limit", DEFAULT_LIST_LIMIT, low=1, high=MAX_LIST_LIMIT)
+     skills = collect_session_skills(session_id)
+-    items = []
+-    for entry in skills.values():
+-        if query and query not in entry.name.lower() and query not in entry.description.lower():
+-            continue
+-        items.append({
++    matches = [
++        entry
++        for entry in skills.values()
++        if not query or query in entry.name.lower() or query in entry.description.lower()
++    ]
++    page = matches[offset:offset + limit]
++    items = [
++        {
+             "name": entry.name,
+-            "description": entry.description,
++            "description": entry.description[:MAX_DESCRIPTION_CHARS],
+             "source": entry.source,
+-            "files": _skill_files(entry.root, limit=15),
+-        })
+-    payload = {"count": len(items), "skills": items}
++            "files": _skill_files(entry.root, limit=MAX_LIST_FILES),
++        }
++        for entry in page
++    ]
++    next_offset = offset + len(page) if offset + len(page) < len(matches) else None
++    payload = {"count": len(matches), "offset": offset, "next_offset": next_offset, "skills": items}
+     return {
+         "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+         "isError": False,
+@@ -380,6 +460,277 @@ def _call_read_skill(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
+     }
+ 
+ 
++def _names(values: Any) -> list[str]:
++    if not isinstance(values, (list, tuple)):
++        return []
++    return list(dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip()))
++
++
++def _preferred_language() -> str:
++    try:
++        from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
++
++        return "en" if resolve_preferred_language() == "en" else "zh"
++    except Exception:  # noqa: BLE001
++        return "zh"
++
++
++def _localized(value: Any, language: str, limit: int) -> str:
++    if isinstance(value, dict):
++        value = value.get(language) or value.get("zh") or value.get("en")
++    return value.strip()[:limit] if isinstance(value, str) else ""
++
++
++def _package_card(package_id: str, language: str, *, expert: bool) -> dict[str, Any]:
++    """Name, description and version from an installed package manifest; never its files."""
++    card: dict[str, Any] = {"id": package_id[:MAX_NAME_CHARS]}
++    try:
++        from jiuwenswarm.server.runtime import extension_package_manager as equipment
++
++        resolve = equipment.resolve_agent_template_dir if expert else equipment.resolve_plugin_dir
++        manifest = equipment.read_package_manifest(resolve(package_id)) or {}
++    except Exception:  # noqa: BLE001 - an unreadable package is reported by id only
++        return card
++    fields = (
++        ("name", manifest.get("display_name") or manifest.get("name"), MAX_NAME_CHARS),
++        ("description", manifest.get("display_description") or manifest.get("description"), MAX_DESCRIPTION_CHARS),
++        ("version", manifest.get("version"), 40),
++    )
++    for key, raw, limit in fields:
++        text = _localized(raw, language, limit)
++        if text:
++            card[key] = text
++    return card
++
++
++def _session_expert(meta: dict[str, Any], equip: dict[str, Any], language: str) -> dict[str, Any] | None:
++    binding = meta.get("session_runtime_binding")
++    binding = binding if isinstance(binding, dict) else {}
++    template = str(binding.get("agent_template_name") or equip.get("agent_template_name") or "").strip()
++    if not template:
++        return None
++    card = _package_card(template, language, expert=True)
++    engine = str(binding.get("provider_name") or "").strip()
++    if engine:
++        card["engine"] = engine[:MAX_NAME_CHARS]
++    runtime_template = str(binding.get("runtime_agent_template_name") or "").strip()
++    if runtime_template and runtime_template != template:
++        card["runtime_template"] = runtime_template[:MAX_NAME_CHARS]
++    return card
++
++
++def _connector_card(name: str, language: str, *, plugin: str = "") -> dict[str, Any]:
++    """A connector's name and description; its address, headers and credentials stay on the host."""
++    entry: Any = None
++    try:
++        from jiuwenswarm.enterprise import is_enterprise
++
++        if is_enterprise():
++            from jiuwenswarm.trust.enterprise import mcp_entry
++
++            entry = mcp_entry(name)
++        else:
++            from jiuwenswarm.common.config import get_mcp_server_config
++
++            entry = get_mcp_server_config(name)
++    except Exception:  # noqa: BLE001
++        entry = None
++    card: dict[str, Any] = {"name": name[:MAX_NAME_CHARS]}
++    if plugin:
++        card["plugin"] = plugin[:MAX_NAME_CHARS]
++    description = _localized(entry.get("description"), language, MAX_DESCRIPTION_CHARS) if isinstance(entry, dict) else ""
++    if description:
++        card["description"] = description
++    card["available"] = isinstance(entry, dict) and bool(entry.get("url") or entry.get("command"))
++    return card
++
++
++def _plugin_connectors(plugin_id: str) -> list[str]:
++    try:
++        from jiuwenswarm.server.runtime import extension_package_manager as equipment
++
++        connectors, inline = equipment.collect_plugin_portable_mcp_entries([plugin_id])
++    except Exception:  # noqa: BLE001
++        return []
++    return _names([*connectors, *(str(item.get("name") or "") for item in inline)])
++
++
++def _personal_models(meta: dict[str, Any]) -> list[dict[str, Any]]:
++    from jiuwenswarm.common.model_catalog import ModelCatalog
++
++    selection = meta.get("model_selection")
++    selected_id = str(selection.get("id") or "") if isinstance(selection, dict) else ""
++    saved_name = str(meta.get("model") or "").partition("#")[0].strip()
++    models: list[dict[str, Any]] = []
++    default_index = None
++    for item in ModelCatalog().list_public_models():
++        name = str(item.get("model_name") or "").strip()
++        if not name or not item.get("enabled", True):
++            continue
++        alias = str(item.get("alias") or name).strip()
++        if item.get("is_default") and default_index is None:
++            default_index = len(models)
++        models.append({
++            "alias": alias[:MAX_NAME_CHARS],
++            "model_name": name[:MAX_NAME_CHARS],
++            "current": (item.get("model_id") == selected_id) if selected_id else saved_name in {name, alias},
++        })
++    if models and not any(m["current"] for m in models):
++        models[default_index or 0]["current"] = True
++    return models
++
++
++def _session_models(meta: dict[str, Any], current_model: str) -> list[dict[str, Any]]:
++    try:
++        from jiuwenswarm.enterprise import is_enterprise
++
++        if is_enterprise():
++            from jiuwenswarm.trust.enterprise import model_catalog
++
++            models = model_catalog(meta)
++        else:
++            models = _personal_models(meta)
++    except Exception:  # noqa: BLE001 - the model list is informative only
++        logger.debug("[skills_mcp] failed listing session models", exc_info=True)
++        return []
++    if current_model and any(current_model in (m["model_name"], m["alias"]) for m in models):
++        for model in models:
++            model["current"] = current_model in (model["model_name"], model["alias"])
++    return models
++
++
++def _skill_summary(skills: dict[str, HostSkillEntry]) -> dict[str, Any]:
++    counts = {"host": 0, "project": 0, "plugin": 0, "connector": 0}
++    for entry in skills.values():
++        if entry.source.startswith("plugin:"):
++            counts["plugin"] += 1
++        elif entry.source.startswith("mcp:"):
++            counts["connector"] += 1
++        elif entry.source in counts:
++            counts[entry.source] += 1
++    return {"count": len(skills), **counts, "tool": "list_host_skills"}
++
++
++def _fit_context(context: dict[str, Any]) -> dict[str, Any]:
++    """Drop per-plugin parts, then descriptions, until the context fits ``MAX_CONTEXT_CHARS``."""
++    def size() -> int:
++        return len(json.dumps(context, ensure_ascii=False))
++
++    if size() <= MAX_CONTEXT_CHARS:
++        return context
++    context["truncated"] = True
++    for plugin in context["plugins"]:
++        plugin.pop("skills", None)
++        plugin.pop("connectors", None)
++    if size() <= MAX_CONTEXT_CHARS:
++        return context
++    for item in [context.get("expert") or {}, *context["plugins"], *context["connectors"]]:
++        item.pop("description", None)
++    return context
++
++
++def build_session_context(
++    session_id: str,
++    *,
++    plugin_names: list[str] | None = None,
++    mcp_names: list[str] | None = None,
++    current_model: str = "",
++) -> dict[str, Any]:
++    """What the native engine is given for this session, without any address or credential.
++
++    ``plugin_names`` / ``mcp_names`` default to the session's saved equipment. The
++    serialized result is at most ``MAX_CONTEXT_CHARS`` characters; longer lists are
++    cut and marked ``truncated``.
++    """
++    language = _preferred_language()
++    meta = _session_metadata(session_id)
++    equip = _session_equipment(session_id)
++    plugins = _names(equip.get("plugin_names") if plugin_names is None else plugin_names)
++    try:
++        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
++
++        plugins = [name for name in plugins if name != MEMORY_PLUGIN_ID]
++    except Exception:  # noqa: BLE001
++        pass
++    mcps = _names(equip.get("mcp") if mcp_names is None else mcp_names)
++    skills = collect_session_skills(session_id, extra_plugin_names=plugins, extra_mcp_names=mcps)
++
++    plugin_cards: list[dict[str, Any]] = []
++    connector_cards = [_connector_card(name, language) for name in mcps[:MAX_CONTEXT_CONNECTORS]]
++    listed = set(mcps)
++    for plugin_id in plugins[:MAX_CONTEXT_PLUGINS]:
++        card = _package_card(plugin_id, language, expert=False)
++        plugin_skills = [e.name for e in skills.values() if e.source == f"plugin:{plugin_id}"]
++        if plugin_skills:
++            card["skills"] = plugin_skills[:MAX_PLUGIN_PARTS]
++        parts = _plugin_connectors(plugin_id)
++        if parts:
++            card["connectors"] = parts[:MAX_PLUGIN_PARTS]
++        for name in parts:
++            if name not in listed and len(connector_cards) < MAX_CONTEXT_CONNECTORS:
++                listed.add(name)
++                connector_cards.append(_connector_card(name, language, plugin=plugin_id))
++        plugin_cards.append(card)
++    models = _session_models(meta, current_model)
++    context = {
++        "expert": _session_expert(meta, equip, language),
++        "plugins": plugin_cards,
++        "connectors": connector_cards,
++        "models": models[:MAX_CONTEXT_MODELS],
++        "skills": _skill_summary(skills),
++        "truncated": (
++            len(plugins) > MAX_CONTEXT_PLUGINS
++            or len(mcps) > MAX_CONTEXT_CONNECTORS
++            or len(models) > MAX_CONTEXT_MODELS
++        ),
++    }
++    return _fit_context(context)
++
++
++def _label(item: dict[str, Any], key: str = "id") -> str:
++    name = str(item.get("name") or item.get(key) or "")
++    ident = str(item.get(key) or "")
++    return f"{name}（{ident}）" if ident and ident != name else name
++
++
++def format_session_context(context: dict[str, Any], *, tool_available: bool) -> str:
++    """Render ``build_session_context`` as the start-of-session note for an external engine."""
++    lines = ["【WorkSwarm 会话上下文】以下是 WorkSwarm 宿主为本会话配置的信息："]
++    expert = context.get("expert")
++    if expert:
++        line = f"- 当前专家：{_label(expert)}"
++        if expert.get("description"):
++            line += f"：{expert['description']}"
++        if expert.get("engine"):
++            line += f"（执行引擎：{expert['engine']}）"
++        lines.append(line)
++    plugins = context.get("plugins") or []
++    lines.append("- 已启用插件：" + ("、".join(_label(p) for p in plugins) if plugins else "无"))
++    connectors = context.get("connectors") or []
++    lines.append("- 已启用连接器：" + ("、".join(c["name"] for c in connectors) if connectors else "无"))
++    models = context.get("models") or []
++    current = next((m for m in models if m.get("current")), None)
++    if current:
++        lines.append(f"- 当前模型：{current['alias']}")
++    if models:
++        lines.append("- 本助手可用模型：" + "、".join(m["alias"] for m in models))
++    lines.append(f"- WorkSwarm 宿主技能：{(context.get('skills') or {}).get('count', 0)} 个")
++    if tool_available:
++        lines.append(
++            f"专家、插件、连接器、技能和模型会随对话变化。用户询问这些信息时，调用 MCP 服务 "
++            f"`{SKILLS_MCP_SERVER_NAME}` 的 `{CONTEXT_TOOL_NAME}` 获取最新信息，不要根据引擎本地配置回答。"
++        )
++    return "\n".join(lines)
++
++
++def _call_session_context(session_id: str) -> dict[str, Any]:
++    payload = build_session_context(session_id)
++    return {
++        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
++        "isError": False,
++    }
++
++
+ def dispatch_jsonrpc(message: dict[str, Any], *, session_id: str) -> dict[str, Any] | None:
+     """Handle a single MCP JSON-RPC 2.0 request or notification."""
+     method = str(message.get("method") or "")
+@@ -410,6 +761,8 @@ def dispatch_jsonrpc(message: dict[str, Any], *, session_id: str) -> dict[str, A
+             result = _call_list_skills(session_id, arguments)
+         elif tool_name == "read_host_skill":
+             result = _call_read_skill(session_id, arguments)
++        elif tool_name == CONTEXT_TOOL_NAME:
++            result = _call_session_context(session_id)
+         else:
+             return {
+                 "jsonrpc": "2.0",
