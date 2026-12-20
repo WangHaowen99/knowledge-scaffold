@@ -14,7 +14,7 @@ FROM ${PG_IMAGE}
 # Debian mirror for slow networks; empty keeps the image's sources
 ARG APT_MIRROR=http://mirrors.huaweicloud.com
 # PostgreSQL apt repository mirror; empty keeps the image's upstream apt.postgresql.org source.
-ARG PGDG_MIRROR=https://mirrors.aliyun.com/postgresql/repos/apt
+ARG PGDG_MIRROR=http://mirrors.aliyun.com/postgresql/repos/apt
 ARG SCWS_URL=https://github.com/hightman/scws/archive/refs/tags/1.2.3.tar.gz
 ARG ZHPARSER_URL=https://github.com/amutu/zhparser/archive/refs/heads/master.tar.gz
 RUN set -e \
