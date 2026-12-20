@@ -301,6 +301,44 @@ def scrub_network(message: str) -> str:
     return _SETTING.sub("相关配置", _IPV6.sub(hide, _IPV4.sub(hide, message)))
 
 
+MASK = "******"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CREDENTIAL = re.compile(
+    r"""(?i)(?:bearer|basic|\btoken)\s+["']?[^\s,;"':=：][^\s,;"']*"""
+    r"""|(?<![a-z0-9])sk-[a-z0-9_.-]+|[a-f0-9]{32,}|eyJ[\w-]+\.[\w.-]+"""
+    r"""|(?<![a-z0-9_])(?:[a-z0-9]+_)*(?<!invalid_)(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"""
+    r"""token|authorization|password|secret|密钥)"""
+    r"""["']?\s*(?:provided\s*)?[:=：]\s*(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)"""
+)
+_RESOURCE = re.compile(
+    r"""(?i)https?://[^\s"'<>]+|/(?:knowledge|documents|chunks)/[^\s"'<>]+"""
+    r"""|(?:existing)?(?:doc(?:ument)?|knowledge|chunk|文档)[_ -]?ids?"""
+    r"""["']?\s*[:=：]?\s*(?:\[[^\]]*\]|["']?[\w.-]+)|wk_[\w-]+"""
+    r"|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|(?:SSRF|WEKNORA)_[A-Z0-9_]+"
+)
+_ADDRESS = re.compile(
+    r"(?i)(?:\[?::ffff:)?(?:\d{1,3}\.){3}\d{1,3}\]?(?::\d+)?"
+    r"|\[?(?:(?:[a-f0-9]{1,4}:){0,6}[a-f0-9]{0,4}::[a-f0-9:]*|(?:[a-f0-9]{1,4}:){7}[a-f0-9]{1,4})\]?(?::\d+)?"
+)
+
+
+def sanitize_model_error(raw: object, api_key: str = "") -> str:
+    """Remove credentials, network and document references before exposing diagnostics."""
+    text = str(raw or "模型连通性验证失败")
+    if api_key and api_key != MASK:
+        text = text.replace(api_key, MASK)
+    text = _CONTROL.sub(" ", text)
+    text = _CREDENTIAL.sub(MASK, text)
+    text = _RESOURCE.sub(MASK, text)
+    return scrub_network(_ADDRESS.sub("（地址已隐藏）", text)).strip()
+
+
+def _diagnostic(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return sanitize_model_error(value)
+    return None
+
+
 def url_import_error(exc: ProviderError) -> ProviderError:
     """What the caller is told when WeKnora refuses a URL import.
 
@@ -332,7 +370,6 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
         file_type = file_name.rsplit(".", 1)[-1].lower()
     elif kind == "file" and display_name(file_name) != file_name:
         title, file_name, file_type = display_name(title), display_name(file_name), "json"
-    error = k.get("error_message") or None
     return {
         "id": ids.out(k["id"]),
         "kb_id": ids.out(k.get("knowledge_base_id")),
@@ -345,11 +382,11 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
         "source_url": k.get("source") if kind == "url" else None,
         "parse_status": PARSE_STATUS.get(k.get("parse_status") or "", "processing"),
         "stage": k.get("parse_status"),
-        # a failed fetch names the address it tried
-        "error_message": scrub_network(error) if error else None,
+        "error_code": _diagnostic(k.get("error_code")),
+        "error_message": _diagnostic(k.get("error_message")),
         "summary": k.get("description") or None,
         "summary_status": k.get("summary_status"),
-        "summary_error": None,
+        "summary_error": _diagnostic(k.get("summary_error")) or _diagnostic(k.get("summary_error_message")),
         "chunk_count": chunk_count,
         "l1_chars": None,
         "created_at": k.get("created_at"),

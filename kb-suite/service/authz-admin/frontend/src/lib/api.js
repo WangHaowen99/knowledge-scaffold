@@ -7,6 +7,17 @@ export class ApiError extends Error {
   }
 }
 
+// The model service bounds the combined detail separately from the redacted upstream reason.
+function modelErrorDetail(detail, upstream) {
+  if (typeof detail !== 'string' || typeof upstream !== 'string' || !upstream.trim() || detail.includes(upstream)) {
+    return detail;
+  }
+  for (let length = Math.min(detail.length, upstream.length); length > 0; length--) {
+    if (detail.endsWith(upstream.slice(0, length))) return detail + upstream.slice(length);
+  }
+  return detail + '\n' + upstream;
+}
+
 export async function apiFetch(path, options = {}) {
   const { method = 'GET', body, params, signal, bearer } = options;
   let url = path.startsWith('/api/') ? `.${path}` : path;
@@ -56,7 +67,10 @@ export async function apiFetch(path, options = {}) {
       (data && (data.detail || data.error?.message)) ||
       `请求失败（HTTP ${resp.status}）`;
     const code = data?.error?.code || null;
-    throw new ApiError(resp.status, msg, code);
+    const message = path.startsWith('/api/enterprise/weknora-settings/')
+      ? modelErrorDetail(msg, data?.error?.upstream_error)
+      : msg;
+    throw new ApiError(resp.status, message, code);
   }
   return data;
 }

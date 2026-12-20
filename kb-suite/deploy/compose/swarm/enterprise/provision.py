@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 import time
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode, urljoin, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 import employee
@@ -52,14 +52,19 @@ def configure_dap(kb, model, *, preserve_existing=False):
 
 def configure_weknora(kb, settings):
     config = settings / "weknora.env"
-    if values(config).get("WEKNORA_DISABLE_REGISTRATION") != "true":
+    current = values(config)
+    registration_disabled = current.get("WEKNORA_DISABLE_REGISTRATION") == "true"
+    required = ("WEKNORA_API_KEY", "WEKNORA_CHAT_MODEL_ID", "WEKNORA_EMBEDDING_MODEL_ID")
+    if not registration_disabled or not all(current.get(key) for key in required):
+        endpoint = urlunsplit(("http", "weknora-app:8080", "", "", ""))
         uid = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name != "nt" else ["--user", "0:0"]
         run(*kb, "run", "--rm", "--no-deps", "-T", *uid, "--entrypoint", "python",
             "-v", f"{COMPOSE / 'weknora/bootstrap.py'}:/bootstrap.py:ro", "-v", f"{config}:/weknora.env",
             "--env-from-file", str(settings / "secrets.env"), "--env-from-file", str(config),
-            "-e", "WEKNORA_URL=http://weknora-app:8080", "-e", "WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com",
+            "-e", f"WEKNORA_URL={endpoint}", "-e", "WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com",
             "kb-gateway", "/bootstrap.py", "/weknora.env")
-        add_values(config, {"WEKNORA_DISABLE_REGISTRATION": "true"})
+        if not registration_disabled:
+            add_values(config, {"WEKNORA_DISABLE_REGISTRATION": "true"})
     # Only the first launch changes the registration switch. Re-read env after provisioning.
     run(*kb, "up", "-d", "--no-deps", "--wait", "weknora-app")
 

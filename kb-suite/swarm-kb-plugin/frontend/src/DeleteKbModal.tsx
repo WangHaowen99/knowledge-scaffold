@@ -66,7 +66,7 @@ export default function DeleteKbModal({ kb, onClose, onDeleted }: { kb: Knowledg
           <li key={g}>{g}</li>
         ))}
       </ul>
-      <p className="delete-lead">删除后，Swarm 的 agent 和 DA 都检索不到这个知识库。</p>
+      <p className="delete-lead">删除后，所有用户和智能体都无法再检索这个知识库。</p>
       <Field label={`输入知识库名称「${kb.name}」确认`}>
         <input
           className="input"

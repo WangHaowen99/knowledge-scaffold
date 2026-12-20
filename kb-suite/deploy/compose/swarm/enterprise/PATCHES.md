@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，离线广场新增 1 份，三方引擎与企业插件广场新增 4 份，共 67 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，三方引擎与企业插件广场新增 4 份，共 68 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -82,6 +82,7 @@
 | `patches/0011-enterprise-frontend-desktop.patch` | 桌面 · 保留 | 企业版前端隐藏本机目录，创建会话时无法区分专家和普通任务 | 仅在本地主 Agent 模式使用 WebSocket，显示目录并标记专家和专家组会话 | `npm run test:engine-persona`，验证新建任务和专家切换 | 上游支持按桌面执行模式选择目录和路由 |
 | `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 技能广场默认页签可能落到其他技能源 | 按当前助手绑定的企业源优先选中企业技能源页签，切换助手时重新读取 | 切换绑定与未绑定助手，检查默认选中的页签 | 上游按源配置默认页签 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
+| `patches/0012-enterprise-frontend-html-preview-external-links.patch` | HTML 预览 · 保留 | 在 HTML 产物预览里点开外部链接时，新标签页沿用预览框架的沙箱，没有自己的源，无法带上内网 Cookie 或提交企业 SSO 登录表单 | 预览框架的沙箱和文档安全策略保持不变，由宿主页面校验后在新标签页打开跨源 http(s) 链接；浏览器拦截弹窗时显示手动打开的链接 | `npm run test:artifact-html-preview-external-links`、`npm run test:artifact-html-preview-sandbox`，在预览中点击链接和调用 `window.open` 的按钮 | 上游预览能在沙箱外打开外部链接，且不放宽预览框架的沙箱 |
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 | `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
 

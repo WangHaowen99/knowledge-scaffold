@@ -37,8 +37,12 @@ AUTHORIZATION = ("authz-postgres", "openfga", "authz", "authz-admin")
 MANAGED_BACKENDS = ("dap",)
 PROVIDERS = {
     "dap": ("da-platform", ("dap-postgres", "dap-knowledge", "dap-adapter"), "DA 知识管线"),
+    "weknora": ("weknora", ("weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app",
+                            "weknora-adapter"), "WeKnora"),
     "ojw": ("ojw", ("ojw-knora", "ojw-adapter"), "OJW-Knora"),
 }
+PREFIXES = {"dap": "dap_", "weknora": "wk_", "ojw": "ojw_"}
+ADAPTER_KEY_ENVS = {"dap": "DA_KB_ADAPTER_KEY", "weknora": "WEKNORA_ADAPTER_KEY", "ojw": "OJW_ADAPTER_KEY"}
 CHECK_PORTS = """import socket, sys, time
 pending = [('agentserver', int(sys.argv[1]) + index) for index in range(int(sys.argv[4]))]
 pending.append(('gateway', int(sys.argv[2])))
@@ -138,7 +142,7 @@ def options_for(settings):
         nonempty_list = isinstance(names, list) and bool(names)
         if (not nonempty_list or not all(isinstance(n, str) and n in PROVIDERS for n in names)
                 or len(set(names)) != len(names)):
-            raise ValueError("knowledge_backends expects dap and/or ojw, without duplicates")
+            raise ValueError("knowledge_backends expects dap, weknora and/or ojw, without duplicates")
     elif (settings / "enterprise-authz.env").exists():
         raise ValueError("Set knowledge_backends explicitly when enterprise-authz.env exists")
     return options
@@ -148,14 +152,17 @@ def _adapter_key_env(name):
     return f"KBGW_{name.upper()}_ADAPTER_KEY"
 
 
+def _adapter_url(name):
+    return urlunsplit(("http", f"{PROVIDERS[name][1][-1]}:8080", "", "", ""))
+
+
 def registry(names):
     rows = []
-    for name, (_, services, label) in PROVIDERS.items():
+    for name, provider in PROVIDERS.items():
         if name in names:
             # The bundled adapters listen on the private Compose network only.
-            endpoint = urlunsplit(("http", f"{services[-1]}:8080", "", "", ""))
-            rows.append({"id": name, "label": label, "base_url": endpoint,
-                         "credential_env": _adapter_key_env(name), "id_prefix": name + "_",
+            rows.append({"id": name, "label": provider[2], "base_url": _adapter_url(name),
+                         "credential_env": _adapter_key_env(name), "id_prefix": PREFIXES[name],
                          "authz": True, "default": not rows})
     return json.dumps({"backends": rows}, ensure_ascii=False)
 
@@ -174,7 +181,7 @@ def projects(settings, options=None, *, action="status"):
     common += ["--env-file", required(settings / "secrets.env")]
     env = []
     files = ["gateway.env", "onto.env", "deploy.env"]
-    if not selected:
+    if not selected or "weknora" in selected:
         files.insert(1, "weknora.env")
     if not selected or "dap" in selected:
         files.insert(-2, "da-platform.env")
@@ -214,6 +221,10 @@ def projects(settings, options=None, *, action="status"):
     if selected:
         credentials = ["--env-file", required(settings / "enterprise-authz.env")]
         os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
+        os.environ["KBS_AUTHZ_ENABLED_BACKENDS"] = ",".join(selected)
+        os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_URL"] = _adapter_url("weknora") if "weknora" in selected else ""
+        # Compose takes the ordinary adapter key from gateway.env only when the URL is enabled.
+        os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY"] = ""
         os.environ["KBS_AUTHZ_INIT"] = required(ROOT.parents[2] / "authz/deploy/init-openfga.sh")
         app = credentials + app + ["-f", str(HERE / ("compose.authz-env.yaml" if internal else "compose.manager.yaml"))]
         kb = credentials + kb + ["-f", str(HERE / "compose.authz.yaml"), "--profile", "authz-admin"]
@@ -390,6 +401,40 @@ def stores_for(selected):
     return ("kbs-redis", *(s for name in selected for s in PROVIDERS[name][1]))
 
 
+def _check_adapter(services, name):
+    service = services[PROVIDERS[name][1][-1]]
+    if service.get("ports") or service.get("network_mode") == "host":
+        raise ValueError(f"The {name} adapter must stay on the private Compose network")
+    key = services["kb-gateway"]["environment"].get(_adapter_key_env(name))
+    if not (key or "").strip() or key != service["environment"].get(ADAPTER_KEY_ENVS[name]):
+        raise ValueError(f"Missing or inconsistent {name} adapter credentials")
+
+
+def _check_weknora(services, enabled):
+    admin = services["authz-admin"]["environment"]
+    url = admin.get("AUTHZ_ADMIN_WEKNORA_ADAPTER_URL")
+    key = admin.get("AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY")
+    if not enabled:
+        if url or key:
+            raise ValueError("Unexpected WeKnora configuration in authz-admin")
+        return
+    gateway = services["kb-gateway"]["environment"]
+    if url != _adapter_url("weknora") or key != gateway[_adapter_key_env("weknora")]:
+        raise ValueError("Inconsistent WeKnora adapter configuration in authz-admin")
+    app = services["weknora-app"]["environment"]
+    database = services["weknora-postgres"]["environment"]
+    credentials = (database.get("POSTGRES_PASSWORD"), app.get("SYSTEM_AES_KEY"), app.get("JWT_SECRET"),
+                   app.get("REDIS_PASSWORD"))
+    if not all((value or "").strip() for value in credentials):
+        raise ValueError("Missing WeKnora database or application credentials")
+    adapter = services["weknora-adapter"]["environment"]
+    if adapter.get("WEKNORA_ID_PREFIX") != PREFIXES["weknora"]:
+        raise ValueError("Invalid WeKnora adapter prefix")
+    legacy = ("WEKNORA_TENANT_KEYS", "WEKNORA_ADMIN_TENANT_KEYS", "WEKNORA_AUTHZ_ADMIN_KEY")
+    if adapter.get("WEKNORA_AUTHZ_SYNC_ENABLED", "") not in ("", "false") or any(adapter.get(k) for k in legacy):
+        raise ValueError("WeKnora permission sync and tenant channels must be disabled")
+
+
 def check_authorization(platform, knowledge, selected):
     app = platform["services"]
     services = knowledge["services"]
@@ -403,18 +448,15 @@ def check_authorization(platform, knowledge, selected):
     if (gateway.get("KBGW_AUTHZ_KEY") != credentials[0] or admin["AUTHZ_ADMIN_AUTHZ_ADMIN_KEY"] != credentials[1]
             or app["identity"]["environment"]["IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY"] != credentials[2]):
         raise ValueError("Inconsistent enterprise authorization configuration")
+    if authz.get("AUTHZ_ENABLED_BACKENDS") != ",".join(selected):
+        raise ValueError("Inconsistent AUTHZ_ENABLED_BACKENDS")
     if gateway.get("KBGW_AUTHZ_MODE") != "enforce":
         LOG.warning("KBGW_AUTHZ_MODE=%s；--authz 默认使用 enforce。", gateway.get("KBGW_AUTHZ_MODE"))
     for name in selected:
-        key = gateway.get(_adapter_key_env(name))
-        service = services[PROVIDERS[name][1][-1]]
-        if service.get("ports") or service.get("network_mode") == "host":
-            raise ValueError(f"The {name} adapter must stay on the private Compose network")
-        adapter = service["environment"]
-        if not key or key != adapter["DA_KB_ADAPTER_KEY" if name == "dap" else "OJW_ADAPTER_KEY"]:
-            raise ValueError(f"Missing or inconsistent {name} adapter credentials")
+        _check_adapter(services, name)
     if "dap" in selected and not services["dap-postgres"]["environment"]["POSTGRES_PASSWORD"]:
         raise ValueError("Missing DA database password")
+    _check_weknora(services, "weknora" in selected)
 
 
 def verify_running(app, expected, names):
@@ -441,7 +483,14 @@ def start_timeout(managed):
     return timeout
 
 
-def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), desktop_cleared=False):
+def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), config_dir=None,
+          desktop_cleared=False):
+    # Built-in releases only enable the managed backend set; external bundles select custom knowledge backends.
+    managed = settings is not None or selected is not None
+    if backends and managed and tuple(backends) != MANAGED_BACKENDS:
+        raise ValueError("Custom knowledge_backends requires an external enterprise bundle")
+    if "weknora" in backends and config_dir is None and not plan_only:
+        raise ValueError("WeKnora requires the external configuration directory")
     timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
     stores = stores_for(backends)
@@ -493,6 +542,9 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         if settings is None and "dap" in backends:
             run_up(kb, ("dap-postgres",), timeout, reconcile=True)
             provision.configure_dap(kb, knowledge["services"]["da-engine"]["environment"], preserve_existing=True)
+        if "weknora" in backends:
+            run_up(kb, PROVIDERS["weknora"][1][:-1], timeout, reconcile=True)
+            provision.configure_weknora(kb, config_dir)
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
         run_up(app, PLATFORM[:6], timeout)
@@ -592,6 +644,11 @@ def main():
     if action == "configure-login":
         return
     options = options_for(settings)
+    if action == "knowledge-backends":
+        output = logging.Logger("enterprise.start.output", level=logging.INFO)
+        output.addHandler(logging.StreamHandler(sys.stdout))
+        output.info("%s", ",".join(options.get("knowledge_backends", ())))
+        return
     if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
         releases.deploy(sys.modules[__name__], settings, action)
         return
@@ -621,7 +678,8 @@ def main():
                                                    state["port"], state["origin"])
             groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan", backends=backends, desktop_cleared=desktop_cleared)
+        start(app, kb, plan_only=action == "plan", backends=backends, config_dir=settings,
+              desktop_cleared=desktop_cleared)
     elif action == "status":
         for project, names, env in groups:
             run(*project, "ps", "-a", *names, env=env)

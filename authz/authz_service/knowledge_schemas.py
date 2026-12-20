@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, model_validator
 
-from .enterprise_schemas import Management, Name, Session, SpaceOption, User
+from .enterprise_schemas import DocumentCheck, DocumentId, Management, Name, Session, SpaceOption, User
 from .schemas import Identifier, Input
 
 
@@ -106,13 +106,13 @@ class Rename(OwnerQuery):
     name: Name
 
 
-class Mutable(OwnerQuery):
+class Mutable(DocumentCheck):
     action: Literal["update", "delete"]
-    doc_ids: list[Identifier] = Field(min_length=1, max_length=200)
+    doc_ids: list[DocumentId] = Field(min_length=1, max_length=200)
 
 
 class MutableResult(Input):
-    allowed: list[Identifier]
+    allowed: list[DocumentId]
 
 
 class Assignment(Input):

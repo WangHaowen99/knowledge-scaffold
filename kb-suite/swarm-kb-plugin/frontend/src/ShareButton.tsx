@@ -1,5 +1,7 @@
 import { Plus, RefreshCw, Share2, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useKbScope } from './backend';
+import { libraryConfigSchema } from './permissions';
 import { rpc } from './rpc';
 import {
   actionText, ownerShares, shareCandidates, shareRestriction, subjectLabel, subjects,
@@ -22,6 +24,7 @@ export default function ShareButton({ kb }: { kb: KnowledgeBase }) {
 
 function ShareDialog({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const notify = useToast();
+  const schema = libraryConfigSchema(useKbScope()?.backend, rpc.enterprise);
   const [info, setInfo] = useState<ShareInfo | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -160,8 +163,10 @@ function ShareDialog({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }
           </div>
           {!info.roles.length && <div className="share-policy">当前没有启用的知识角色</div>}
           {current && <p className="field-hint">保存后按所选版本重新授权，包含该角色当前列出的全部权限。</p>}
-          {role?.actions.includes('update') && <p className="field-hint">DA 支持重新解析单篇资料，不支持原位替换原件。</p>}
-          {role?.actions.includes('config') && <p className="field-hint">配置仅包括库名和说明。</p>}
+          {role?.actions.includes('update') && <p className="field-hint">可重新解析单篇资料，不支持原位替换原件。</p>}
+          {role?.actions.includes('config') && (
+            <p className="field-hint">{schema ? '可修改库名、说明、分块参数和 Wiki 开关。' : '配置仅包括库名和说明。'}</p>
+          )}
         </>}
       </>}
     </Modal>

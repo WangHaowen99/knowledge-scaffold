@@ -107,9 +107,11 @@ def startup(tmp_path):
 
     enterprise = deploy / "swarm" / "enterprise"
     enterprise.mkdir(parents=True)
-    for name in ("start.py", "desktop_tls.py", "employee.py", "skillhub.py", "enterprise_cli.py",
-                 "first_install.py", "provision.py",
-                 "enterprise_images.py", "releases.py", "build_plan.py", "verify_control_plane.py", "pinned_sources.py"):
+    for name in (
+        "start.py", "desktop_tls.py", "employee.py", "skillhub.py", "enterprise_cli.py",
+        "first_install.py", "provision.py", "enterprise_images.py", "releases.py",
+        "build_plan.py", "verify_control_plane.py", "pinned_sources.py",
+    ):
         shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     shutil.copytree(COMPOSE_ROOT / "swarm/enterprise/federation", enterprise / "federation")
     settings = tmp_path / "settings"

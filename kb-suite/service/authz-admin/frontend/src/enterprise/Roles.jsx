@@ -51,7 +51,7 @@ function RoleEditor({ data, names, original, copy, toggle, close, change, busy }
         <Input id="description" size="large" maxLength={512} placeholder="说明角色的用途" disabled={busy}
           value={draft.description} onChange={(e) => set('description')(e.target.value)} />
       </Field>
-      <Field label="平台权限点" tip="作用于整个 DA 知识库">
+      <Field label="平台权限点" tip="作用于整个知识库">
         <ActionGrid value={draft.actions} onChange={set('actions')} busy={busy} />
       </Field>
       <small>下载、更新和删除资料需要阅读与检索权限。上传资料可单独授予。</small>

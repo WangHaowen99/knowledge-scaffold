@@ -343,6 +343,7 @@ def test_malformed_query_result_is_not_an_empty_success(service, action):
 
 @pytest.mark.parametrize("status,reason,field", [
     (403, "共享角色超出当前组织范围", "detail"),
+    (403, "请选用当前组织的可管理知识空间", "detail"),
     (409, "策略或共享记录已变化，请重新预览后保存", "detail"),
     (409, "角色版本已变化，请刷新后再编辑", "error"),
     (422, "请选择有效的角色和版本", "message"),
@@ -374,3 +375,88 @@ def test_no_free_text_diagnostics_or_server_errors(service, failure, excluded, e
     with service.client() as client:
         response = client.post(f"{API}/role", json=ROLE)
         assert response.status_code == expected and excluded not in response.text
+
+
+@pytest.fixture
+def managed(service):
+    view = service.overview
+    view["enabled_backends"] = ["dap", "weknora", "ojw"]
+    view["spaces"].append(dict(space_id="wk_default", name="示例空间", backend_id="weknora"))
+    for key in ("wk_1", "weknora_1", "wk_", "dap_other"):
+        view["kbs"].append(dict(view["kbs"][0], space_id="wk_default", backend_id="weknora", kb_id=key))
+    view["scopes"].append(dict(user_id="operator_a", role="space", space_id="wk_default"))
+    view["assignments"].extend([dict(SNAPSHOT, kb_id="wk_1"),
+                                dict(SNAPSHOT, kb_id="wk_1", source="owner", actor_id="operator_a")])
+    view["policies"].append(dict(LIMIT, space_id="wk_default"))
+    docs = []
+    for kb in ("wk_1", "dap_1", "ojw_1"):
+        for doc in ("wk_doc", "dap_doc", "wk_"):
+            docs.append(dict(kb_id=kb, doc_id=doc, name="示例文档", inherit=True))
+    view["documents"] = docs
+    grants = []
+    for doc in ("wk_doc", "dap_doc"):
+        grants.append(dict(kb_id="wk_1", doc_id=doc, role="viewer", user_id="employee_0001"))
+    view["grants"] = grants
+    return service
+
+
+def test_managed_space_backend_validation(managed):
+    body = dict(TARGET, space_id="space_new", name="示例空间", backend_id="weknora",
+                create_all=True, create_users=[], create_groups=[])
+    with managed.client() as client:
+        for space_id in ("space_new", "wk_default"):
+            assert client.post(f"{API}/space", json=dict(body, space_id=space_id)).status_code == 204
+            assert managed.posts[-1]["backend_id"] == "weknora"
+        for space_id, backend in [("space_a", "weknora"), ("wk_default", "dap"),
+                                  ("dap_default", "weknora"), ("ojw_default", "weknora")]:
+            change = dict(body, space_id=space_id, backend_id=backend)
+            assert client.post(f"{API}/space", json=change).status_code == 403
+        assert client.post(f"{API}/space", json=dict(body, backend_id="ojw")).status_code == 422
+        managed.overview["enabled_backends"] = ["dap"]
+        assert client.post(f"{API}/space", json=body).status_code == 403
+
+
+def test_managed_library_prefixes_grants_and_scope(managed):
+    with managed.client() as client:
+        data = client.post(f"{API}/overview", json=TARGET).json()
+        assert {kb["kb_id"] for kb in data["kbs"]} == {"dap_1", "ojw_1", "wk_1"}
+        assert {(d["kb_id"], d["doc_id"]) for d in data["documents"]} == {("wk_1", "wk_doc"), ("dap_1", "dap_doc")}
+        assert [g["doc_id"] for g in data["grants"]] == ["wk_doc"]
+        for kb, doc, status in [("wk_1", "wk_doc", 204), ("wk_1", "dap_doc", 403), ("dap_1", "wk_doc", 403)]:
+            change = dict(TARGET, kb_id=kb, doc_id=doc)
+            grant = dict(change, user_id="employee_0001", role="viewer", remove=False)
+            assert client.post(f"{API}/grant", json=grant).status_code == status
+            assert client.post(f"{API}/document", json=dict(change, inherit=False)).status_code == status
+        scope = dict(TARGET, role="space", space_id="wk_default", user_id="employee_0001", remove=False)
+        assert client.post(f"{API}/scope", json=scope).status_code == 204
+        managed.overview.update(scope="space", scopes=managed.overview["scopes"][-1:])
+        data = client.post(f"{API}/overview", json=TARGET).json()
+        assert [kb["kb_id"] for kb in data["kbs"]] == ["wk_1"]
+        assert {p["space_id"] for p in data["policies"]} == {None, "wk_default"}
+        assert client.post(f"{API}/assignment", json=ASSIGN).status_code == 403
+        for action, body in [("assignment", ASSIGN), ("assignment", REMOVE), ("revoke-share", REVOKE)]:
+            assert client.post(f"{API}/{action}", json=dict(body, kb_id="wk_1")).status_code == 204
+
+
+def test_weknora_policy_preview_and_lookup(managed):
+    managed.results[f"{MANAGEMENT}/policy-preview"]["impacts"] = [dict(IMPACT, kb_id="wk_1")]
+    spaces = [dict(CREATION, backend_id="dap"), dict(CREATION, space_id="wk_default", backend_id="weknora")]
+    managed.results[f"{MANAGEMENT}/lookup"]["creatable_spaces"] = [
+        *spaces, dict(CREATION, backend_id="weknora"), dict(CREATION, space_id="space_b", backend_id="ojw"),
+    ]
+    with managed.client() as client:
+        preview = client.post(f"{API}/policy-preview", json=dict(RULE, space_id="wk_default"))
+        assert preview.json()["impacts"][0]["kb_id"] == "wk_1"
+        assert client.post(f"{API}/policy", json=dict(SAVE, space_id="wk_default")).status_code == 204
+        lookup = client.post(f"{API}/lookup", json=dict(LOOKUP, kb_id="wk_1"))
+        assert lookup.json()["creatable_spaces"] == spaces
+
+
+def test_backend_change_conflict_is_translated(managed):
+    managed.failures[f"{MANAGEMENT}/space"] = httpx.Response(409, json={"detail": "space backend cannot be changed"})
+    body = dict(TARGET, space_id="wk_default", name="示例空间", backend_id="weknora",
+                create_all=True, create_users=[], create_groups=[])
+    with managed.client() as client:
+        response = client.post(f"{API}/space", json=body)
+        assert response.status_code == 409
+        assert response.json()["detail"] == "不能更改知识空间所属的后端。"

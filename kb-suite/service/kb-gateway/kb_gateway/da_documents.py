@@ -1,4 +1,4 @@
-"""Enterprise DA document metadata and aggregates, computed before pagination."""
+"""Managed enterprise document metadata and aggregates, computed before pagination."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def check_references(doc_id: str, page: dict) -> None:
 
 
 async def sync(backend: Backend, principal: Principal, kb_id: str, items: list[dict]) -> None:
-    """Only DA list rows and newly created provider documents may register metadata."""
+    """Only managed list rows and newly created provider documents may register metadata."""
     check_metadata(backend, kb_id, items)
     names = {}
     for doc in items:
@@ -52,7 +52,7 @@ async def sync(backend: Backend, principal: Principal, kb_id: str, items: list[d
 
 async def restricted(backend: Backend, principal: Principal, kb_id: str) -> bool:
     """Aggregate views have no trustworthy per-document provenance. Owners can see the entire KB."""
-    if not backend.enterprise_da:
+    if not backend.enterprise_managed:
         return False
     policy = state().authz
     access = await policy.documents(principal, kb_id, [])

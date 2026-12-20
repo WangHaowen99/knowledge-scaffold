@@ -64,6 +64,10 @@ class FakeModels:
         path = request.url.path
         body = json.loads(request.content) if request.headers.get("content-type") == "application/json" else {}
         self.calls.append((request.method, path, body, request))
+        if path == "/knowledge-bases":
+            return self.response([{"id": "kb1"}])
+        if path in ("/knowledge-search", "/knowledge-bases/kb1/knowledge/file") and self.failure:
+            return httpx.Response(self.failure, json={"error": {"code": "backend_error", "message": self.error}})
         if path.startswith("/models"):
             return self.models(request, path, body)
         if path.endswith(("/stages", "/spans")):
@@ -423,3 +427,120 @@ def test_document_lookup_timeout_preserves_success(model_api):
     fake.response = response
     result = client.get("/v1/kbs/wk_kb1/documents")
     assert result.status_code == 200 and result.json()["items"][0]["summary_error"] is None
+
+
+@pytest.mark.parametrize("status,reason", [
+    (401, "invalid_api_key"), (429, "rate limit"), (500, "embedding dimension mismatch"),
+    (422, "向量维度不匹配"), (503, "向量检索模型调用失败：connection timeout"),
+])
+def test_search_reports_sanitized_model_failure(model_api, status, reason):
+    client, fake = model_api
+    key, token, other = (secrets.token_urlsafe() for _ in range(3))
+    address = _doc_ipv4(5)
+    fake.failure = status
+    fake.error = (f"{reason} Bearer {key} sk-{token} api_key={other} {address}:8080 "
+                  "existingDocId=synthetic-hidden WEKNORA_EMBEDDING_MODEL_ID")
+    response = client.post("/v1/search", json={"query": "synthetic"})
+    assert response.status_code == (502 if status == 401 or status >= 500 else status)
+    error = response.json()["error"]
+    assert error["code"] == "model_error" and str(status) in error["message"]
+    assert error["message"].count("向量检索模型调用失败：") == 1
+    assert reason.split("：")[-1] in error["message"]
+    hidden = (key, token, other, address, "8080", "synthetic-hidden", "WEKNORA_EMBEDDING_MODEL_ID")
+    assert all(item not in response.text for item in hidden)
+
+
+def test_tenant_search_model_auth_failure_keeps_channel(monkeypatch, tmp_path):
+    key = secrets.token_urlsafe()
+    monkeypatch.setenv("WEKNORA_API_BASE", "https://example.com")
+    monkeypatch.setenv("WEKNORA_TENANT_KEYS", "tenant_a=WEKNORA_API_KEY")
+    monkeypatch.setenv("WEKNORA_API_KEY", secrets.token_urlsafe())
+    monkeypatch.setenv("WEKNORA_ADAPTER_KEY", key)
+    monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    fake = FakeModels()
+    fake.failure, fake.error = 401, "embedding authentication failed"
+    upstream = WeKnora.from_settings(httpx.MockTransport(fake))
+    with TestClient(app_mod.create_app(upstream), headers={"Authorization": "Bearer " + key}) as client:
+        for _ in range(2):
+            response = client.post("/v1/search", json={"query": "synthetic"})
+            assert response.status_code == 502 and response.json()["error"]["code"] == "model_error"
+            assert "401" in response.text and "authentication failed" in response.text
+    get_settings.cache_clear()
+
+
+def test_search_does_not_promote_unrelated_error(model_api):
+    client, fake = model_api
+    fake.failure, fake.error = 500, "storage unavailable"
+    response = client.post("/v1/search", json={"query": "synthetic"})
+    assert response.json()["error"]["code"] == "backend_error"
+
+
+def test_upload_surfaces_synchronous_embedding_error(model_api):
+    client, fake = model_api
+    token = secrets.token_urlsafe()
+    fake.failure, fake.error = 500, f"embedding quota exceeded token = {token}"
+    response = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("synthetic.txt", b"synthetic")})
+    assert response.status_code == 502 and response.json()["error"]["code"] == "model_error"
+    assert "embedding quota exceeded" in response.text and token not in response.text
+
+
+@pytest.mark.parametrize("field", ["summary_error", "summary_error_message"])
+def test_document_native_errors_are_sanitized_without_stage_lookup(model_api, field):
+    client, fake = model_api
+    key, token, other = (secrets.token_urlsafe() for _ in range(3))
+    address = _doc_ipv6(10)
+    fake.doc.update(parse_status="failed", error_code="invalid_dimension",
+                    error_message=f'维度不符 "api_key": "{key}" sk-{other} [{address}]:8443')
+    fake.doc[field] = f"summary quota exceeded Bearer {token}"
+    response = client.get("/v1/documents/wk_doc1")
+    doc = response.json()
+    assert doc["error_code"] == "invalid_dimension" and "维度不符" in doc["error_message"]
+    assert "quota exceeded" in doc["summary_error"]
+    assert all(item not in response.text for item in (key, token, other, address, "8443"))
+    assert not any(path.endswith(("/stages", "/spans")) for _, path, _, _ in fake.calls)
+
+
+@pytest.mark.parametrize("placeholder", ["index failed", "parse failed", "embedding failed", "向量化失败"])
+def test_stage_selects_parse_and_summary_separately(model_api, placeholder):
+    client, fake = model_api
+    fake.doc.update(parse_status="failed", error_message=placeholder)
+    key = secrets.token_urlsafe()
+    fake.stages = {"stages": [
+        {"name": "embedding", "status": "failed", "message": "index failed", "reason": f"维度不符 Bearer {key}"},
+        {"stage": "summarize", "status": "failed", "detail": f"429 quota exceeded sk-{key}", "finished_at": "later"},
+    ]}
+    response = client.get("/v1/kbs/wk_kb1/documents")
+    doc = response.json()["items"][0]
+    assert "维度不符" in doc["error_message"] and "quota" not in doc["error_message"]
+    assert "quota exceeded" in doc["summary_error"] and key not in response.text
+
+
+@pytest.mark.parametrize("stage", ["description", "摘要", "summary"])
+def test_summary_children_are_not_parse_failures(stage):
+    data = {"spans": [{"stage": stage, "children": [{"error": "429 rate limit"}]}]}
+    assert app_mod._stage_error(data, summary=True) == "429 rate limit"
+    assert app_mod._stage_error(data, summary=False) is None
+
+
+@pytest.mark.parametrize("status", [400, 500, 502])
+def test_save_failure_preserves_reason_without_secrets(model_api, status):
+    client, fake = model_api
+    key = secrets.token_urlsafe()
+    address = _doc_ipv4(11)
+    fake.failure, fake.fail_at = status, "credentials"
+    fake.error = f"invalid embedding dimension {key} at {address}:8443"
+    response = client.put("/v1/settings", json={"embedding": payload("embedding", api_key=key)})
+    assert response.status_code == (400 if status == 400 else 502)
+    assert "invalid embedding dimension" in response.text and str(status) in response.json()["error"]["message"]
+    assert all(value not in response.text for value in (key, address, "8443"))
+
+
+def test_read_settings_failure_keeps_status_and_masks_configuration(model_api):
+    client, fake = model_api
+    key = secrets.token_urlsafe()
+    fake.failure, fake.fail_at = 503, "chat"
+    fake.error = f"model unavailable WEKNORA_API_KEY={key}"
+    response = client.get("/v1/settings")
+    assert response.status_code == 502 and "503" in response.text and "model unavailable" in response.text
+    assert key not in response.text and "WEKNORA_API_KEY" not in response.text
