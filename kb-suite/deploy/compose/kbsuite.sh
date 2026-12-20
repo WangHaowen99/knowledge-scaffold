@@ -16,6 +16,7 @@
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
+#   ./kbsuite.sh trust-jwks [output-file]  export the running enterprise stack public JWKS
 #   ./kbsuite.sh plan       preview enterprise service changes without installing or building
 #   ./kbsuite.sh rollback   restore the preceding successful built-in enterprise deployment
 #   ./kbsuite.sh up         same as no arguments; waits for both enterprise consoles
@@ -295,6 +296,11 @@ fi
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
+  trust-jwks)
+    if [ -f "$KBS_SECRETS_DIR/deploy.env" ] && [ -z "${KBS_ENTERPRISE_PROJECT+x}" ]; then
+      env_export "$KBS_SECRETS_DIR/deploy.env" KBS_ENTERPRISE_PROJECT
+    fi
+    exec "${PYTHON:-python3}" -B "$HERE/swarm/enterprise/trust_jwks.py" "$@" ;;
   up|plan|rollback|status|stop|down|logs|restart|configure-login)
     if [ "${KBS_EDITION:-enterprise}" != release ]; then
       [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
@@ -466,6 +472,7 @@ build_enterprise() (
         "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
         image_build -f "$integration/Dockerfile.user-web" --build-arg "NATIVE_IMAGE=workswarm-enterprise/user-web-base:$tag" \
           --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
+          --build-context "user-web-config=$work/web/docker/jiuwenswarm-ee" \
           --label "$input_label" --label org.workswarm.enterprise.role=user-web \
           -t "workswarm-enterprise/user-web:$tag" "$integration"
         ;;

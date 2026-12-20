@@ -617,3 +617,11 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 - 每次团队工具调用都多一轮 DA 的确认续跑（约 3 秒）；每个 DA 任务开始时重连一次团队 MCP（几十毫秒）。
 - 停止后，正在进行的那一次模型调用会跑完（几秒），这期间下一轮会收到 `ENGINE_BUSY`，provider 在没有输出时自动重试。
 - 页面会话的 checkpoint 存在插件进程的内存里，Swarm 重启后没法走 resume。不过 DA 的会话 id 是从页面会话 id 推出来的，只要 DA 那边还留着上下文，就会接着用；对话的转录另存在工作区卷里，历史列表不受影响。
+
+## 预置 MCP 用户身份委托
+
+Manager 的远程预置 MCP 模板可开启「向 MCP 传递用户身份」，默认关闭。接收方标识留空时使用 MCP 名称，下游从 `X-Delegation-Token` 验签并读取平台 `sub`。静态请求头与服务端 TLS 设置保留，企业访问令牌不转发。旧员工令牌开关和列表标记已隐藏，已有配置值保持。
+
+从 Compose 目录运行 `./kbsuite.sh trust-jwks [输出文件]` 可导出运行中企业栈的公钥；不给文件时打印到标准输出，文件已存在时拒绝覆盖，栈未启动时明确报错。下游也可读取 `https://work.example.org/.well-known/jwks.json`，执行代理 `/trust/v1/*` 仍不对外开放。接入步骤、验签代码和密钥更换处理见 [MCP 用户身份委托接入](swarm/enterprise/mcp-delegated-identity.md)。本功能不依赖 OAuth handoff。
+
+`handoff_access_token` 默认改为 `false`，省略该字段的已有配置也会关闭企业 access token 交接；显式配置 `true` 仍生效。需要员工令牌转发或让动态令牌网关收到企业令牌时，请在 `connections.json` 的对应连接中显式写入 `"handoff_access_token": true`。

@@ -48,7 +48,9 @@ def main() -> None:
     run(git, "config", "core.autocrlf", "false", cwd=checkout)
     for patch in sorted((patches / "swarm").glob("*.patch")):
         # Vite imports the extensions' UI and assets from outside the frontend directory.
-        run(git, "apply", "--include=jiuwenswarm/extensions/*", "--", str(patch), cwd=checkout)
+        run(  # NOSONAR(S4721) Resolved Git; fixed include filters and repository patches after --.
+            git, "apply", "--include=jiuwenswarm/extensions/*",
+            "--include=docker/jiuwenswarm-ee/web*", "--", str(patch), cwd=checkout)
     for patch in sorted(patches.glob("*frontend*.patch")):
         run(git, "apply", "--", str(patch), cwd=checkout)
 

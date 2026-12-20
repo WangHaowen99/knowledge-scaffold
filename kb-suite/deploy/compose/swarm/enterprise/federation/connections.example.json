@@ -16,7 +16,7 @@
       "scope": "base.profile",
       "display": "page",
       "userinfo_auth": "query",
-      "handoff_access_token": true,
+      "handoff_access_token": false,
       "pkce": false,
       "tenant_field": "tenantId",
       "expected_tenant": "sample-tenant",
