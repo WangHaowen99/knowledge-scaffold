@@ -87,7 +87,8 @@ def sources(previous, preview, log, *, authz=False):
     return refs
 
 
-def inputs(refs, *, authz=False):
+def inputs(refs, *, authz=False, backends=None):
+    selected = tuple(backends) if backends is not None else (("dap",) if authz else ())
     hashes = {role: images.fingerprint(role) for role in GROUPS["build-enterprise"]}
     local = {"deepanalyze-java": ("da/Dockerfile", "da/build.sh", "da/make_kb_spec.py"),
              "loop-forest": ("lf/Dockerfile", "lf/build.sh", SERVICE / "lf-service"),
@@ -100,7 +101,8 @@ def inputs(refs, *, authz=False):
         shared = [refs[name]["sha"] for name in ("core", "runtime")] if role in ("deepanalyze-java", "loop-forest") else []
         hashes[role] = digest([remote, shared, images.digest_files([ROOT / path for path in paths])])
     for role in GROUPS["build-gateway"]:
-        unused_adapter = authz and role in ("weknora-adapter", "ojw-knora-adapter")
+        unused_adapter = authz and (role == "ojw-knora-adapter"
+                                    or (role == "weknora-adapter" and "weknora" not in selected))
         if unused_adapter or (not authz and role in AUTHZ_ROLES):
             continue
         directory = images.SUITE.parent / "authz" if role == "authz" else SERVICE / role

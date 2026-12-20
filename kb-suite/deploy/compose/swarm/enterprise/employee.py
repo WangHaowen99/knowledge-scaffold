@@ -64,6 +64,22 @@ def authz_enabled():
     return value == "on"
 
 
+BACKENDS = "KBS_KNOWLEDGE_BACKENDS"
+BUILTIN_BACKENDS = ("dap", "weknora")
+
+
+def knowledge_backends():
+    """Enabled authorization knowledge backends; the built-in default is DA only."""
+    raw = os.getenv(BACKENDS, "")
+    if not raw.strip():
+        return ("dap",)
+    names = tuple(name.strip() for name in raw.split(","))
+    if (not names or any(name not in BUILTIN_BACKENDS for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("KBS_KNOWLEDGE_BACKENDS 只能是 dap、weknora 或 dap,weknora")
+    return tuple(name for name in BUILTIN_BACKENDS if name in names)
+
+
 def _wizard_log(*, newline=True):
     logger = logging.Logger("enterprise.employee.wizard", level=logging.INFO)
     handler = logging.StreamHandler()
@@ -167,6 +183,22 @@ def configure(settings, action, log):
     os.environ[MODE], os.environ[AUTHZ_MODE] = choice, knowledge
     auth_mode()
     authz_enabled()
+    saved_backends = None
+    marker = base / "backends-mode"
+    if marker.is_file():
+        saved_backends = marker.read_text(encoding="utf-8").strip()
+        if not saved_backends or any(name not in BUILTIN_BACKENDS for name in saved_backends.split(",")):
+            raise ValueError("KBS_KNOWLEDGE_BACKENDS 锁文件无效，请恢复原始 backends-mode")
+    backends = None
+    if knowledge == "on":
+        if existing and saved_backends is None:
+            saved_backends = ",".join(("dap",))  # older built-in installations only ran DA
+        requested = knowledge_backends()
+        if saved_backends is not None and os.getenv(BACKENDS, "").strip() and \
+                tuple(saved_backends.split(",")) != requested:
+            raise ValueError(f"KBS_KNOWLEDGE_BACKENDS 已绑定为 {saved_backends}。切换后端请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
+        backends = tuple(saved_backends.split(",")) if saved_backends else requested
+        os.environ[BACKENDS] = ",".join(backends)
     install = action in ("up", "configure-login")
     if uses_oauth2():
         real = settings / "federation/connections.json"
@@ -193,6 +225,10 @@ def configure(settings, action, log):
         knowledge_marker = base / "knowledge-mode"
         if not knowledge_marker.exists():
             private_write(knowledge_marker, knowledge + "\n")
+        if backends is not None:
+            backends_marker = base / "backends-mode"
+            if not backends_marker.exists():
+                private_write(backends_marker, ",".join(backends) + "\n")
 
 
 def directory(settings):

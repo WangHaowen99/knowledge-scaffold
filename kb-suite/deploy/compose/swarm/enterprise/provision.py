@@ -75,7 +75,8 @@ def initialize_knowledge(kb, settings, model, start, timeout):
         start(kb, ("dap-postgres",), timeout)
         configure_dap(kb, model)
         private_write(directory / "dap.ready", "1\n")
-    if not employee.authz_enabled() and not (directory / "weknora.ready").exists():
+    weknora = not employee.authz_enabled() or "weknora" in employee.knowledge_backends()
+    if weknora and not (directory / "weknora.ready").exists():
         start(kb, ("weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app"), timeout)
         configure_weknora(kb, settings)
         private_write(directory / "weknora.ready", "1\n")

@@ -229,8 +229,15 @@ def platform_names(api, release):
     return api.PLATFORM + tuple(name for name in (employee.DEMO_SERVICE, "desktop-https") if name in release["images"])
 
 
+def release_backends(api, release):
+    """Authorization knowledge backends recorded for a release; older records only ran DA."""
+    if "authz" not in release["images"]:
+        return ()
+    return tuple(release.get("backends") or api.MANAGED_BACKENDS)
+
+
 def knowledge_names(api, release):
-    backends = api.MANAGED_BACKENDS if "authz" in release["images"] else ()
+    backends = release_backends(api, release)
     return api.stores_for(backends) + api.ENGINES + (api.AUTHORIZATION if backends else ())
 
 
@@ -251,7 +258,7 @@ def activate(api, root, release, targets):
     app, kb = release_commands(api, root, release)
     platform = api.read_project(app, api.PLATFORM)
     knowledge = api.read_project(kb, knowledge_names(api, release))
-    backends = api.MANAGED_BACKENDS if "authz" in release["images"] else ()
+    backends = release_backends(api, release)
     if backends:
         api.check_authorization(platform, knowledge, backends)
     api.check_networks(platform, knowledge)
@@ -336,7 +343,9 @@ def role_of(image):
 def describe(api, configs, refs):
     record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
               "projects": [project["name"] for project in configs], "refs": refs,
-              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled()),
+              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled(),
+                                          backends=employee.knowledge_backends() if employee.authz_enabled() else None),
+              "backends": list(employee.knowledge_backends()) if employee.authz_enabled() else [],
               "config": {}, "volumes": {}, "images": {}, "ids": {}}
     for project, names in zip(configs, api.managed_groups(configs[0]), strict=True):
         record["volumes"].update(volumes(project, names))
@@ -430,8 +439,8 @@ def first_start(api, settings, commands, directory, release, spec):
     port = release.get("skillhub_port")
     if port:
         api.skillhub.prepare(api, settings / "enterprise/skillhub", api.read_project(staged[0], api.PLATFORM), port)
-    api.start(*staged, settings=settings, selected=release["ids"],
-              backends=api.MANAGED_BACKENDS if "authz" in release["images"] else ())
+    api.start(*staged, settings=settings, selected=release["ids"], backends=release_backends(api, release),
+              config_dir=settings)
     verify(api, release)
     return [api.read_project(cmd, names) for cmd, names in zip(commands, groups, strict=True)]
 
@@ -514,7 +523,7 @@ def execute(api, settings, root, action):
     configs = [api.read_project(command, names) for command, names in zip(commands, groups, strict=True)]
     api.check_networks(*configs)
     if employee.authz_enabled():
-        api.check_authorization(*configs, api.MANAGED_BACKENDS)
+        api.check_authorization(*configs, employee.knowledge_backends())
     first_install.verify_installation(settings, *configs, existing)
     refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
     candidate = describe(api, configs, refs)

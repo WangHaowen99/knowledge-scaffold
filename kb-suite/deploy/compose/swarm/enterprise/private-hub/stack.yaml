@@ -3,6 +3,11 @@ x-backend: &backend
   build:
     context: ${HUB_SOURCE}
     dockerfile: docker/Dockerfile.skillhub-backend
+    args:
+      INDEX_URL: ${HUB_PIP_INDEX_URL:-https://pypi.org/simple}
+      TRUSTED_HOST: ${HUB_PIP_TRUSTED_HOST:-pypi.org}
+      TRUSTED_HOST_EXTRA: ${HUB_PIP_TRUSTED_HOST_EXTRA:-files.pythonhosted.org}
+      APT_MIRROR: ${HUB_APT_MIRROR:-}
 
 x-database-files: &database-files
   driver: local
