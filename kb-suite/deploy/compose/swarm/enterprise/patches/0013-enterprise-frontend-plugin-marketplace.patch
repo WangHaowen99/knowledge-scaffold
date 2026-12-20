@@ -1,0 +1,342 @@
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index b8c21cf..6a7e4d5 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -17,6 +17,7 @@
+     "test:external-references": "esbuild src/features/externalReferences/referenceStore.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/external-references/referenceStore.mjs && node --test tests/externalReferences.test.mjs",
+     "test:application-plugin-outlets": "esbuild src/applicationPlugins/taskOutlets.tsx src/applicationPlugins/connectorTabRequest.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/application-plugin-outlets --out-extension:.js=.mjs && node --test tests/applicationPluginTaskOutlets.test.mjs",
+     "test:application-plugin-pages": "node scripts/build-application-pages.mjs && node --test tests/applicationPluginPages.test.mjs",
++    "test:enterprise-extension-tabs": "esbuild src/components/ConnectorMarket/extensionTabs.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/enterprise-extension-tabs/extensionTabs.mjs && esbuild src/services/webHttpClient.ts --bundle --platform=node --format=esm --define:import.meta.env={} --outfile=node_modules/.cache/enterprise-extension-tabs/webHttpClient.mjs && node --test tests/enterpriseExtensionTabs.test.mjs tests/enterprisePluginMarketRoutes.test.mjs",
+     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
+     "test:free-model-quota-description": "node --test tests/freeModelsQuotaDescription.test.mjs",
+     "test:multimodal-settings": "esbuild src/features/settings/services/multimodalSettings.ts src/features/settings/services/SettingsSaveQueue.ts src/components/form/core/FormStore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/multimodal-settings && node --test tests/multimodalSettings.test.mjs tests/multimodalSelect.test.mjs tests/multimodalSaving.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+index a6e3ce0..2fb9d35 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+@@ -52,7 +52,7 @@ interface ExtensionPickerPanelProps {
+  * "+"菜单"扩展"项的二级面板：插件/MCP 两个 tab + 搜索 + 列表，已连接/已安装显示会话内开关
+  * （切换 sessionStore.enabledPlugins/enabledMcps，不随 chat.send 清空，见该 store 头部注释），
+  * 未连接/未安装显示连接icon（点击走 mcp.connect 三态流程或 plugin_packages.install）。
+- * 企业版隐藏插件页签，只保留连接器（与连接器广场对齐）。
++ * 企业版同样显示插件页签（插件来自企业 Hub），默认打开连接器页签。
+  * 渲染在"+"菜单内部，与智能体/技能面板同款定位（见 ChatPanel.css .chat-agent-picker 规则）。
+  */
+ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryOnly = false }: ExtensionPickerPanelProps) {
+@@ -193,9 +193,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+   // 才用非静默调用走正常的 loading 态，避免用户盯着一片空白却看不出到底是"真没数据"还是"正在
+   // 加载中"。
+   useEffect(() => {
+-    if (!enterprise) {
+-      void loadPluginList('mine', { silent: packages.length > 0 });
+-    }
++    void loadPluginList('mine', { silent: packages.length > 0 });
+     if (!teamMemoryOnly) void loadConnectorList('local', { silent: myConnectors.length > 0 });
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, []);
+@@ -343,18 +341,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+         rowHeight={LIST_ROW_HEIGHT}
+         itemCount={teamMemoryOnly ? filteredPlugins.length : Math.max(filteredPlugins.length, filteredMcps.length)}
+         tabs={
+-          teamMemoryOnly ? undefined : enterprise ? (
+-            <Tabs
+-              role="tablist"
+-              wrapperTestId="chat-panel-extension-picker-tabs"
+-              itemTestId="chat-panel-extension-picker-tab"
+-              bordered
+-              className="mb-4 text-sm"
+-              value="mcp"
+-              onChange={() => setTab('mcp')}
+-              items={[{ value: 'mcp', label: t('connectorMarket.tabs.mcp') }]}
+-            />
+-          ) : (
++          teamMemoryOnly ? undefined : (
+             <Tabs
+               role="tablist"
+               wrapperTestId="chat-panel-extension-picker-tabs"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index 42d2acf..d964010 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -17,6 +17,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { RefreshCw } from 'lucide-react';
+ import { canRegisterCustomConnector } from './connectorPermissions';
++import {
++  canCreateLocalPlugin,
++  marketPluginKinds,
++  myExtensionTabs,
++  type MyExtensionTab,
++  type PluginKind,
++} from './extensionTabs';
+ // 深引入而非 ../ui barrel：本组件经 esbuild 独立打包进测试
+ import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
+ import { useConnectorStore } from '../../stores/connectorStore';
+@@ -63,10 +70,13 @@ installConnectorTabRequests();
+ 
+ export type MarketKind = 'plugin' | 'mcp';
+ // 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
+-export type PluginKind = 'agent' | 'system';
++export type { PluginKind };
+ export type TopTab = MarketKind | 'my';
+-// “我的扩展”二级菜单：插件拆成 Agent 插件、系统插件，与连接器并列。
+-type MyExtensionTab = PluginKind | 'mcp';
++const MY_EXTENSION_TAB_LABELS: Record<MyExtensionTab, string> = {
++  agent: 'connectorMarket.tabs.agentPlugin',
++  system: 'connectorMarket.tabs.systemPlugin',
++  mcp: 'connectorMarket.tabs.mcp',
++};
+ 
+ type MyPluginEntry =
+   | { kind: 'agent'; pkg: PluginPackageSummary }
+@@ -1010,11 +1020,8 @@ export function MarketplacePage({
+                 if (!tab) onTopTabChange(value as TopTab);
+               }}
+               items={[
+-                // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
+-                ...(enterpriseEdition
+-                  ? (['mcp', 'my'] as const)
+-                  : (['plugin', 'mcp', 'my'] as const)
+-                ).map((tab) => ({
++                // Both editions show plugin / mcp / my; enterprise plugins come from the enterprise Hub.
++                ...(['plugin', 'mcp', 'my'] as const).map((tab) => ({
+                   value: tab,
+                   label: t(tab === 'my' ? 'connectorMarket.tabs.my' : `connectorMarket.tabs.${tab}Market`),
+                 })),
+@@ -1031,7 +1038,7 @@ export function MarketplacePage({
+                   value={sourceFilter}
+                   onChange={setSourceFilter}
+                   showBuiltin={!enterpriseEdition && mineBuiltinSupported}
+-                  showPreset={enterpriseEdition}
++                  showPreset={enterpriseEdition && isMcpList}
+                 />
+                 <CatalogSortSelect
+                   value={effectiveSortValue}
+@@ -1074,7 +1081,7 @@ export function MarketplacePage({
+               </button>
+             )}
+ 
+-            {topTab === 'my' && (myKind === 'plugin' || canRegisterCustom) && (
++            {topTab === 'my' && (myKind === 'plugin' ? canCreateLocalPlugin(enterpriseEdition) : canRegisterCustom) && (
+               <div className="relative" ref={createMenuRef}>
+                 <button
+                   type="button"
+@@ -1199,19 +1206,14 @@ export function MarketplacePage({
+         </div>
+       )}
+ 
+-      {/* 我的扩展：插件在二级菜单直接拆成 Agent 插件与系统插件，与连接器并列。 */}
++      {/* 我的扩展：插件在二级菜单直接拆成 Agent 插件与系统插件（企业版没有系统插件），与连接器并列。 */}
+       {topTab === 'my' && (
+         <div className="page-shell">
+           <CategoryTabs<MyExtensionTab>
+-            items={
+-              enterpriseEdition
+-                ? [{ value: 'mcp', label: t('connectorMarket.tabs.mcp') }]
+-                : [
+-                    { value: 'agent', label: t('connectorMarket.tabs.agentPlugin') },
+-                    { value: 'system', label: t('connectorMarket.tabs.systemPlugin') },
+-                    { value: 'mcp', label: t('connectorMarket.tabs.mcp') },
+-                  ]
+-            }
++            items={myExtensionTabs(enterpriseEdition).map((value) => ({
++              value,
++              label: t(MY_EXTENSION_TAB_LABELS[value]),
++            }))}
+             value={myExtensionTab}
+             onChange={(value) => {
+               if (value === 'mcp') {
+@@ -1227,13 +1229,13 @@ export function MarketplacePage({
+         </div>
+       )}
+ 
+-      {topTab === 'plugin' && (
++      {topTab === 'plugin' && marketPluginKinds(enterpriseEdition).length > 1 && (
+         <div className="page-shell">
+           <CategoryTabs<PluginKind>
+-            items={[
+-              { value: 'agent', label: t('connectorMarket.tabs.agentPlugin') },
+-              { value: 'system', label: t('connectorMarket.tabs.systemPlugin') },
+-            ]}
++            items={marketPluginKinds(enterpriseEdition).map((value) => ({
++              value,
++              label: t(MY_EXTENSION_TAB_LABELS[value]),
++            }))}
+             value={pluginKind}
+             onChange={onPluginKindChange}
+             wrapperTestId="connector-market-plugin-kind-tabs"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/PluginDetailPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/PluginDetailPage.tsx
+index e481704..d53e9e1 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/PluginDetailPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/PluginDetailPage.tsx
+@@ -154,8 +154,12 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
+ 
+   async function handleInstall() {
+     setInstalling(true);
+-    await install(id);
++    const outcome = await install(id);
+     setInstalling(false);
++    // 安装成功会清空 detailCache；企业版走 HTTP 安装后若不重拉，详情页只剩“加载失败”。
++    if (outcome.status === 'installed') {
++      requestDetail();
++    }
+   }
+ 
+   // "使用"：仅在依赖 connector 已就绪（linked）时可点——按钮在 !linked 时 disabled（见下方
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/extensionTabs.ts b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/extensionTabs.ts
+new file mode 100644
+index 0000000..5d0eaad
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/extensionTabs.ts
+@@ -0,0 +1,21 @@
++/**
++ * 扩展页与对话"+"菜单按版本显示的插件范围。
++ *
++ * 企业版提供插件广场，但只有 Agent 插件：系统插件会扩展所有用户共用的执行服务，
++ * 私有 Hub 也不接受发布。企业版用户只能从 Hub 安装插件，不能新建或上传本地插件，
++ * 因为插件可以携带在执行服务上运行的连接器命令。
++ */
++export type PluginKind = 'agent' | 'system';
++export type MyExtensionTab = PluginKind | 'mcp';
++
++export function marketPluginKinds(enterpriseEdition: boolean): PluginKind[] {
++  return enterpriseEdition ? ['agent'] : ['agent', 'system'];
++}
++
++export function myExtensionTabs(enterpriseEdition: boolean): MyExtensionTab[] {
++  return [...marketPluginKinds(enterpriseEdition), 'mcp'];
++}
++
++export function canCreateLocalPlugin(enterpriseEdition: boolean): boolean {
++  return !enterpriseEdition;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+index a3719a6..c094f31 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+@@ -30,6 +30,7 @@ import {
+   type ConnectorSourceProvider,
+ } from '../../services/connectorApi';
+ import { canRegisterCustomConnector } from './connectorPermissions';
++import { canCreateLocalPlugin } from './extensionTabs';
+ import { onConnectorTabSelected } from '../../applicationPlugins/connectorTabRequest';
+ 
+ // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
+@@ -110,17 +111,12 @@ export function ConnectorMarketPanel({
+   const [view, setView] = useState<View>({ name: 'market' });
+   // A plugin asked for one of its tabs: show the market, which selects the tab.
+   useEffect(() => onConnectorTabSelected(() => setView({ name: 'market' })), []);
+-  // Enterprise hides the plugin plaza; personal keeps the original default.
++  // Enterprise opens on the connector plaza; personal keeps the original default.
+   const [topTab, setTopTab] = useState<TopTab>(() =>
+     pendingManageView ? 'my' : isEnterprise() ? 'mcp' : 'plugin',
+   );
+   const [myKind, setMyKind] = useState<MarketKind>(() => {
+-    if (isEnterprise()) {
+-      // Enterprise "我的扩展" only keeps the connector sub-tab.
+-      pendingManageView = null;
+-      return 'mcp';
+-    }
+-    const kind = pendingManageView?.myKind ?? 'plugin';
++    const kind = pendingManageView?.myKind ?? (isEnterprise() ? 'mcp' : 'plugin');
+     pendingManageView = null;
+     return kind;
+   });
+@@ -398,15 +394,19 @@ export function ConnectorMarketPanel({
+ 
+   // 企业模板关闭「允许自定义连接器」时，不允许停留在配置/编辑页。
+   useEffect(() => {
+-    if (view.name === 'register-mcp' && !canRegisterCustom) {
++    if (
++      (view.name === 'register-mcp' && !canRegisterCustom)
++      || (view.name === 'create-manual' && !canCreateLocalPlugin(enterpriseEdition))
++    ) {
+       setView({ name: 'market' });
+     }
+-  }, [view.name, canRegisterCustom]);
++  }, [view.name, canRegisterCustom, enterpriseEdition]);
+ 
+   // 每次进入市场页/我的扩展页都回到默认子页：市场=Agent 插件，我的扩展=Agent 插件。
+   const handleTopTabChange = (tab: TopTab) => {
+     if (tab === 'plugin' || tab === 'my') setPluginKind('agent');
+-    if (tab === 'my' && !enterpriseEdition) setMyKind('plugin');
++    // Enterprise "我的扩展" follows the plaza it was opened from.
++    if (tab === 'my') setMyKind(enterpriseEdition && topTab !== 'plugin' ? 'mcp' : 'plugin');
+     setTopTab(tab);
+   };
+ 
+@@ -442,6 +442,7 @@ export function ConnectorMarketPanel({
+           // onUse/handleUseNotWired 同款可选 prop 兜底处理。
+           onCreateWithSkill={onCreateViaChat ?? (() => window.alert(t('connectorMarket.create.withSkillNotWired')))}
+           onCreateWithUpload={(kind) => {
++            if ((kind ?? 'plugin') === 'plugin' && !canCreateLocalPlugin(enterpriseEdition)) return;
+             setUploadKind(kind ?? 'plugin');
+             setUploadError(null);
+             setUploadModalOpen(true);
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+index cb60ba4..c6de98b 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+@@ -286,6 +286,11 @@ const ROUTES: Record<string, RouteRow> = {
+   'mcp.delete_custom': { verb: 'POST', path: '/mcp/actions/delete-custom', kind: 'unary' },
+   'mcp.import_local': { verb: 'POST', path: '/mcp/actions/import-local', kind: 'unary' },
+   'mcp.save_credentials': { verb: 'POST', path: '/mcp/actions/save-credentials', kind: 'unary' },
++  // Plugin marketplace (enterprise HTTP; paths align with expert_http_routes + gateway mapped).
++  'plugin_packages.list': { verb: 'POST', path: '/plugin-packages/actions/list', kind: 'unary' },
++  'plugin_packages.show': { verb: 'POST', path: '/plugin-packages/actions/show', kind: 'unary' },
++  'plugin_packages.install': { verb: 'POST', path: '/plugin-packages/actions/install', kind: 'unary' },
++  'plugin_packages.uninstall': { verb: 'POST', path: '/plugin-packages/actions/uninstall', kind: 'unary' },
+   'skills.marketplace.list': { verb: 'GET', path: '/skills/marketplace', kind: 'unary' },
+   'skills.marketplace.add': { verb: 'POST', path: '/skills/marketplace', kind: 'unary' },
+   'skills.marketplace.remove': { verb: 'POST', path: '/skills/marketplace/actions/remove', kind: 'unary' },
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enterpriseExtensionTabs.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enterpriseExtensionTabs.test.mjs
+new file mode 100644
+index 0000000..cbf8ec1
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/enterpriseExtensionTabs.test.mjs
+@@ -0,0 +1,23 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++
++import {
++  canCreateLocalPlugin,
++  marketPluginKinds,
++  myExtensionTabs,
++} from '../node_modules/.cache/enterprise-extension-tabs/extensionTabs.mjs';
++
++test('enterprise plugin plaza lists Agent plugins only', () => {
++  assert.deepEqual(marketPluginKinds(true), ['agent']);
++  assert.deepEqual(myExtensionTabs(true), ['agent', 'mcp']);
++});
++
++test('personal edition keeps Agent and system plugins', () => {
++  assert.deepEqual(marketPluginKinds(false), ['agent', 'system']);
++  assert.deepEqual(myExtensionTabs(false), ['agent', 'system', 'mcp']);
++});
++
++test('enterprise users install plugins from the Hub instead of creating local ones', () => {
++  assert.equal(canCreateLocalPlugin(true), false);
++  assert.equal(canCreateLocalPlugin(false), true);
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enterprisePluginMarketRoutes.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enterprisePluginMarketRoutes.test.mjs
+new file mode 100644
+index 0000000..7b364bb
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/enterprisePluginMarketRoutes.test.mjs
+@@ -0,0 +1,16 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++
++import { assembleWebRest } from '../node_modules/.cache/enterprise-extension-tabs/webHttpClient.mjs';
++
++test('enterprise plugin plaza methods map to gateway plugin-package HTTP routes', () => {
++  for (const action of ['list', 'show', 'install', 'uninstall']) {
++    const method = `plugin_packages.${action}`;
++    const assembled = assembleWebRest(method, { id: 'demo-plugin' }, 'http://localhost/api/v1');
++    assert.ok(assembled, `${method} must have a web HTTP route`);
++    assert.equal(assembled.verb, 'POST');
++    assert.equal(assembled.url, `http://localhost/api/v1/plugin-packages/actions/${action}`);
++    assert.equal(assembled.kind, 'unary');
++    assert.deepEqual(assembled.jsonBody, { id: 'demo-plugin' });
++  }
++});
