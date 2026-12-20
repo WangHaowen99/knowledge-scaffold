@@ -11,13 +11,21 @@
 ARG PG_IMAGE=pgvector/pgvector:0.8.7-pg17
 FROM ${PG_IMAGE}
 
-# Debian mirror for slow networks (the PostgreSQL apt repo stays upstream); empty keeps the image's sources
+# Debian mirror for slow networks; empty keeps the image's sources
 ARG APT_MIRROR=http://mirrors.huaweicloud.com
+# PostgreSQL apt repository mirror (e.g. https://mirrors.aliyun.com/postgresql/repos/apt); empty keeps
+# the image's upstream apt.postgresql.org source.
+ARG PGDG_MIRROR=
 ARG SCWS_URL=https://github.com/hightman/scws/archive/refs/tags/1.2.3.tar.gz
 ARG ZHPARSER_URL=https://github.com/amutu/zhparser/archive/refs/heads/master.tar.gz
 RUN set -e \
  && if [ -n "$APT_MIRROR" ]; then \
       sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+ && if [ -n "$PGDG_MIRROR" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do \
+        [ -f "$f" ] && sed -i "s#http://apt.postgresql.org/pub/repos/apt#$PGDG_MIRROR#g" "$f"; \
+      done; \
     fi \
  && apt-get update \
  && apt-get install -y --no-install-recommends python3 \

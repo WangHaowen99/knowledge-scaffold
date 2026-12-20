@@ -125,6 +125,7 @@ if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
                  KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE \
                  KBS_USER_PORT KBS_MANAGER_PORT KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
                  KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
+                 KBS_APT_MIRROR KBS_PGDG_MIRROR \
                  KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS \
                  KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT \
                  KBS_AUTHZ_CONSOLE_PORT KBS_AUTHZ_ADMIN_PORT ONTOHUB_PORT ONTODATA_PORT \
@@ -673,6 +674,7 @@ build_dap() (
   # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
   # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
   image_build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
+    ${KBS_PGDG_MIRROR+--build-arg "PGDG_MIRROR=$KBS_PGDG_MIRROR"} \
     --label kb-suite.schema-source="agent-solution:$short" \
     -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-$short}" -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-current}" "$ctx/pg"
 )

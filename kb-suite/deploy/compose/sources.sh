@@ -111,6 +111,21 @@ image_build() {
       set -- --build-arg "APT_MIRROR=$KBS_APT_MIRROR" "$@"
     fi
   fi
+  if [ -n "${KBS_PGDG_MIRROR+x}" ]; then
+    if [ -n "$KBS_PGDG_MIRROR" ] && [[ ! "$KBS_PGDG_MIRROR" =~ ^https?://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._/-]*)?$ ]]; then
+      echo "KBS_PGDG_MIRROR requires a public mirror URL without credentials, query or fragment" >&2
+      return 1
+    fi
+    dockerfile="${!#}/Dockerfile"
+    previous=""
+    for arg in "$@"; do
+      if [ "$previous" = -f ]; then dockerfile="$arg"; break; fi
+      previous="$arg"
+    done
+    if [ -f "$dockerfile" ] && grep -Eq "^ARG PGDG_MIRROR(=|$)" "$dockerfile"; then
+      set -- --build-arg "PGDG_MIRROR=$KBS_PGDG_MIRROR" "$@"
+    fi
+  fi
   if command -v cygpath >/dev/null && ! docker buildx version >/dev/null 2>&1; then
     cli="$(command -v docker)"
     standalone="$(dirname "$cli")/../cli-plugins/docker-buildx.exe"
