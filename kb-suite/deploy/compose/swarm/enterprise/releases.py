@@ -364,10 +364,10 @@ def select(current, candidate, local, spec):
             candidate["ids"][name] = current["ids"][name]
             if role and current["inputs"].get(role) != candidate["inputs"][role]:
                 targets.add(role)
-        elif role in build_plan.AUTHZ_ROLES:
-            targets.add(role)
         elif image in local:
             candidate["ids"][name] = local[image]
+        elif role in build_plan.AUTHZ_ROLES:
+            targets.add(role)
         elif role:
             targets.add(role)
     if not spec.is_file():

@@ -193,3 +193,16 @@ def test_failed_build_records_images_that_were_built(tmp_path, monkeypatch):
         releases.materialize(start, candidate, {"deepanalyze-java"}, root / "v1", tmp_path / "spec.json")
     cache = json.loads(releases.build_cache_path(root).read_text())
     assert cache == {"deepanalyze-java": {"inputs": "fp", "image": "sha256:da"}}
+
+
+def test_preloaded_authz_images_are_reused_without_rebuilding(tmp_path):
+    spec = tmp_path / "knowledge-service.json"
+    spec.touch()
+    refs = {"authz": "kb-suite/authz:knowledge", "authz-admin": "kb-suite/authz-admin:knowledge",
+            "kb-gateway": "kb-suite/kb-gateway:knowledge"}
+    inputs = {"authz": "a", "authz-admin": "b", "kb-gateway": "c"}
+    candidate = {"images": refs, "inputs": inputs, "ids": {}}
+    local = {"kb-suite/authz:knowledge": "sha256:authz", "kb-suite/authz-admin:knowledge": "sha256:admin",
+             "kb-suite/kb-gateway:knowledge": "sha256:gw"}
+    assert releases.select({}, candidate, local, spec) == set()
+    assert candidate["ids"] == {"authz": "sha256:authz", "authz-admin": "sha256:admin", "kb-gateway": "sha256:gw"}
