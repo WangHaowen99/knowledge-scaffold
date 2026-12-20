@@ -210,20 +210,33 @@ def test_mixing_demo_and_production_stops_before_writing(tmp_path, monkeypatch):
     assert path.read_text() == "{}"
 
 
-@pytest.mark.parametrize("mode", ["oauth2-demo", "oauth2"])
-def test_mode_and_manager_binding_are_immutable(tmp_path, monkeypatch, mode):
-    if mode == "oauth2-demo":
-        monkeypatch.setenv(employee.MODE, mode)
-        login(tmp_path)
-    else:
-        enterprise_config(tmp_path, monkeypatch)
-        login(tmp_path)
-    monkeypatch.setenv(employee.MODE, "oauth2-demo" if mode == "oauth2" else "oauth2")
+def test_mode_and_manager_binding_are_immutable(tmp_path, monkeypatch):
+    enterprise_config(tmp_path, monkeypatch)
+    login(tmp_path)
+    monkeypatch.setenv(employee.MODE, "oauth2-demo")
     with pytest.raises(ValueError, match="KBS_AUTH_MODE"):
         login(tmp_path)
-    monkeypatch.setenv(employee.MODE, mode)
+    monkeypatch.setenv(employee.MODE, "oauth2")
     (tmp_path / "enterprise/manager.ready").write_text("different")
     with pytest.raises(ValueError, match="Manager"):
+        login(tmp_path)
+
+
+def test_simulation_switches_to_real_enterprise_login_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv(employee.MODE, "oauth2-demo")
+    login(tmp_path)
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "oauth2-demo"
+    monkeypatch.setenv(employee.MODE, "oauth2")
+    with pytest.raises(ValueError, match="connections.json"):
+        login(tmp_path, "configure-login")
+    enterprise_config(tmp_path, monkeypatch)
+    login(tmp_path, "configure-login")
+    assert (tmp_path / "federation/connections.json").is_file()
+    assert employee.preflight(tmp_path)["organization_id"] == "staff"
+    login(tmp_path, "up")
+    assert (tmp_path / "enterprise/login-mode").read_text().strip() == "oauth2"
+    monkeypatch.setenv(employee.MODE, "oauth2-demo")
+    with pytest.raises(ValueError, match="KBS_AUTH_MODE"):
         login(tmp_path)
 
 

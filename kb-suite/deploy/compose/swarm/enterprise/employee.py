@@ -159,7 +159,8 @@ def _saved_mode(settings, key, filename, default, existing, aliases=None):
     bound = saved or (default if existing else None)
     requested = os.getenv(key)
     if bound is not None and requested is not None and requested != bound:
-        coexisting = key == MODE and {bound, requested} == {"local", "oauth2-demo"}
+        coexisting = key == MODE and ({bound, requested} == {"local", "oauth2-demo"}
+                                     or (bound, requested) == ("oauth2-demo", "oauth2"))
         if not coexisting:
             raise ValueError(f"{key} 已绑定为 {bound}。请使用独立的 KBS_SECRETS_DIR、项目名、端口和数据卷新装。")
     return requested if requested is not None else bound or default
@@ -205,7 +206,8 @@ def configure(settings, action, log):
         if demonstration() and saved_login == "oauth2-demo" and not directory(settings).is_dir():
             raise ValueError("OAuth 2.0 演示配置丢失，请恢复原目录")
         fresh = not existing and not (base / "login-mode").exists()
-        needs_wizard = install and fresh and not demonstration()
+        switching = saved_login == "oauth2-demo"
+        needs_wizard = install and (fresh or (action == "configure-login" and switching)) and not demonstration()
         if needs_wizard and not real.exists() and sys.stdin.isatty():
             _wizard(settings)
         if action in ("up", "plan", "configure-login", "rollback", "restart"):
