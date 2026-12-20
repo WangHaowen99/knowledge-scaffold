@@ -133,6 +133,11 @@ if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
     [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
   done
 fi
+# Default package mirrors for networks where upstream pypi.org / apt.postgresql.org are slow or
+# unreachable (deploy.env / environment above override them).
+: "${KBS_PYPI_INDEX:=https://pypi.tuna.tsinghua.edu.cn/simple}"
+: "${KBS_PGDG_MIRROR:=https://mirrors.aliyun.com/postgresql/repos/apt}"
+export KBS_PYPI_INDEX KBS_PGDG_MIRROR
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
@@ -529,8 +534,8 @@ build_native() {
       ;;
   esac
   image_build -f "$integration/native/Dockerfile" --target "$stage" \
-    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
-    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
+    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX}" \
+    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX}" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
     "${extra[@]}" --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
 }

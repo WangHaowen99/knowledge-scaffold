@@ -98,9 +98,10 @@ def stack(api, directory, project, port, origin):
                     HUB_MANAGER_ORIGIN=origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
-    index = os.getenv('KBS_PYPI_INDEX', '').strip()
+    index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
     if index:
         host = urlparse(index).hostname or ''
+        settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
         settings.setdefault('HUB_PIP_INDEX_URL', index)
         settings.setdefault('HUB_PIP_TRUSTED_HOST', host)
         settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
