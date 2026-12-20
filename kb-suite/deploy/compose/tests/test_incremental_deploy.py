@@ -206,3 +206,19 @@ def test_preloaded_authz_images_are_reused_without_rebuilding(tmp_path):
              "kb-suite/kb-gateway:knowledge": "sha256:gw"}
     assert releases.select({}, candidate, local, spec) == set()
     assert candidate["ids"] == {"authz": "sha256:authz", "authz-admin": "sha256:admin", "kb-gateway": "sha256:gw"}
+
+
+def test_offline_sources_skip_network_resolution(tmp_path, monkeypatch):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "2" * 40)
+    path = tmp_path / "offline.json"
+    path.write_text(json.dumps(refs))
+    monkeypatch.setenv("KBS_OFFLINE_SOURCES", str(path))
+    monkeypatch.setattr(build_plan, "git", Mock(side_effect=AssertionError))
+    assert build_plan.sources({}, False, Mock(), authz=True) == refs
+    assert build_plan.inputs(refs, authz=True, backends=("dap", "weknora"))
+    refs.pop("core")
+    path.write_text(json.dumps(refs))
+    with pytest.raises(ValueError, match="KBS_OFFLINE_SOURCES"):
+        build_plan.sources({}, False, Mock(), authz=True)
