@@ -104,9 +104,10 @@ def stack(api, directory, project, port, origin):
         settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
         settings.setdefault('HUB_PIP_INDEX_URL', index)
         settings.setdefault('HUB_PIP_TRUSTED_HOST', host)
-        settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
-        if os.getenv('KBS_APT_MIRROR'):
-            settings.setdefault('HUB_APT_MIRROR', os.getenv('KBS_APT_MIRROR'))
+        apt = os.getenv('KBS_APT_MIRROR', '').strip()
+        if apt:
+            # SkillHub 的 Dockerfile 只替换 deb.debian.org 主机名，不能带协议头
+            settings.setdefault('HUB_APT_MIRROR', urlparse(apt).hostname or apt)
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
     if storage:
         settings['HUB_STORAGE_IMAGE'] = storage
