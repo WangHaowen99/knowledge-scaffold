@@ -85,7 +85,7 @@
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 | `patches/0012-enterprise-frontend-html-preview-external-links.patch` | HTML 预览 · 保留 | 在 HTML 产物预览里点开外部链接时，新标签页沿用预览框架的沙箱，没有自己的源，无法带上内网 Cookie 或提交企业 SSO 登录表单 | 预览框架的沙箱和文档安全策略保持不变，由宿主页面校验后在新标签页打开跨源 http(s) 链接；浏览器拦截弹窗时显示手动打开的链接 | `npm run test:artifact-html-preview-external-links`、`npm run test:artifact-html-preview-sandbox`，在预览中点击链接和调用 `window.open` 的按钮 | 上游预览能在沙箱外打开外部链接，且不放宽预览框架的沙箱 |
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
-| `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
+| `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败；连接器广场只有一个目录源时不显示来源页签 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
 
 ## agent-gateway
 
