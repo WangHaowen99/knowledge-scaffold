@@ -26,6 +26,7 @@ SERIES = (
     "manager-web/0002-manager-server-knowledge-entry.patch",
     "manager-web/0003-manager-web-private-skillhub.patch",
     "manager-web/0004-manager-mcp-user-token.patch",
+    "manager-web/0005-manager-mcp-delegated-identity.patch",
 )
 PROVIDER = Path("applications/manager/identity_center/src/identity_center/core/federation/oauth_userinfo.py")
 FALLBACK = "    location / {\n        try_files $uri $uri/ /index.html;\n    }\n"

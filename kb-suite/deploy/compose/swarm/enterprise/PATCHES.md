@@ -61,7 +61,8 @@
 | `patches/swarm/0014-streaming-web-proxy.patch` | 保留 | Python 代理缓存完整聊天响应 | 按响应类型转发 SSE，扩大监听等待队列 | `test_web_stream_proxy.py` | 原生代理首帧可提前到达且无重复头 |
 | `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | Worker 和默认流处理入口记录首个模型、工具与正文事件，另记冷启动排队与组装 | `test_chat_observation.py` | 原生按请求提供阶段时延 |
 | `patches/swarm/0016-desktop-extension-skill.patch` | 桌面 · 保留 | 本机主 Agent 需要读取扩展包内的技能说明 | 按已安装扩展和技能标识查找文档，扩展不可用时拒绝读取 | `test_desktop_api.py` 验证同名技能隔离和卸载后的行为 | 原生支持从指定扩展读取技能文件 |
-| `patches/swarm/0017-mcp-user-token.patch` | OAuth 2.0 · 保留 | MCP 需要显式选择员工令牌且避免身份混用 | 按员工标记转发请求令牌，隔离团队调用并支持配置更新 | `test_federation_mcp.py`、`test_mcp_dynamic_token_patch.py` | 上游具备等价的令牌隔离与转发 |
+| `patches/swarm/0017-mcp-user-token.patch` | OAuth 2.0 · 保留，界面已隐藏 | MCP 需要显式选择员工令牌且避免身份混用 | 按员工标记转发请求令牌，隔离团队调用并支持配置更新 | `test_federation_mcp.py`、`test_mcp_dynamic_token_patch.py` | 上游具备等价的令牌隔离与转发 |
+| `patches/swarm/0018-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 外部 MCP 需要平台用户身份 | Manager 模板委托、受限接收方、代理请求头、公钥入口、MCP 模板直查库与会话重连 | `test_mcp_delegated_identity.py` | 上游具备同等委托与隔离能力 |
 
 ### 用户端
 
@@ -114,7 +115,8 @@
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
 | `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
-| `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
+| `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留，界面已隐藏 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
+| `patches/manager-web/0005-manager-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 管理员需要显式控制身份委托 | 新开关、接收方校验、隐藏旧员工令牌界面并保留已有值 | `mcpTemplateForm.test.mjs`、`test_mcp_template_custom_config.py` | 上游具备同等模板能力 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
 

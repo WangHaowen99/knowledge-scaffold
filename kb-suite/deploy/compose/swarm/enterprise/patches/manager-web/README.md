@@ -32,7 +32,8 @@ python3 -B "$integration/prepare_manager.py" --archives "$ARCHIVES" --checkout "
 | 8. [Server 0002](0002-manager-server-knowledge-entry.patch) | 注册用户范围的入口权限 | 默认模式 |
 | 9. [同源代理](authz-admin.nginx.conf.template) | 在 SPA 回退前挂接管理页面及 API | 默认模式 |
 | 10. [Web 0003](0003-manager-web-private-skillhub.patch) | [可选私有技能广场](../../private-hub/README.md) | 两种模式 |
-| 11. [Web 0004](0004-manager-mcp-user-token.patch) | 可选 MCP 员工令牌转发的模板编辑与校验 | 两种模式 |
+| 11. [Web 0004](0004-manager-mcp-user-token.patch) | MCP 员工令牌校验；界面由 0005 隐藏 | 两种模式 |
+| 12. [Web 0005](0005-manager-mcp-delegated-identity.patch) | MCP 身份委托开关、接收方校验，保留隐藏的旧员工转发值 | 两种模式 |
 
 升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的补丁清单和装配测试。
 

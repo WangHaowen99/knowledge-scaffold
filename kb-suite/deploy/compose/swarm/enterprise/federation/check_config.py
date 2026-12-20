@@ -94,10 +94,10 @@ def subject_mapping(entry):
 
 
 def handoff_status(entry):
-    if not entry.get("handoff_access_token", True):
-        return "员工令牌交接已关闭。"
+    if not entry.get("handoff_access_token", False):
+        return "员工令牌交接已关闭（默认）。如需开启，请设置 handoff_access_token=true。"
     return ("员工令牌交接已开启。工作台浏览器将保存企业访问令牌。"
-            "请核对预置 MCP 连接器的受信任地址和「传递当前用户身份」开关。"
+            "请核对预置 MCP 连接器的受信任地址和 forward_user_token 配置。"
             "如需关闭，请设置 handoff_access_token=false。")
 
 

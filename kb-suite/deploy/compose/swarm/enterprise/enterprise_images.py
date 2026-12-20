@@ -59,11 +59,12 @@ def fingerprint(role):
         inputs.append(HERE / "desktop-routes.conf")
         inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
-        # build_frontend applies only extension hunks from the server series.
+        # build_frontend applies extension and User Web nginx hunks from the server series.
         extensions = []
         for patch in sorted((patches / "swarm").glob("*.patch")):
-            extensions.extend(hunk for hunk in patch.read_bytes().split(b"diff --git ")
-                              if hunk.startswith(b"a/jiuwenswarm/extensions/"))
+            for hunk in patch.read_bytes().split(b"diff --git "):
+                if hunk.startswith((b"a/jiuwenswarm/extensions/", b"a/docker/jiuwenswarm-ee/web")):
+                    extensions.append(hunk)
         return hashlib.sha256(digest_files(inputs).encode() + b"\0".join(extensions)).hexdigest()
     elif role == "execution":
         inputs.extend(patches / name for name in ("swarm", "agent-core", "agent-gateway", "plugins"))

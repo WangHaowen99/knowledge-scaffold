@@ -118,7 +118,7 @@ def _wizard(settings):
                  redirect_uri=callback, authorization_endpoint=f"{issuer}/authorize",
                  token_endpoint=f"{issuer}/accesstoken", userinfo_endpoint=f"{issuer}/userinfo",
                  scope="base.profile", display="page", userinfo_auth="query", pkce=False,
-                 handoff_access_token=True, subject_field="uuid", subject_prefix="uuid~",
+                 handoff_access_token=False, subject_field="uuid", subject_prefix="uuid~",
                  user_id_strategy="external_subject",
                  name_fields=["displayName", "cn", "givenName", "uid"])
     if tenant:

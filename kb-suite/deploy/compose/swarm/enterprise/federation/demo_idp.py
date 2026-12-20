@@ -28,7 +28,7 @@ OIDC_AUDIENCE = "egress_gateway"
 
 
 def connections(port: int, web_port: int, *, include_oidc: bool = False,
-                handoff_access_token: bool = True, intranet_profile: bool = False,
+                handoff_access_token: bool = False, intranet_profile: bool = False,
                 organization_id: str = "org_a") -> dict:
     origin = f"http://127.0.0.1:{port}"
     callback = f"http://127.0.0.1:{web_port}/idp/v1/auth/federation"
@@ -66,7 +66,7 @@ def matches_demo(config, port, web_port, *, intranet_profile=False):
     if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
         return False
     client = entries[0]
-    handoff = client.get("handoff_access_token", True)
+    handoff = client.get("handoff_access_token", False)
     org = client.get("organization_id")
     if org not in ("workswarm", "org_a"):
         return False
@@ -268,8 +268,9 @@ def main():
     parser.add_argument("--port", type=int, default=49100)
     parser.add_argument("--web-port", type=int, default=49012)
     parser.add_argument("--compose", action="store_true", help="Use the loopback-published Compose listener")
-    parser.add_argument("--handoff-access-token", action=argparse.BooleanOptionalAction,
-                        help="Hand off the employee access token in the generated init configuration (default: on)")
+    parser.add_argument("--handoff-access-token", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
+                        help="Hand off the employee access token in the generated init configuration "
+                             "(default: off; init only)")
     parser.add_argument("--intranet", action="store_true",
                         help="Model intranet-style providers: the uuid value carries a uuid~ prefix, "
                              "globalUserID is a bare numeric ID, and expires_in is an absolute "
@@ -279,12 +280,13 @@ def main():
     if args.command == "init":
         args.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
-            json.dump(connections(args.port, args.web_port, handoff_access_token=args.handoff_access_token is not False,
+            json.dump(connections(args.port, args.web_port,
+                                  handoff_access_token=getattr(args, "handoff_access_token", False),
                                   intranet_profile=args.intranet),
                       out, indent=2, ensure_ascii=False)
         init_employees(args.directory)
         return
-    if args.handoff_access_token is not None:
+    if hasattr(args, "handoff_access_token"):
         parser.error("--[no-]handoff-access-token only applies to init")
     config = json.loads(path.read_text())
     # Never start a simulation against a real configuration.
