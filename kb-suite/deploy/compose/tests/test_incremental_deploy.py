@@ -128,3 +128,68 @@ def test_build_inputs_and_sources_follow_knowledge_mode(tmp_path, monkeypatch, a
     selected = build_plan.sources({}, True, Mock(), authz=authz)
     assert ("ojw-knora" in selected) is not authz
     assert git.call_count == (3 if authz else 4)
+
+
+
+def test_retried_first_install_reuses_built_images_with_matching_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(start, "docker_path", lambda: "/usr/bin/docker")
+    root = tmp_path / "releases"
+    root.mkdir()
+    candidate = {
+        "version": "v2",
+        "images": {"da-engine": "kb-suite/deepanalyze-java:current",
+                   "agentserver": "workswarm-enterprise/execution:local",
+                   "user-web": "workswarm-enterprise/user-web:local"},
+        "inputs": {"deepanalyze-java": "same", "execution": "same", "user-web": "changed"},
+        "ids": {},
+    }
+    releases.save(releases.build_cache_path(root), {
+        "deepanalyze-java": {"inputs": "same", "image": "sha256:da"},
+        "execution": {"inputs": "same", "image": "sha256:exec"},
+        "user-web": {"inputs": "old", "image": "sha256:web-old"},
+    })
+    calls = []
+
+    ids = {"sha256:da": "sha256:da", "sha256:exec": "sha256:exec", "sha256:web-old": "sha256:web-old"}
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        if len(args) >= 3 and args[1] == "image" and args[2] == "inspect":
+            out = "\n".join(ids.get(a, "sha256:" + a.split(":")[-1]) for a in args[args.index("--") + 1:])
+            return subprocess.CompletedProcess(args, 0, stdout=(out + "\n").encode())
+        return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+    monkeypatch.setattr(releases, "run", run)
+    releases.reuse_built_images("/usr/bin/docker", root, candidate)
+    tagged = {call[-1]: call[-2] for call in calls if call[1] == "image" and call[2] == "tag"}
+    assert tagged == {"kb-suite/deepanalyze-java:current": "sha256:da",
+                      "workswarm-enterprise/execution:local": "sha256:exec"}
+    assert candidate["ids"] == {"da-engine": "sha256:da", "agentserver": "sha256:exec"}
+
+
+def test_failed_build_records_images_that_were_built(tmp_path, monkeypatch):
+    monkeypatch.setattr(start, "docker_path", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(start, "check_storage", Mock())
+    root = tmp_path / "releases"
+    root.mkdir()
+    candidate = {"version": "v1", "images": {"da-engine": "kb-suite/deepanalyze-java:current"},
+                 "inputs": {"deepanalyze-java": "fp"}, "ids": {}, "refs": {}}
+
+    def run(*args, **kwargs):
+        if len(args) >= 3 and args[1] == "image" and args[2] == "inspect":
+            n = len(args) - args.index("--") - 1
+            return subprocess.CompletedProcess(args, 0, stdout=("sha256:da\n" * n).encode())
+        return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+    monkeypatch.setattr(releases, "run", run)
+    monkeypatch.setattr(releases, "pin", Mock())
+
+
+    def failing_build(targets, refs, tag, spec):
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(releases.build_plan, "build", failing_build)
+    with pytest.raises(ValueError, match="build failed"):
+        releases.materialize(start, candidate, {"deepanalyze-java"}, root / "v1", tmp_path / "spec.json")
+    cache = json.loads(releases.build_cache_path(root).read_text())
+    assert cache == {"deepanalyze-java": {"inputs": "fp", "image": "sha256:da"}}
