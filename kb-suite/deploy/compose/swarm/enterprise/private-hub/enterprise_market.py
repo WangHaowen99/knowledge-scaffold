@@ -73,7 +73,7 @@ async def hub_request(method, path, **kwargs):
 
 
 @app.get(f'{base}/catalog')
-async def catalog(kind: str = '', review: str = '', actor=Depends(administrator)):
+async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: int = 200, actor=Depends(administrator)):
     """Overview for Manager: recent versions, moderation state and per-type counts. Hub stays the source of truth.
 
     ``kind`` narrows the version list to one asset type and ``review=pending`` to versions awaiting review;
@@ -83,6 +83,9 @@ async def catalog(kind: str = '', review: str = '', actor=Depends(administrator)
         raise HTTPException(400, '不支持的资源类型')
     if review not in {'', 'pending'}:
         raise HTTPException(400, '不支持的审核状态筛选')
+    if not 1 <= page_size <= 200 or not 1 <= page <= 2147483647:
+        raise HTTPException(400, '分页参数无效')
+    from sqlalchemy import func
     from plugins_market.core.database import SessionLocal
     from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
 
@@ -96,18 +99,25 @@ async def catalog(kind: str = '', review: str = '', actor=Depends(administrator)
                 listed = listed.filter(MarketAssetDB.plugin_type == kind)
             if review:
                 listed = listed.filter(MarketAssetVersionDB.moderation_status == 'PENDING')
+            versions = listed.order_by(MarketAssetVersionDB.create_time.desc(), MarketAssetVersionDB.version_id.desc())
             items = [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
                           plugin_type=asset.plugin_type, version=version.version,
                           publish_result=version.publish_result,
                           moderation_status=(version.moderation_status or 'APPROVED').upper(),
                           publisher=asset.publisher_name, official=asset.publisher_id == system_user)
-                     for asset, version in listed.order_by(MarketAssetVersionDB.create_time.desc()).limit(200)]
+                     for asset, version in versions.offset((page - 1) * page_size).limit(page_size)]
+            version_counts = dict.fromkeys(asset_types, 0)
+            version_counts.update(assets.with_entities(MarketAssetDB.plugin_type, func.count()).group_by(
+                MarketAssetDB.plugin_type).all())
             counts = dict.fromkeys(asset_types, 0)
-            for asset_type, latest in session.query(MarketAssetDB.plugin_type, MarketAssetDB.public_latest_version).filter(
-                    MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public'):
-                counts[asset_type] += 1 if latest else 0
+            counts.update(session.query(MarketAssetDB.plugin_type, func.count()).filter(
+                MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public',
+                MarketAssetDB.public_latest_version != '').group_by(MarketAssetDB.plugin_type).all())
             pending = assets.filter(MarketAssetVersionDB.moderation_status == 'PENDING').count()
-        return dict(hub_url=hub_origin, counts=counts, pending=pending, items=items)
+            total = (listed.count() if kind else pending) if review else (
+                version_counts[kind] if kind else sum(version_counts.values()))
+        return dict(hub_url=hub_origin, counts=counts, version_counts=version_counts, pending=pending,
+                    total=total, page=page, page_size=page_size, items=items)
     return await run_in_threadpool(overview)
 
 

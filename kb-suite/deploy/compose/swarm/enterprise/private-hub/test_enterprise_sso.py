@@ -61,6 +61,15 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
                                               headers={'Authorization': token} if token else {})
         return start, response
 
+    async def test_review_entry_keeps_the_target_on_the_hub(self):
+        response = await self.client.get('/api/v1/market-review/assets/example-asset?version=1.0.0')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('/assets/example-asset?version=1.0.0&moderation_status=PENDING', response.text)
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        for path in ('other/example-asset?version=1', 'skills/example-asset?version=1%26next=other',
+                     'assets/example%23fragment?version=1'):
+            self.assertEqual((await self.client.get('/api/v1/market-review/' + path)).status_code, 400)
+
     async def test_member_signs_in_with_one_time_code(self):
         start, response = await self.begin()
         self.assertEqual(response.status_code, 302, response.text)

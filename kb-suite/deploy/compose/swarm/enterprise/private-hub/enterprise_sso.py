@@ -17,6 +17,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -148,6 +149,32 @@ def _signed_out(request: Request, attempt: int) -> HTMLResponse:
     login = '<p><a href="/" target="_blank" rel="noopener">在新窗口登录 WorkSwarm 用户端</a></p>'
     return _page(200, '请先登录 WorkSwarm', '在新窗口登录 WorkSwarm 用户端后，本页会自动继续登录企业广场。',
                  login, _resume_url(request, attempt + 1), RESUME_INTERVAL)
+
+
+@router.get('/api/v1/market-review/{section}/{asset_id}', response_class=HTMLResponse)
+async def review_entry(section: str, asset_id: str, version: str):
+    if section not in {'skills', 'assets'} or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', asset_id):
+        raise HTTPException(400, '审核资源无效')
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}', version):
+        raise HTTPException(400, '审核版本无效')
+    target = f'/{section}/{asset_id}?' + urlencode({'version': version, 'moderation_status': 'PENDING'})
+    return HTMLResponse('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>企业广场审核</title>
+<body><p id="status">正在打开待审核版本…</p><script>
+const target = ''' + json.dumps(target) + ''';
+async function openReview() {
+  const response = await fetch('/api/v1/auth/me', {cache: 'no-store'});
+  if (response.status === 401) {
+    sessionStorage.setItem('marketplace_post_login_redirect', target);
+    location.replace('/login');
+    return;
+  }
+  if (!response.ok) throw new Error();
+  const profile = (await response.json()).data;
+  if (profile?.is_market_moderation_admin) location.replace(target);
+  else document.getElementById('status').textContent = '请在企业广场退出当前账号，使用平台管理员账号登录后再打开审核链接。';
+}
+openReview().catch(() => { document.getElementById('status').textContent = '无法打开待审核版本，请刷新重试。'; });
+</script></body></html>''', headers=_headers)
 
 
 @router.get('/api/v1/enterprise-sso/authorize')

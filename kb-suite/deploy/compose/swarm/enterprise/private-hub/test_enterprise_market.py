@@ -83,7 +83,7 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_rejects_unknown_filters(self):
         with patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
-            for query in ({'kind': 'example-kind'}, {'review': 'approved'}):
+            for query in ({'kind': 'example-kind'}, {'review': 'approved'}, {'page': 0}, {'page_size': 201}):
                 response = await self.client.get('catalog', params=query, headers=self.headers)
                 self.assertEqual(response.status_code, 400, query)
 
@@ -103,9 +103,11 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                 asset = f'example-asset-{index}'
                 session.add(MarketAssetDB(asset_id=asset, asset_type=kind, plugin_type=kind, name=asset,
                                           display_name=asset, publisher_id='example', publisher_name='example',
-                                          visibility='public', public_latest_version='1.0.0'))
+                                          visibility='public', public_latest_version='' if status == 'PENDING' else '1.0.0'))
                 session.add(MarketAssetVersionDB(version_id=asset + '-v1', asset_id=asset, version='1.0.0',
                                                  moderation_status=status))
+            session.add(MarketAssetVersionDB(version_id='older', asset_id='example-asset-2', version='0.9.0',
+                                             moderation_status='APPROVED'))
             session.commit()
         with patch('plugins_market.core.database.SessionLocal', local), \
                 patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
@@ -115,7 +117,18 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 200, query)
                 data = response.json()['data'] if 'data' in response.json() else response.json()
                 self.assertEqual({item['name'] for item in data['items']}, {f'example-asset-{i}' for i in names}, query)
-                self.assertEqual((data['counts']['skill'], data['counts']['agent-plugin'], data['pending']), (1, 2, 1))
+                self.assertEqual((data['counts']['skill'], data['counts']['agent-plugin'], data['pending']), (1, 1, 1))
+                self.assertEqual(data['version_counts']['agent-plugin'], 3)
+                self.assertEqual(data['version_counts']['agent-group'], 0)
+                self.assertEqual(data['total'], len(data['items']))
+            versions = set()
+            for page in (1, 2):
+                response = await self.client.get('catalog', headers=self.headers, params={
+                    'kind': 'agent-plugin', 'page': page, 'page_size': 2})
+                result = response.json()
+                self.assertEqual(result['total'], 3)
+                versions.update((row['asset_id'], row['version']) for row in result['items'])
+            self.assertEqual(len(versions), 3)
 
     async def test_manager_url_preserves_deployment_prefix(self):
         with patch.object(market, 'manager_url', 'https://manager.example.org/control'):

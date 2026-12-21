@@ -120,7 +120,7 @@
 | `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
-| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布，也看不到用户投稿和待审核数量 | 增加可选同源“企业广场”页：上架数量与待审核概览（点击卡片按类型或待审核筛选版本列表）、打开广场、官方快捷发布（预检后经系统通道发布并记录操作人）和下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布，也看不到用户投稿和待审核数量 | 企业广场按版本分页筛选，另列已上架资源数和专家包关联；审批中心与待办显示用户投稿，可跳转广场审核对应版本。支持官方快捷发布和下线 | `private-hub/test_enterprise_market.py`、`private-hub/test_enterprise_sso.py` | 管理台提供原生私有发布入口 |
 | `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留，界面已隐藏 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 | `patches/manager-web/0005-manager-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 管理员需要显式控制身份委托 | 新开关、接收方校验、隐藏旧员工令牌界面并保留已有值 | `mcpTemplateForm.test.mjs`、`test_mcp_template_custom_config.py` | 上游具备同等模板能力 |
 
