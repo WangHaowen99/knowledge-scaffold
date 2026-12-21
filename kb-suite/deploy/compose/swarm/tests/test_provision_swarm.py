@@ -141,18 +141,23 @@ def test_ready_probe_retries_auth_expert_and_connector(monkeypatch, caplog, base
                 "mcp.list": {"filter": "local"},
                 "mcp.show": {"name": module.MCP_NAME},
             }
-            assert self.message["params"] == expected[self.message["method"]]
+            method = self.message.get("method")
+            assert method in expected
+            assert self.message.get("params") == expected.get(method)
+            assert self.message.get("id")
 
         async def recv(self):
             connector = {"name": module.MCP_NAME, "connection_state": "connected"}
             payload = {}
-            if self.message["method"] == "mcp.list":
+            method = self.message.get("method")
+            if method == "mcp.list":
                 payload = {"items": [connector] if len(attempts) >= 4 else []}
-            elif self.message["method"] == "mcp.show":
+            elif method == "mcp.show":
                 tools = [{"name": "search_knowledge"}] if len(attempts) >= 5 else []
                 payload = {"item": {**connector, "tools": tools}}
-            return json.dumps({"type": "res", "id": self.message["id"], "ok": len(attempts) >= 3,
-                               "payload": payload})
+            return json.dumps({
+                "type": "res", "id": self.message.get("id"), "ok": len(attempts) >= 3, "payload": payload,
+            })
 
     async def delay(seconds):
         sleeps.append(seconds)
@@ -161,7 +166,8 @@ def test_ready_probe_retries_auth_expert_and_connector(monkeypatch, caplog, base
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: Web())
     monkeypatch.setattr(module.websockets, "connect", lambda *args, **kwargs: Web())
     assert asyncio.run(module.main()) == 0
-    assert ("provision", logging.INFO, "WorkSwarm auth, knowledge expert and MCP search are ready.") in caplog.record_tuples
+    ready = "WorkSwarm auth, knowledge expert and MCP search are ready."
+    assert ("provision", logging.INFO, ready) in caplog.record_tuples
     assert len(attempts) == 5 and sleeps == [1, 1, 1, 1]
     assert asyncio.run(module.wait_for_web_expert(0)) == 1
     assert ("provision", logging.ERROR,

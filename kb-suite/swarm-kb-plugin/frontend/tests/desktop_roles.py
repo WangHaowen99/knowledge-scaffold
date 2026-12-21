@@ -119,13 +119,13 @@ class Desktop:
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
-    def open(self, actions, *, owner=False, link="", backend=None, kb_id=KB["id"]):
+    def open(self, actions, *, owner=False, link="", backend=None):
         if backend is None:
             backend = BACKEND.copy()
         # Changing just the hash would keep the previous account's page mounted.
         self.page.goto("about:blank")
         self.calls.clear()
-        self.kb = {**KB, "id": kb_id, "backend": backend,
+        self.kb = {**KB, "id": self.doc.get("kb_id"), "backend": backend,
                    "access": {"role": "owner" if owner else "viewer", "actions": actions,
                               "owner": "operator_a" if owner else None}}
         if actions is None:
@@ -305,7 +305,7 @@ class Desktop:
                    "locators": [{"line_start": 5, "line_end": 5}]}
 
         def follow():
-            self.open(["read"], link=link, backend=ojw, kb_id="ojw_demo")
+            self.open(["read"], link=link, backend=ojw)
 
         for change in ({"historical": True}, {"version_id": "v1"}, {"build_id": "b1"}, {"build_id": None}):
             self.source = {**current, **change, "text": "库存3200件", "locators": [{"line_start": 3}]}

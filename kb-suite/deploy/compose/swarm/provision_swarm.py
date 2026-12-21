@@ -291,6 +291,10 @@ def _connected(item: object) -> bool:
     return isinstance(item, dict) and item.get("name") == MCP_NAME and item.get("connection_state") == "connected"
 
 
+def _is_search_tool(tool: object) -> bool:
+    return isinstance(tool, dict) and tool.get("name") == "search_knowledge"
+
+
 async def _check_knowledge_tools(swarm: SwarmClient) -> None:
     """Check local registration before mcp.show, which can search the marketplace for missing names."""
     catalog = await swarm.call("mcp.list", {"filter": "local"}, timeout_s=10)
@@ -300,9 +304,7 @@ async def _check_knowledge_tools(swarm: SwarmClient) -> None:
     detail = await swarm.call("mcp.show", {"name": MCP_NAME}, timeout_s=15)
     item = detail.get("item") if isinstance(detail, dict) else None
     tools = item.get("tools") if _connected(item) else None
-    if not isinstance(tools, list) or not any(
-        isinstance(tool, dict) and tool.get("name") == "search_knowledge" for tool in tools
-    ):
+    if not isinstance(tools, list) or not any(_is_search_tool(tool) for tool in tools):
         raise RpcFailed("knowledge search tool unavailable")
 
 
