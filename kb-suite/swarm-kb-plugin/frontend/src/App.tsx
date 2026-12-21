@@ -401,7 +401,7 @@ function Shell() {
             followed();
             return;
           }
-          const focus = route.evidence ? await citationFocus(kbId, docId, route.evidence) : found.focus;
+          const focus = route.evidence ? await citationFocus(doc, route.evidence) : found.focus;
           if (!live) return;
           setFolder(offers(target, 'folders') ? normFolder(doc.folder_path) : '');
           setOpenPlace(focus ? { docId: doc.id, focus } : null);

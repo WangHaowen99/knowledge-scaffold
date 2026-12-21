@@ -1,4 +1,5 @@
-// Original-file preview and evidence location: pure decisions, no imports (node tests load this file directly).
+// Original-file preview and evidence location: pure decisions, no runtime imports.
+import type { DocumentItem } from './types';
 
 export type PreviewKind = 'pdf' | 'image' | 'audio' | 'video' | 'docx' | 'pptx' | 'sheet' | 'csv' | 'html' | 'text' | 'none';
 
@@ -89,12 +90,22 @@ export function bboxStyle(
 
 /** Where to take the reader: a PDF page (and box), a media time, or lines / a passage of the text. */
 export interface Focus {
+  /** Evidence line and page offsets only apply to this document build. */
+  citation?: { kb: string; doc: string; version: string; build: string };
   page?: number;
   bbox?: number[];
   time?: number;
   lineStart?: number;
   lineEnd?: number;
   text?: string;
+}
+
+export function matchesCitation(
+  doc: Pick<DocumentItem, 'id' | 'kb_id' | 'version_id' | 'build_id'>,
+  citation: NonNullable<Focus['citation']>,
+): boolean {
+  return doc.id === citation.doc && doc.kb_id === citation.kb &&
+    doc.version_id === citation.version && doc.build_id === citation.build;
 }
 
 type Locator = { page?: number | null; bbox?: number[] | null; line_start?: number | null; line_end?: number | null; time_start?: number | null };

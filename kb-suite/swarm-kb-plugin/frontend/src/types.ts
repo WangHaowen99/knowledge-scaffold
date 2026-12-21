@@ -54,6 +54,8 @@ export interface KnowledgeBase {
 export interface DocumentItem {
   id: string;
   kb_id: string;
+  version_id?: string | null;
+  build_id?: string | null;
   /** Per-document grant. Older gateways only declare library features. */
   can_download?: boolean;
   can_update?: boolean;

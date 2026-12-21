@@ -287,8 +287,27 @@ async def skip_model_setup_guide(swarm: SwarmClient) -> None:
     logger.info("model setup guide off")
 
 
+def _connected(item: object) -> bool:
+    return isinstance(item, dict) and item.get("name") == MCP_NAME and item.get("connection_state") == "connected"
+
+
+async def _check_knowledge_tools(swarm: SwarmClient) -> None:
+    """Check local registration before mcp.show, which can search the marketplace for missing names."""
+    catalog = await swarm.call("mcp.list", {"filter": "local"}, timeout_s=10)
+    items = catalog.get("items") if isinstance(catalog, dict) else None
+    if not isinstance(items, list) or not any(_connected(item) for item in items):
+        raise RpcFailed("knowledge connector unavailable")
+    detail = await swarm.call("mcp.show", {"name": MCP_NAME}, timeout_s=15)
+    item = detail.get("item") if isinstance(detail, dict) else None
+    tools = item.get("tools") if _connected(item) else None
+    if not isinstance(tools, list) or not any(
+        isinstance(tool, dict) and tool.get("name") == "search_knowledge" for tool in tools
+    ):
+        raise RpcFailed("knowledge search tool unavailable")
+
+
 async def wait_for_web_expert(timeout_s: float = 150) -> int:
-    """Check the same local auth and expert paths as the Web UI, without generating a turn."""
+    """Check auth, expert and MCP search availability without generating a turn."""
     async def probe() -> None:
         async with httpx.AsyncClient(trust_env=False, timeout=4) as client:
             while True:
@@ -298,7 +317,9 @@ async def wait_for_web_expert(timeout_s: float = 150) -> int:
                     if not isinstance(status.json(), dict):
                         raise ValueError("unexpected auth status")
                     async with websockets.connect(WS_URL, origin=BASE, open_timeout=5, close_timeout=2) as ws:
-                        await SwarmClient(ws).call("agent_templates.show", {"id": EXPERT_ID}, timeout_s=45)
+                        swarm = SwarmClient(ws)
+                        await swarm.call("agent_templates.show", {"id": EXPERT_ID}, timeout_s=45)
+                        await _check_knowledge_tools(swarm)
                     return
                 except (httpx.HTTPError, OSError, RpcFailed, ValueError, WebSocketException):
                     # Never print responses, which may contain user settings.
@@ -307,9 +328,9 @@ async def wait_for_web_expert(timeout_s: float = 150) -> int:
     try:
         await asyncio.wait_for(probe(), timeout=timeout_s)
     except asyncio.TimeoutError:
-        logger.error("WorkSwarm auth or knowledge expert unavailable. Check swarm logs.")
+        logger.error("WorkSwarm auth, knowledge expert or MCP search unavailable. Check swarm logs.")
         return 1
-    logger.info("WorkSwarm auth and knowledge expert are ready.")
+    logger.info("WorkSwarm auth, knowledge expert and MCP search are ready.")
     return 0
 
 

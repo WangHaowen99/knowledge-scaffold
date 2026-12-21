@@ -8,13 +8,13 @@ const script = readFileSync(new URL('../enterprise/knowledge_ui/kb-citations.js'
 const link = '#/kbs/ojw_k/docs/ojw_d?evidence=old';
 const source = {
   title: '2025年设备报告', text: '2025年设备13000台，增长4.8%。',
-  anchor_id: 'ojw_d:ev:old', kb_id: 'ojw_k', doc_id: 'ojw_d', version_id: 'v', build_id: 'b',
+  anchor_id: 'ojw_d:ev:old', kb_id: 'ojw_k', doc_id: 'ojw_d', version_id: 'v', build_id: 'b', historical: false,
 };
 const next = { ...source, anchor_id: 'ojw_d:ev:next', text: '耗材3200件' };
 const hit = { ...next, content: next.text };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function setup(claim, { original = source, candidate = next, hits = [hit], href = link } = {}) {
+async function setup(claim, { original = source, candidate = next, hits = [hit], href = link, cells, failures = [] } = {}) {
   const calls = [];
   const attributes = {};
   const a = {
@@ -24,11 +24,16 @@ async function setup(claim, { original = source, candidate = next, hits = [hit],
     removeAttribute(name) { delete attributes[name]; },
     closest() { return block; },
   };
-  const block = { querySelectorAll: () => [a] };
+  const block = { cells, querySelectorAll: () => [a] };
   a.parentElement = block;
   const window = {
     async workswarmEnterpriseKnowledgeRpc(method, params) {
       calls.push({ method, params });
+      if (failures.length) {
+        const status = failures.shift();
+        if (status === 0) throw new Error('disconnected');
+        if (status) return { ok: false, status };
+      }
       const result = method === 'search' ? { items: hits } :
         params.anchor_id === source.anchor_id ? original : candidate;
       return { ok: Boolean(result), json: async () => ({ result }) };
@@ -40,7 +45,11 @@ async function setup(claim, { original = source, candidate = next, hits = [hit],
     MutationObserver: class { observe() {} },
     document: {
       querySelectorAll: () => [block],
-      createRange: () => ({ selectNodeContents() {}, setEndBefore() {}, toString: () => a.claim }),
+      createRange: () => ({
+        selectNodeContents() {}, setEndBefore() {}, toString: () => a.claim,
+        commonAncestorContainer: block,
+        cloneContents: () => ({ childNodes: cells.map(textContent => ({ textContent })) }),
+      }),
     },
   });
   scheduled();
@@ -109,4 +118,56 @@ test('an edited reply must be checked again before a click and cannot use a stal
   const pending = open();
   a.href = link + 'x';
   assert.equal(await pending, undefined);
+});
+
+test('a historical or unversioned original is blocked even when its quantities match', async () => {
+  for (const fields of [{ historical: true }, { version_id: null }, { build_id: '' }]) {
+    const { a, open, calls } = await setup('13000台', { original: { ...source, ...fields } });
+    assert.equal(open(), undefined);
+    assert.match(a.dataset.kbCheck, /版本已变化/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('table columns keep year, grouped quantities and search values separate', async () => {
+  for (const quantity of ['320件', '3200件', '3,200件']) {
+    const cells = ['2025', quantity, ''];
+    const ok = await setup(cells.join(''), { cells, original: { ...source, text: quantity } });
+    assert.equal(ok.open(), link);
+    const mismatch = await setup(cells.join(''), { cells });
+    await mismatch.open();
+    assert.equal(mismatch.calls[2].params.query, quantity.replace(',', ''));
+  }
+});
+
+test('temporary failures can be retried without opening unchecked links or duplicating requests', async () => {
+  for (const status of [0, 408, 429, 503]) {
+    const { a, open, calls } = await setup('13000台', { failures: [status] });
+    assert.match(a.dataset.kbCheck, /点击重试/);
+    assert.equal(open(), undefined);
+    assert.equal(open(), undefined);
+    await tick();
+    assert.equal(open(), link);
+    assert.deepEqual(calls.map(call => call.method), ['evidence.get', 'evidence.get']);
+  }
+});
+
+test('authorization failures and missing evidence stay disabled', async () => {
+  for (const status of [401, 403, 404]) {
+    const { a, open, attributes, calls } = await setup('13000台', { failures: [status] });
+    assert.equal(open(), undefined);
+    assert.equal(attributes['aria-disabled'], 'true');
+    assert.equal(a.dataset.kbLocate, undefined);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('retry after interrupted recovery rechecks the original before another search', async () => {
+  const { a, open, calls } = await setup('3200件', { failures: [null, null, 502] });
+  assert.equal(await open(), undefined);
+  assert.match(a.dataset.kbCheck, /点击重试/);
+  assert.equal(open(), undefined);
+  await tick();
+  assert.equal(calls.at(-1).method, 'evidence.get');
+  assert.equal(await open(), link.replace('old', 'next'));
 });

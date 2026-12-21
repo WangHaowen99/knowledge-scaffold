@@ -830,7 +830,7 @@ case "$cmd" in
     # The static Web port opens while auth still returns 502. Keep custom
     # compatibility images on their existing startup path.
     if [ -z "${KBS_COMPAT_SWARM_IMAGE:-}" ]; then
-      echo 'Waiting for WorkSwarm auth and the knowledge expert...'
+      echo 'Waiting for WorkSwarm auth, the knowledge expert and MCP search...'
       compose exec -T swarm python - --wait-ready < "$HERE/swarm/provision_swarm.py"
     fi
     compose up -d edge

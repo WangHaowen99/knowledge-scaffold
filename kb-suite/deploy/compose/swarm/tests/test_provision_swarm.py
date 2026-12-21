@@ -109,7 +109,7 @@ def test_experts_respect_disabled_switch_on_both_workspace_apis(tmp_path, monkey
     ("https://example.org", "https://example.org/api/v1/auth/status"),
     ("https://example.org/workspace/", "https://example.org/workspace/api/v1/auth/status"),
 ])
-def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch, caplog, base, expected_status):
+def test_ready_probe_retries_auth_expert_and_connector(monkeypatch, caplog, base, expected_status):
     monkeypatch.setenv("SWARM_LOCAL_URL", base)
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--wait-ready"])
     caplog.set_level(logging.WARNING, logger="httpx")
@@ -136,11 +136,23 @@ def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch, caplog, ba
 
         async def send(self, request):
             self.message = json.loads(request)
-            assert self.message["method"] == "agent_templates.show"
-            assert self.message["params"]["id"] == module.EXPERT_ID
+            expected = {
+                "agent_templates.show": {"id": module.EXPERT_ID},
+                "mcp.list": {"filter": "local"},
+                "mcp.show": {"name": module.MCP_NAME},
+            }
+            assert self.message["params"] == expected[self.message["method"]]
 
         async def recv(self):
-            return json.dumps({"type": "res", "id": self.message["id"], "ok": len(attempts) >= 3})
+            connector = {"name": module.MCP_NAME, "connection_state": "connected"}
+            payload = {}
+            if self.message["method"] == "mcp.list":
+                payload = {"items": [connector] if len(attempts) >= 4 else []}
+            elif self.message["method"] == "mcp.show":
+                tools = [{"name": "search_knowledge"}] if len(attempts) >= 5 else []
+                payload = {"item": {**connector, "tools": tools}}
+            return json.dumps({"type": "res", "id": self.message["id"], "ok": len(attempts) >= 3,
+                               "payload": payload})
 
     async def delay(seconds):
         sleeps.append(seconds)
@@ -149,13 +161,31 @@ def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch, caplog, ba
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: Web())
     monkeypatch.setattr(module.websockets, "connect", lambda *args, **kwargs: Web())
     assert asyncio.run(module.main()) == 0
-    assert ("provision", logging.INFO, "WorkSwarm auth and knowledge expert are ready.") in caplog.record_tuples
-    assert len(attempts) == 3 and sleeps == [1, 1]
+    assert ("provision", logging.INFO, "WorkSwarm auth, knowledge expert and MCP search are ready.") in caplog.record_tuples
+    assert len(attempts) == 5 and sleeps == [1, 1, 1, 1]
     assert asyncio.run(module.wait_for_web_expert(0)) == 1
     assert ("provision", logging.ERROR,
-            "WorkSwarm auth or knowledge expert unavailable. Check swarm logs.") in caplog.record_tuples
+            "WorkSwarm auth, knowledge expert or MCP search unavailable. Check swarm logs.") in caplog.record_tuples
 
 
 def test_knowledge_expert_requires_new_evidence_on_follow_up():
     rules = load().EXPERT_PERSONA
     assert "只引用本轮检索返回的证据" in rules and "不能沿用之前回答的链接" in rules
+
+
+@pytest.mark.parametrize("item", [
+    {"name": "another-service", "connection_state": "connected"},
+    {"name": "kb-service", "connection_state": "disconnected"},
+    {"name": "kb-service", "connection_state": "connecting"},
+    None,
+])
+def test_unavailable_connector_does_not_query_marketplace(item):
+    module = load()
+
+    class Catalog:
+        async def call(self, method, params, timeout_s):
+            assert method == "mcp.list" and params == {"filter": "local"}
+            return {"items": [item]}
+
+    with pytest.raises(module.RpcFailed, match="connector unavailable"):
+        asyncio.run(module._check_knowledge_tools(Catalog()))

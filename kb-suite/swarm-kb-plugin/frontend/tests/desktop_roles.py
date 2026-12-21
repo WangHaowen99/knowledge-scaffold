@@ -52,6 +52,8 @@ class Desktop:
                        "actions": ["read", "upload"], "role_ids": ["view", "download", "add"]}
         self.shares = []
         self.conflict = False
+        self.source = {}
+        self.replace_during_read = False
         page.on("pageerror", lambda error: self.errors.append(str(error)))
         page.route("**/*", local_bundle)
         page.expose_function("mockCall", self.call)
@@ -74,6 +76,12 @@ class Desktop:
 
     def call(self, method, params):
         self.calls.append((method, params))
+        if method == "evidence.get":
+            return {"result": self.source}
+        if method == "docs.content":
+            if self.replace_during_read:
+                self.doc["build_id"] = "b3"
+            return {"result": "# 合成文档\n\n本月新增70件\n\n库存5700件"}
         if method == "shares.change":
             if self.conflict:
                 self.conflict = False
@@ -111,13 +119,13 @@ class Desktop:
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
-    def open(self, actions, *, owner=False, link="", backend=None):
+    def open(self, actions, *, owner=False, link="", backend=None, kb_id=KB["id"]):
         if backend is None:
             backend = BACKEND.copy()
         # Changing just the hash would keep the previous account's page mounted.
         self.page.goto("about:blank")
         self.calls.clear()
-        self.kb = {**KB, "backend": backend,
+        self.kb = {**KB, "id": kb_id, "backend": backend,
                    "access": {"role": "owner" if owner else "viewer", "actions": actions,
                               "owner": "operator_a" if owner else None}}
         if actions is None:
@@ -288,6 +296,31 @@ class Desktop:
         check.assertEqual(self.page.evaluate("window.savedParts"), [size * 1024 ** 2 for size in (8, 8, 5)])
         logger.info("PASS OJW read-only and segmented download on legacy gateway advertising original files")
 
+    def citations(self):
+        ojw = {"id": "ojw", "type": "ojw-knora", "label": "OJW"}
+        link = "#/kbs/ojw_demo/docs/ojw_file?evidence=sample"
+        self.doc = dict(DOC, id="ojw_file", kb_id="ojw_demo", version_id="v2", build_id="b2", can_download=False)
+        current = {"anchor_id": "ojw_file:ev:sample", "kb_id": "ojw_demo", "doc_id": "ojw_file",
+                   "version_id": "v2", "build_id": "b2", "historical": False, "text": "库存5700件",
+                   "locators": [{"line_start": 5, "line_end": 5}]}
+
+        def follow():
+            self.open(["read"], link=link, backend=ojw, kb_id="ojw_demo")
+
+        for change in ({"historical": True}, {"version_id": "v1"}, {"build_id": "b1"}, {"build_id": None}):
+            self.source = {**current, **change, "text": "库存3200件", "locators": [{"line_start": 3}]}
+            follow()
+            expect(self.page.get_by_role("alert")).to_contain_text("版本已变化")
+            check.assertFalse(any(name == "docs.content" for name, _ in self.calls))
+        self.source = current
+        follow()
+        expect(self.page.locator(".md-hit")).to_have_text("库存5700件")
+        self.replace_during_read = True
+        follow()
+        expect(self.page.get_by_role("alert")).to_contain_text("版本已变化")
+        expect(self.page.locator(".md-hit")).to_have_count(0)
+        logger.info("PASS current, historical and concurrently replaced OJW document builds")
+
 
 if __name__ == "__main__":
     logger.addHandler(logging.StreamHandler(sys.stdout))
@@ -297,4 +330,5 @@ if __name__ == "__main__":
         desktop.snapshots()
         desktop.limited_access()
         desktop.documents()
+        desktop.citations()
         check.assertEqual(desktop.errors, [])
