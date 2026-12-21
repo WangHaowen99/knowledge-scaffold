@@ -52,8 +52,9 @@ def site(port, origin='', bind=''):
         address_port = address.port
     except ValueError:
         address_port = -1
-    if (address.scheme not in ('http', 'https') or not address.hostname or address.username or address.password
-            or address.path or address.query or address.fragment or address_port == -1):
+    valid_authority = bool(address.hostname) and address_port != -1
+    extra_parts = (address.username, address.password, address.path, address.query, address.fragment)
+    if address.scheme not in ('http', 'https') or not valid_authority or any(extra_parts):
         raise ValueError('KBS_SKILLHUB_ORIGIN must be an origin such as https://hub.example.com')
     host = f'[{address.hostname}]' if ':' in address.hostname else address.hostname
     default = 443 if address.scheme == 'https' else 80

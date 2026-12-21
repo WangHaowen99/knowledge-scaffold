@@ -10,7 +10,8 @@ from plugins_market.identity_extensions.contracts import AuthorizationStart, Ide
 
 def _url(value):
     parts = urlsplit(value if isinstance(value, str) else '')
-    if parts.scheme not in {'http', 'https'} or not parts.hostname or parts.query or parts.fragment:
+    absolute = parts.scheme in {'http', 'https'} and bool(parts.hostname)
+    if not absolute or parts.query or parts.fragment:
         raise ValueError('WorkSwarm sign-in URLs must be absolute HTTP(S) URLs without a query')
     return value
 

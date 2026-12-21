@@ -348,7 +348,7 @@ def default_site(monkeypatch):
 @pytest.mark.parametrize('origin, bind, expected', [
     ('', '', ('http://127.0.0.1:9002', '127.0.0.1:9002', '127.0.0.1', False)),
     ('https://hub.example.com:443/', '0.0.0.0', ('https://hub.example.com', 'hub.example.com', '0.0.0.0', True)),
-    ('http://[2001:db8::7]:9002', '::', ('http://[2001:db8::7]:9002', '[2001:db8::7]:9002', '::', False)),
+    ('https://[::1]:9002', '::', ('https://[::1]:9002', '[::1]:9002', '::', True)),
 ])
 def test_site_defaults_to_loopback_and_normalizes_the_origin(default_site, origin, bind, expected):
     site = skillhub.site(9002, origin, bind)
@@ -357,13 +357,13 @@ def test_site_defaults_to_loopback_and_normalizes_the_origin(default_site, origi
 
 def test_site_settings_override_the_recorded_address(monkeypatch):
     monkeypatch.setenv('KBS_SKILLHUB_ORIGIN', 'https://hub.example.org')
-    monkeypatch.setenv('KBS_SKILLHUB_BIND', '192.0.2.10')
+    monkeypatch.setenv('KBS_SKILLHUB_BIND', '::1')
     site = skillhub.site(9002, 'http://127.0.0.1:9002', '127.0.0.1')
-    assert (site['origin'], site['bind']) == ('https://hub.example.org', '192.0.2.10')
+    assert (site['origin'], site['bind']) == ('https://hub.example.org', '::1')
 
 
 @pytest.mark.parametrize('origin, bind', [
-    ('hub.example.com', ''), ('ftp://hub.example.com', ''), ('https://hub.example.com/market', ''),
+    ('hub.example.com', ''), ('sftp://hub.example.com', ''), ('https://hub.example.com/market', ''),
     ('https://user@hub.example.com', ''), ('https://hub.example.com?next=x', ''), ('https://hub.example.com:99999', ''),
     ('https://hub.example.com', 'hub.example.com'),
 ])

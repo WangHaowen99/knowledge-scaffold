@@ -67,8 +67,11 @@ def _signing_key() -> bytes:
             return path.read_bytes()
         except OSError:
             return key  # No writable state volume: sessions end with the process.
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(key)
+        try:
+            with os.fdopen(descriptor, 'wb', closefd=False) as stream:
+                stream.write(key)
+        finally:
+            os.close(descriptor)
         return key
 
 
@@ -105,9 +108,10 @@ def redeem(code: str, verifier: str, redirect_uri: str) -> dict:
     """Return the profile bound to a one-time code; raises ValueError for any mismatch."""
     with _lock:
         grant = _codes.pop(code, None)
+    if not grant or grant['expires'] < time.monotonic():
+        raise ValueError('invalid authorization code')
     challenge = _b64(hashlib.sha256(verifier.encode('ascii', 'ignore')).digest())
-    if (not grant or grant['expires'] < time.monotonic() or grant['redirect_uri'] != redirect_uri
-            or not hmac.compare_digest(grant['challenge'], challenge)):
+    if grant['redirect_uri'] != redirect_uri or not hmac.compare_digest(grant['challenge'], challenge):
         raise ValueError('invalid authorization code')
     return grant['profile']
 
@@ -226,8 +230,9 @@ def _signed_out(request: Request, attempt: int) -> HTMLResponse:
 async def authorize(request: Request, state: str = '', redirect_uri: str = '',
                     code_challenge: str = '', code_challenge_method: str = ''):
     target = callback_uri()
-    if (not target or redirect_uri != target or not 8 <= len(state) <= 256
-            or code_challenge_method != 'S256' or not 43 <= len(code_challenge) <= 128):
+    valid_request = bool(target) and redirect_uri == target and 8 <= len(state) <= 256
+    valid_challenge = code_challenge_method == 'S256' and 43 <= len(code_challenge) <= 128
+    if not valid_request or not valid_challenge:
         return _page(400, '登录请求无效', '请回到企业广场重新点击登录。')
     resume = request.query_params.get('resume', '0')
     attempt = int(resume) if resume.isdigit() and len(resume) <= 4 else RESUME_LIMIT

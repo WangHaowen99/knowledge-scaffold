@@ -41,6 +41,18 @@ EXPERT = {'package_type': 'agent_template', 'name': 'example-expert', 'version':
           'description': 'Example asset', 'persona': {'dir': 'persona'}}
 
 
+class SigningKeyTests(unittest.TestCase):
+    def test_descriptor_is_closed_when_stream_creation_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sso.key'
+            with patch.dict(os.environ, {'ENTERPRISE_SSO_KEY_FILE': str(path)}), \
+                    patch.object(os, 'fdopen', side_effect=OSError('stream unavailable')) as stream:
+                with self.assertRaisesRegex(OSError, 'stream unavailable'):
+                    sso._signing_key()
+                with self.assertRaises(OSError):
+                    os.fstat(stream.call_args.args[0])
+
+
 class SignInTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         app = FastAPI()
@@ -54,11 +66,13 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
 
     async def begin(self, token='Bearer ' + 'x' * 32, resume=None):
         start = await self.adapter.start_authorization(state=secrets.token_urlsafe(16))
-        query = urlsplit(start.url).query + ('' if resume is None else f'&resume={resume}')
+        params = httpx.URL(start.url).params
+        if resume is not None:
+            params = params.set('resume', str(resume))
         identity = AsyncMock(return_value=self.user)
         with patch.object(sso, 'manager_identity', identity), \
                 patch.dict(os.environ, {'MARKET_REVIEW_ADMIN_USERNAMES_FILE': str(self.reviewers)}):
-            response = await self.client.get('/api/v1/enterprise-sso/authorize?' + query,
+            response = await self.client.get('/api/v1/enterprise-sso/authorize', params=params,
                                               headers={'Authorization': token} if token else {})
         return start, response
 
@@ -120,7 +134,7 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
         start = await self.adapter.start_authorization(state=secrets.token_urlsafe(16))
         refused = AsyncMock(side_effect=sso.HTTPException(401, 'expired'))
         with patch.object(sso, 'manager_identity', refused):
-            response = await self.client.get('/api/v1/enterprise-sso/authorize?' + urlsplit(start.url).query,
+            response = await self.client.get('/api/v1/enterprise-sso/authorize', params=httpx.URL(start.url).params,
                                               headers={'Authorization': 'Bearer ' + 'x' * 32})
         self.assertEqual(self.refresh(response)['query']['resume'], ['2'])
 
@@ -134,6 +148,14 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.adapter, 'redirect_uri', 'http://127.0.0.1:8099/callback'):
             _, response = await self.begin()
         self.assertEqual(response.status_code, 400)
+
+    async def test_incomplete_authorization_request_is_refused(self):
+        start = await self.adapter.start_authorization(state=secrets.token_urlsafe(16))
+        params = httpx.URL(start.url).params
+        for field in ('state', 'code_challenge', 'code_challenge_method', 'redirect_uri'):
+            with self.subTest(field=field):
+                result = await self.client.get('/api/v1/enterprise-sso/authorize', params=params.remove(field))
+                self.assertEqual(result.status_code, 400)
 
     async def test_expired_or_tampered_tokens_are_rejected(self):
         profile = {'id': 'example-user', 'login': 'example-user', 'name': 'example-user', 'avatar_url': None}
