@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import HTTPException
 
 from .config import BACKEND_PREFIX, DEFAULT_ENABLED_BACKENDS
+from .directory import apply_members
 from .engine import EngineError
 from .enterprise_documents import document_access, managed_library, sync_metadata
 from .enterprise_schemas import (
@@ -140,29 +141,11 @@ class Enterprise:
         async with self.operation(caller, body, "session", write=True) as conn:
             if await conn.fetchval("SELECT 1 FROM enterprise_disabled_users WHERE user_id=$1", body.user_id):
                 raise HTTPException(403, "account disabled")
-            await conn.execute(
-                "INSERT INTO enterprise_tenants(tenant_id, group_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
-                body.tenant_id, body.group_id,
+            returning = await conn.fetchval(
+                "SELECT 1 FROM enterprise_members WHERE tenant_id=$1 AND user_id=$2", body.tenant_id, body.user_id,
             )
-            # A first visit may acquire dynamic organization-wide assignments. Re-project only
-            # when a new membership actually changes the set of users in the organization.
-            first = not await conn.fetchval(
-                "SELECT 1 FROM enterprise_members WHERE tenant_id=$1 AND user_id=$2", body.tenant_id, body.user_id)
-            if first:
-                dynamic = await conn.fetchval(
-                    "SELECT 1 FROM knowledge_assignments WHERE tenant_id=$1 AND subject_type='all' LIMIT 1",
-                    body.tenant_id,
-                )
-                if dynamic:
-                    before = await self.store.edges(conn, tenant_id=body.tenant_id)
-                await conn.execute(
-                    "INSERT INTO enterprise_members(tenant_id, user_id) VALUES($1,$2)",
-                    body.tenant_id, body.user_id,
-                )
-                if dynamic:
-                    await self.store.stage(conn, before, tenant_id=body.tenant_id)
+            await apply_members(self, conn, body.tenant_id, {body.user_id}, set(), rejoined=bool(returning))
             await require_member(conn, body.tenant_id, body.user_id)
-            await self.ensure_defaults(conn, body.tenant_id)
             await audit(conn, caller, body, "session")
 
     async def spaces(self, caller, body: Session):

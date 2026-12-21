@@ -14,6 +14,7 @@ from .api import access, admin, enterprise, identity, knowledge, log_query, reso
 from .config import ROOT, Deployment, Settings, load_sources, read_secret
 from .connector import ConnectorError, connector_caller, fetch_users
 from .deps import KeyRing
+from .directory import DirectorySync
 from .engine import Engine, EngineError
 from .enterprise_store import EnterprisePDP, EnterpriseStore
 from .explain import Inspector
@@ -74,6 +75,10 @@ async def lifespan(app):
                 identity_client, settings.identity_url, settings.membership_key.get_secret_value()
             )
             app.state.service = ManagementService(store, membership, enabled_backends=enabled_backends)
+            directory = DirectorySync(app.state.service, membership)
+            app.state.directory = directory
+            task = asyncio.create_task(directory.run(settings.directory_sync_seconds))
+            stack.push_async_callback(cancel_task, task)
         else:
             app.state.sync = sync = Sync(store, roles, sources)
             app.state.pdp = PDP(store, engine, roles)

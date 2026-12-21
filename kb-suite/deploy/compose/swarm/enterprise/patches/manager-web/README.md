@@ -37,7 +37,7 @@ python3 -B "$integration/prepare_manager.py" --archives "$ARCHIVES" --checkout "
 
 升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的补丁清单和装配测试。
 
-Identity 的 `POST /v1/internal/knowledge/members` 只接收一个组织和 1 到 128 个候选 ID。运行时注入 `IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY`，与授权服务和管理服务的内部查询配置一致。Manager 的 `/idp/v1/` 代理不转发此内部接口。
+Identity 的 `POST /v1/internal/knowledge/members` 只接收一个组织和 1 到 128 个候选 ID。`POST /v1/internal/knowledge/directory` 每次扫描最多 256 条组织关系，只返回有效组织和成员 ID。运行时注入 `IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY`，与授权服务和管理服务的内部查询配置一致。Manager 的 `/idp/v1/` 代理不得转发内部接口。配置 `IDENTITY_KNOWLEDGE_AUTHZ_URL` 后，用户和组织变更会触发授权服务刷新目录。
 
 ## 最小权限角色
 
