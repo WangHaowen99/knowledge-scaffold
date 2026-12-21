@@ -86,6 +86,7 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
     if not 1 <= page_size <= 200 or not 1 <= page <= 2147483647:
         raise HTTPException(400, '分页参数无效')
     from sqlalchemy import func
+    from plugins_market.core.publish_result import PUBLISH_RESULT_PENDING_MODERATION
     from plugins_market.core.database import SessionLocal
     from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
 
@@ -94,14 +95,16 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
             assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
                 MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
             ).filter(MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public')
+            awaiting = (MarketAssetVersionDB.moderation_status == 'PENDING',
+                        func.coalesce(MarketAssetVersionDB.publish_result, '').in_(['', PUBLISH_RESULT_PENDING_MODERATION]))
             listed = assets
             if kind:
                 listed = listed.filter(MarketAssetDB.plugin_type == kind)
             if review:
-                listed = listed.filter(MarketAssetVersionDB.moderation_status == 'PENDING')
+                listed = listed.filter(*awaiting)
             versions = listed.order_by(MarketAssetVersionDB.create_time.desc(), MarketAssetVersionDB.version_id.desc())
             items = [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
-                          plugin_type=asset.plugin_type, version=version.version,
+                          plugin_type=asset.plugin_type, version=version.version, version_id=version.version_id,
                           publish_result=version.publish_result,
                           moderation_status=(version.moderation_status or 'APPROVED').upper(),
                           publisher=asset.publisher_name, official=asset.publisher_id == system_user)
@@ -113,12 +116,45 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
             counts.update(session.query(MarketAssetDB.plugin_type, func.count()).filter(
                 MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public',
                 MarketAssetDB.public_latest_version != '').group_by(MarketAssetDB.plugin_type).all())
-            pending = assets.filter(MarketAssetVersionDB.moderation_status == 'PENDING').count()
+            pending = assets.filter(*awaiting).count()
             total = (listed.count() if kind else pending) if review else (
                 version_counts[kind] if kind else sum(version_counts.values()))
         return dict(hub_url=hub_origin, counts=counts, version_counts=version_counts, pending=pending,
                     total=total, page=page, page_size=page_size, items=items)
     return await run_in_threadpool(overview)
+
+
+@app.post(f'{base}/assets/{{asset_id}}/moderation')
+def moderate(asset_id: str, actor=Depends(administrator), version: str = Form(...),
+             version_id: str = Form(...), action: str = Form(...), reason: str = Form('', max_length=1024)):
+    from plugins_market.core.auth import AuthContext
+    from plugins_market.core.database import SessionLocal
+    from plugins_market.core.publish_result import is_skill_in_manual_moderation_stage
+    from plugins_market.core.s3_storage_client import get_storage_client
+    from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
+    from plugins_market.services.plugin import moderate_skill_asset_service
+
+    if action not in {'approve', 'reject'} or not version.strip() or version != version.strip():
+        raise HTTPException(400, '审核操作或版本无效')
+    if action == 'reject' and not reason.strip():
+        raise HTTPException(422, '请填写驳回原因')
+    with SessionLocal() as session:
+        row = session.query(MarketAssetVersionDB).join(
+            MarketAssetDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
+        ).filter(MarketAssetDB.asset_id == asset_id, MarketAssetDB.visibility == 'public',
+                 MarketAssetDB.plugin_type.in_(asset_types), MarketAssetVersionDB.version == version,
+                 MarketAssetVersionDB.version_id == version_id).with_for_update().first()
+        if not row or row.moderation_status != 'PENDING' or not is_skill_in_manual_moderation_stage(
+                row.publish_result, row.moderation_status):
+            raise HTTPException(409, '该版本已变更或不再待审核，请刷新列表')
+        auth = AuthContext(is_admin=False, acting_user_id=actor, acting_user_name=actor,
+                           is_market_moderation_admin=True)
+        try:
+            return moderate_skill_asset_service(asset_id=asset_id, version=row.version, action=action,
+                                                reason=reason.strip() if action == 'reject' else None,
+                                                auth=auth, db=session, storage=get_storage_client())
+        except PublishError as error:
+            raise HTTPException(error.status_code, error.message) from error
 
 
 def listed_version(asset_id, version):
