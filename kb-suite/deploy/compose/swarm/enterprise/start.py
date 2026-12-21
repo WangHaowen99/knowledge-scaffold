@@ -701,7 +701,8 @@ def main():
             if state["project"] != project:
                 raise ValueError("Use the original SkillHub project")
             command, environment = skillhub.stack(sys.modules[__name__], directory, project,
-                                                   state["port"], state["origin"])
+                                                   state["port"], state["origin"], state.get("user_origin", ""),
+                                                   state.get("site", ""), state.get("bind", ""))
             groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
         start(app, kb, plan_only=action == "plan", backends=backends, config_dir=settings,
