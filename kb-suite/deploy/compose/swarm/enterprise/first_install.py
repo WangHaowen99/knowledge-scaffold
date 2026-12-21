@@ -22,15 +22,23 @@ RANDOM_FIELDS = {
 }
 
 
-def required_fields():
+def required_fields(backends=None):
     import employee
     fields = dict(RANDOM_FIELDS)
     if not employee.local_user_enabled():
         names = fields["enterprise/enterprise.env"]
         fields["enterprise/enterprise.env"] = tuple(k for k in names if k != "USER_PASSWORD")
     if employee.authz_enabled():
-        fields.pop("weknora.env")
-        fields["gateway.env"] = ("KBGW_DAP_ADAPTER_KEY",)
+        selected = tuple(backends if backends is not None else employee.knowledge_backends())
+        gateway = []
+        for name, key in (("dap", "KBGW_DAP_ADAPTER_KEY"), ("weknora", "KBGW_WEKNORA_ADAPTER_KEY")):
+            if name in selected:
+                gateway.append(key)
+        fields["gateway.env"] = tuple(gateway)
+        if "weknora" in selected:
+            fields["weknora.env"] = RANDOM_FIELDS["weknora.env"]
+        else:
+            fields.pop("weknora.env")
         fields["enterprise-authz.env"] = ("AUTHZ_DB_PASSWORD", "AUTHZ_MEMBERSHIP_KEY",
                                          "AUTHZ_ACCESS_KEY", "AUTHZ_ADMIN_KEY")
     return fields
@@ -192,3 +200,6 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
                                    knowledge_store):
         if (directory / (phase + ".ready")).exists() and project["volumes"][volume]["name"] not in volumes:
             raise ValueError(f"Missing {phase} database volume. Restore it with its configuration before starting.")
+    if employee.authz_enabled() and "weknora" in employee.knowledge_backends():
+        if (directory / "weknora.ready").exists() and knowledge["volumes"]["weknora-pg"]["name"] not in volumes:
+            raise ValueError("Missing weknora database volume. Restore it with its configuration before starting.")

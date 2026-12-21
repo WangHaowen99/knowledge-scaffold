@@ -391,3 +391,59 @@ def test_isolated_dap_bootstrap(settings, monkeypatch):
         assert result.stdout.splitlines() == [b"auto_process", b"providers"]
     finally:
         start.run(*command, "down", "--volumes", "--timeout", "3")
+
+
+@pytest.mark.skipif(not shutil.which("docker"), reason="Docker Compose required to render profiles")
+def test_builtin_weknora_backend_selection_renders_and_locks(tmp_path, monkeypatch):
+    employee = start.employee
+    monkeypatch.setenv(employee.AUTHZ_MODE, "on")
+    monkeypatch.setenv(employee.BACKENDS, "dap,weknora")
+    monkeypatch.setenv("KBS_LLM_BASE_URL", "https://model.example.net/v1")
+    monkeypatch.setenv("KBS_LLM_API_KEY", secrets.token_urlsafe(24))
+    monkeypatch.setenv("KBS_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("KBS_PROJECT", "kb-suite")
+    monkeypatch.setenv("KBS_ENTERPRISE_PROJECT", "example")
+    for name in ("KBS_AUTHZ_INIT", "KBS_AUTHZ_BACKENDS", "KBS_AUTHZ_ENABLED_BACKENDS", ADMIN_URL, ADMIN_ADAPTER_ENV):
+        monkeypatch.setenv(name, "synthetic")
+    def login(action="up"):
+        return employee.configure(tmp_path, action, start.LOG)
+
+    login()
+    assert (tmp_path / "enterprise/backends-mode").read_text().strip() == "dap,weknora"
+    assert start.options_for(tmp_path) == {"knowledge_backends": ("dap", "weknora")}
+    start.first_install.prepare(tmp_path)
+    gateway = start.first_install.values(tmp_path / "gateway.env")
+    assert gateway[WEKNORA_KEY] and gateway["KBGW_DAP_ADAPTER_KEY"]
+    assert start.first_install.values(tmp_path / "weknora.env")["WEKNORA_DB_PASSWORD"]
+    app, kb = [start.read_project(cmd, names) for cmd, names in zip(start.projects(tmp_path), start.managed_groups())]
+    start.check_networks(app, kb)
+    start.check_authorization(app, kb, ("dap", "weknora"))
+    ids = [row["id"] for row in json.loads(kb["configs"]["enterprise-backends"]["content"])["backends"]]
+    assert ids == ["dap", "weknora"]
+    assert {"weknora-app", "weknora-adapter", "weknora-postgres"} <= set(kb["services"])
+    admin = kb["services"]["authz-admin"]["environment"]
+    assert admin[ADMIN_URL] == WEKNORA_URL and admin[ADMIN_ADAPTER_ENV] == gateway[WEKNORA_KEY]
+    monkeypatch.setenv(employee.BACKENDS, "dap")
+    with pytest.raises(ValueError, match="KBS_KNOWLEDGE_BACKENDS"):
+        login()
+
+
+def test_legacy_release_records_default_to_dap_only():
+    legacy = {"images": {"kb-gateway": "x", "authz": "y"}}
+    assert start.releases.release_backends(start, legacy) == ("dap",)
+    assert start.releases.release_backends(
+        start, {"images": {"kb-gateway": "x", "authz": "y"}, "backends": ["dap", "weknora"]}) == ("dap", "weknora")
+    assert start.releases.release_backends(start, {"images": {}}) == ()
+
+
+def test_weknora_ssrf_allows_configured_model_hosts(settings, monkeypatch):
+    monkeypatch.delenv("KBS_MINERU_SSRF_ALLOW", raising=False)
+    (settings / "secrets.env").write_text(
+        "KBS_LLM_BASE_URL=https://llm.intranet.example/v1\nKBS_LLM_API_KEY=x\nDA_ENGINE_SECRET=y\n")
+    (settings / "weknora.env").write_text("WEKNORA_EMBED_BASE_URL=https://embed.intranet.example/v1\n")
+    hosts = start.weknora_ssrf_hosts(settings).split(",")
+    assert "host.docker.internal" in hosts
+    assert "llm.intranet.example" in hosts and "embed.intranet.example" in hosts
+    monkeypatch.setenv("KBS_MINERU_SSRF_ALLOW", "mineru.internal")
+    hosts = start.weknora_ssrf_hosts(settings).split(",")
+    assert hosts[0] == "mineru.internal" and "llm.intranet.example" in hosts

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
@@ -34,6 +34,7 @@ STORES = ("kbs-redis", "weknora-postgres", "weknora-redis", "weknora-docreader",
 ENGINES = ("kb-gateway", "da-engine", "lf-engine")
 KNOWLEDGE = STORES + ENGINES
 AUTHORIZATION = ("authz-postgres", "openfga", "authz", "authz-admin")
+# Kept for the legacy helpers below; built-in installations select backends via employee.knowledge_backends().
 MANAGED_BACKENDS = ("dap",)
 PROVIDERS = {
     "dap": ("da-platform", ("dap-postgres", "dap-knowledge", "dap-adapter"), "DA 知识管线"),
@@ -132,7 +133,7 @@ def required(path):
 
 def options_for(settings):
     if first_install.builtin(settings):
-        return {"knowledge_backends": MANAGED_BACKENDS} if employee.authz_enabled() else {}
+        return {"knowledge_backends": employee.knowledge_backends()} if employee.authz_enabled() else {}
     spec = settings / "enterprise-start.json"
     options = json.loads(spec.read_text(encoding="utf-8-sig")) if spec.is_file() else {}
     if not isinstance(options, dict) or set(options) - {"bundle", "knowledge_compose", "knowledge_backends"}:
@@ -167,6 +168,19 @@ def registry(names):
     return json.dumps({"backends": rows}, ensure_ascii=False)
 
 
+def weknora_ssrf_hosts(settings):
+    """Hosts WeKnora must be allowed to call: its model endpoints plus any configured MinerU hosts."""
+    current = os.environ.get("KBS_MINERU_SSRF_ALLOW", "host.docker.internal")
+    hosts = [item.strip() for item in current.split(",") if item.strip()]
+    for name in ("secrets.env", "weknora.env"):
+        values = first_install.values(settings / name)
+        for key in ("KBS_LLM_BASE_URL", "WEKNORA_CHAT_BASE_URL", "WEKNORA_EMBED_BASE_URL"):
+            host = urlsplit(values.get(key, "").strip()).hostname
+            if host and host not in hosts:
+                hosts.append(host)
+    return ",".join(hosts) or "host.docker.internal"
+
+
 def projects(settings, options=None, *, action="status"):
     options = options_for(settings) if options is None else options
     selected = options.get("knowledge_backends")
@@ -183,6 +197,8 @@ def projects(settings, options=None, *, action="status"):
     files = ["gateway.env", "onto.env", "deploy.env"]
     if not selected or "weknora" in selected:
         files.insert(1, "weknora.env")
+    if not selected:
+        os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
     if not selected or "dap" in selected:
         files.insert(-2, "da-platform.env")
     for name in files:
@@ -219,6 +235,8 @@ def projects(settings, options=None, *, action="status"):
         required(registration / "registration.json")
         app += ["-f", str(HERE / "compose.agent-registration.yaml")]
     if selected:
+        if "weknora" in selected:
+            os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
         credentials = ["--env-file", required(settings / "enterprise-authz.env")]
         os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
         os.environ["KBS_AUTHZ_ENABLED_BACKENDS"] = ",".join(selected)
@@ -485,12 +503,11 @@ def start_timeout(managed):
 
 def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), config_dir=None,
           desktop_cleared=False):
-    # Built-in releases only enable the managed backend set; external bundles select custom knowledge backends.
-    managed = settings is not None or selected is not None
-    if backends and managed and tuple(backends) != MANAGED_BACKENDS:
-        raise ValueError("Custom knowledge_backends requires an external enterprise bundle")
-    if "weknora" in backends and config_dir is None and not plan_only:
-        raise ValueError("WeKnora requires the external configuration directory")
+    backends = tuple(backends)
+    if backends and any(name not in PROVIDERS for name in backends):
+        raise ValueError("Unknown knowledge backend: " + ", ".join(backends))
+    if "weknora" in backends and (config_dir is None) and not plan_only:
+        raise ValueError("WeKnora requires the configuration directory")
     timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
     stores = stores_for(backends)
@@ -545,6 +562,7 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         if "weknora" in backends:
             run_up(kb, PROVIDERS["weknora"][1][:-1], timeout, reconcile=True)
             provision.configure_weknora(kb, config_dir)
+            run_up(kb, ("weknora-adapter",), timeout, reconcile=True)
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
         run_up(app, PLATFORM[:6], timeout)
@@ -625,14 +643,22 @@ def check_knowledge(app, platform, timeout, backends, knowledge):
 
 
 def managed_groups(platform_config=None):
-    backends = MANAGED_BACKENDS if employee.authz_enabled() else ()
+    backends = employee.knowledge_backends() if employee.authz_enabled() else ()
     extras = (employee.DEMO_SERVICE,) if employee.demonstration() else ()
     if platform_config and "desktop-https" in platform_config["services"]:
         extras += ("desktop-https",)
     return PLATFORM + extras, stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
 
 
+def python_version_ok():
+    return sys.version_info >= (3, 11, 4)
+
+
 def main():
+    if not python_version_ok():
+        raise ValueError(
+            "需要 Python 3.11.4 或更高版本（当前 %d.%d.%d）；请设置 PYTHON 指向合适的解释器后重试"
+            % sys.version_info[:3])
     settings = Path(sys.argv[1]).expanduser().resolve()
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
     action = sys.argv[2]

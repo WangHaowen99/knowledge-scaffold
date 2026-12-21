@@ -336,3 +336,10 @@ def test_missing_default_template_is_reported():
     manager.call = Mock(side_effect=lambda path, *a, **k: {'items': []})
     with pytest.raises(ValueError, match='template'):
         seed.connect_hub_sources(manager)
+
+
+def test_apt_mirror_passes_hostname_without_scheme(tmp_path, monkeypatch):
+    monkeypatch.setenv('KBS_APT_MIRROR', 'http://mirrors.huaweicloud.com')  # NOSONAR(S5332) Debian mirror default
+    api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
+    settings = skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+    assert settings['HUB_APT_MIRROR'] == 'mirrors.huaweicloud.com'

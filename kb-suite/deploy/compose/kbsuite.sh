@@ -65,8 +65,6 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export KBS_SECRETS_DIR="${KBS_SECRETS_DIR:-$HOME/.config/kb-suite}"
 SECRETS="$KBS_SECRETS_DIR/secrets.env"
 
-PROJECT="${KBS_PROJECT:-kb-suite}"
-export KBS_PROJECT="$PROJECT"
 ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env onto.env deploy.env)
 
 compose() {
@@ -117,6 +115,106 @@ env_export() {
     esac
     export "$var=$line"
   done
+}
+
+# deploy.env settings read before any command dispatch: project names and ports are needed by
+# both the legacy Compose path and the enterprise launcher (platform and knowledge projects
+# must agree on network names). Environment and command-line options still take priority.
+if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  for setting in KBS_PROJECT KBS_ENTERPRISE_PROJECT DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX \
+                 KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE \
+                 KBS_USER_PORT KBS_MANAGER_PORT KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
+                 KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
+                 KBS_APT_MIRROR KBS_PGDG_MIRROR \
+                 KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_S3_IMAGE KBS_MINERU_SSRF_ALLOW KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS \
+                 KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT \
+                 KBS_AUTHZ_CONSOLE_PORT KBS_AUTHZ_ADMIN_PORT ONTOHUB_PORT ONTODATA_PORT \
+                 KBS_START_TIMEOUT KBS_DOCKER_DATA_DIR KBS_SOURCE_CACHE KBS_OFFLINE_SOURCES WORK_ORIGIN KBS_AGENTSERVER_INSTANCES; do
+    [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+  done
+fi
+# Default package mirrors for networks where upstream pypi.org / apt.postgresql.org are slow or
+# unreachable (deploy.env / environment above override them).
+: "${KBS_PYPI_INDEX:=https://pypi.tuna.tsinghua.edu.cn/simple}"
+: "${KBS_PGDG_MIRROR:=http://mirrors.aliyun.com/postgresql/repos/apt}"
+: "${KBS_APT_MIRROR:=http://mirrors.huaweicloud.com}"
+export KBS_PYPI_INDEX KBS_PGDG_MIRROR KBS_APT_MIRROR
+
+PROJECT="${KBS_PROJECT:-kb-suite}"
+export KBS_PROJECT="$PROJECT"
+
+
+# First built-in enterprise install on an interactive terminal: explain and ask for the login
+# and knowledge authorization choices instead of silently using defaults. Explicit --auth /
+# --authz options, environment variables and deploy.env values are kept without asking.
+prompt_enterprise_modes() {
+  [ -t 0 ] || return 0
+  [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ] || return 0
+  [ ! -e "$KBS_SECRETS_DIR/enterprise/login-mode" ] || return 0
+  if [ -z "${KBS_AUTH_MODE+x}" ]; then
+    {
+      echo '请选择登录认证方式：'
+      echo '  1) local        企业版原生认证：使用 Swarm 自带账号（首次初始化 user1），不依赖外部认证服务'
+      echo '  2) oauth2       企业统一认证（真实外部 OAuth 2.0）：登录跳转到企业认证，需先用 ./kbsuite.sh configure-login 配置'
+      echo '  3) oauth2-demo  模拟企业统一认证：本机模拟 IdP，保留原生账号，用于外网/演示验证；内网请选 2'
+    } >&2
+    while true; do
+      printf '请输入 1/2/3（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_AUTH_MODE=local; break ;;
+        2) export KBS_AUTH_MODE=oauth2; break ;;
+        3) export KBS_AUTH_MODE=oauth2-demo; break ;;
+        *) echo '请输入 1、2 或 3。' >&2 ;;
+      esac
+    done
+  fi
+  if [ -z "${KBS_KNOWLEDGE_AUTHZ+x}" ]; then
+    {
+      echo '请选择知识权限管理体系：'
+      echo '  1) on   启动 OpenFGA + authz + authz-admin 知识权限栈（网关 enforce）'
+      echo '  2) off  不启动权限栈，使用旧版 WeKnora + DA + OJW 与原生服务密钥'
+    } >&2
+    while true; do
+      printf '请输入 1/2（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_KNOWLEDGE_AUTHZ=on; break ;;
+        2) export KBS_KNOWLEDGE_AUTHZ=off; break ;;
+        *) echo '请输入 1 或 2。' >&2 ;;
+      esac
+    done
+  fi
+  if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ] && [ -z "${KBS_KNOWLEDGE_BACKENDS+x}" ]; then
+    {
+      echo '请选择权限栈下的知识库后端：'
+      echo '  1) dap             仅 DA 知识管线（默认）'
+      echo '  2) weknora         仅 WeKnora'
+      echo '  3) dap,weknora     同时启用 DA 与 WeKnora'
+    } >&2
+    while true; do
+      printf '请输入 1/2/3（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_KNOWLEDGE_BACKENDS=dap; break ;;
+        2) export KBS_KNOWLEDGE_BACKENDS=weknora; break ;;
+        3) export KBS_KNOWLEDGE_BACKENDS=dap,weknora; break ;;
+        *) echo '请输入 1、2 或 3。' >&2 ;;
+      esac
+    done
+  fi
+  {
+    case "${KBS_AUTH_MODE:-local}" in
+      local) echo '本次部署形态：认证=local（企业版原生认证）' ;;
+      oauth2) echo '本次部署形态：认证=oauth2（真实企业统一认证，OAuth 2.0）' ;;
+      oauth2-demo) echo '本次部署形态：认证=oauth2-demo（模拟企业统一认证）' ;;
+    esac
+    if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ]; then
+      echo "              权限=on（OpenFGA 知识权限栈，知识库后端=${KBS_KNOWLEDGE_BACKENDS:-dap}）"
+    else
+      echo '              权限=off（旧版 WeKnora + DA + OJW，原生服务密钥）'
+    fi
+  } >&2
 }
 
 trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
@@ -269,6 +367,10 @@ while [ "$#" -gt 0 ]; do
     --auth=*) validate_auth "${1#--auth=}"; export KBS_AUTH_MODE="${1#--auth=}"; shift ;;
     --authz) export KBS_KNOWLEDGE_AUTHZ=on; shift ;;
     --no-authz) export KBS_KNOWLEDGE_AUTHZ=off; shift ;;
+    --backends)
+      [ "$#" -ge 2 ] || { echo '--backends requires dap, weknora or dap,weknora' >&2; exit 1; }
+      export KBS_KNOWLEDGE_BACKENDS="$2"; shift 2 ;;
+    --backends=*) export KBS_KNOWLEDGE_BACKENDS="${1#--backends=}"; shift ;;
     *) remaining+=("$1"); shift ;;
   esac
 done
@@ -287,12 +389,24 @@ if [ "${KBS_AUTH_MODE+x}" ]; then
     *) echo '--auth / KBS_AUTH_MODE requires local, oauth2 or oauth2-demo' >&2; exit 1 ;;
   esac
 fi
+if [ "${KBS_KNOWLEDGE_BACKENDS+x}" ]; then
+  case "$KBS_KNOWLEDGE_BACKENDS" in
+    dap|weknora|dap,weknora) ;;
+    *) echo '--backends / KBS_KNOWLEDGE_BACKENDS requires dap, weknora or dap,weknora' >&2; exit 1 ;;
+  esac
+fi
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
 python_bin="${PYTHON:-python3}"
 if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
   python_bin=python
 fi
+# The native enterprise launcher needs tarfile data filters (Python 3.11.4+); fail before any build.
+check_enterprise_python() {
+  "$python_bin" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)' 2>/dev/null && return 0
+  echo "需要 Python 3.11.4 或更高版本（$python_bin 为 $("$python_bin" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo 未知)）；请设置 PYTHON 指向合适的解释器后重试" >&2
+  exit 1
+}
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
@@ -307,18 +421,12 @@ case "$cmd" in
       if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
         echo "Unexpected argument for $cmd" >&2; exit 1
       fi
+      check_enterprise_python
       export PYTHON="$python_bin"
       [ "$cmd" != down ] || cmd=stop
+      [ "$cmd" != up ] || prompt_enterprise_modes
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
       if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
-        if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
-          for setting in DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ \
-                         IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE KBS_USER_PORT KBS_MANAGER_PORT \
-                         KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE \
-                         KBS_SKILLHUB_BACKEND_IMAGE KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE; do
-            [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
-          done
-        fi
         if [ "$cmd" = up ] || [ "$cmd" = plan ]; then
           load_sources
           export KBS_BASH KBS_CACHE_PATH
@@ -427,8 +535,8 @@ build_native() {
       ;;
   esac
   image_build -f "$integration/native/Dockerfile" --target "$stage" \
-    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
-    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX:-https://pypi.org/simple}" \
+    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX}" \
+    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX}" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
     "${extra[@]}" --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
 }
@@ -572,6 +680,7 @@ build_dap() (
   # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
   # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
   image_build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
+    ${KBS_PGDG_MIRROR+--build-arg "PGDG_MIRROR=$KBS_PGDG_MIRROR"} \
     --label kb-suite.schema-source="agent-solution:$short" \
     -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-$short}" -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-current}" "$ctx/pg"
 )
@@ -684,9 +793,11 @@ case "$cmd" in
   build-enterprise-plugins) KBS_BUILD_TARGETS="execution user-web" ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
   build-enterprise-authz) build_enterprise_authz ;;
   bootstrap-enterprise-authz)
-    backends=""
+    backends="${KBS_KNOWLEDGE_BACKENDS:-}"
     if [ -f "$KBS_SECRETS_DIR/enterprise-start.json" ]; then
       backends="$("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR" knowledge-backends)"
+    elif [ -z "$backends" ] && [ -f "$KBS_SECRETS_DIR/enterprise/backends-mode" ]; then
+      backends="$(tr -d '\r\n' < "$KBS_SECRETS_DIR/enterprise/backends-mode")"
     fi
     mkdir -p "$KBS_SECRETS_DIR"
     bootstrap

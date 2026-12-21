@@ -229,8 +229,15 @@ def platform_names(api, release):
     return api.PLATFORM + tuple(name for name in (employee.DEMO_SERVICE, "desktop-https") if name in release["images"])
 
 
+def release_backends(api, release):
+    """Authorization knowledge backends recorded for a release; older records only ran DA."""
+    if "authz" not in release["images"]:
+        return ()
+    return tuple(release.get("backends") or api.MANAGED_BACKENDS)
+
+
 def knowledge_names(api, release):
-    backends = api.MANAGED_BACKENDS if "authz" in release["images"] else ()
+    backends = release_backends(api, release)
     return api.stores_for(backends) + api.ENGINES + (api.AUTHORIZATION if backends else ())
 
 
@@ -251,7 +258,7 @@ def activate(api, root, release, targets):
     app, kb = release_commands(api, root, release)
     platform = api.read_project(app, api.PLATFORM)
     knowledge = api.read_project(kb, knowledge_names(api, release))
-    backends = api.MANAGED_BACKENDS if "authz" in release["images"] else ()
+    backends = release_backends(api, release)
     if backends:
         api.check_authorization(platform, knowledge, backends)
     api.check_networks(platform, knowledge)
@@ -336,7 +343,9 @@ def role_of(image):
 def describe(api, configs, refs):
     record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
               "projects": [project["name"] for project in configs], "refs": refs,
-              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled()),
+              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled(),
+                                          backends=employee.knowledge_backends() if employee.authz_enabled() else None),
+              "backends": list(employee.knowledge_backends()) if employee.authz_enabled() else [],
               "config": {}, "volumes": {}, "images": {}, "ids": {}}
     for project, names in zip(configs, api.managed_groups(configs[0]), strict=True):
         record["volumes"].update(volumes(project, names))
@@ -355,10 +364,10 @@ def select(current, candidate, local, spec):
             candidate["ids"][name] = current["ids"][name]
             if role and current["inputs"].get(role) != candidate["inputs"][role]:
                 targets.add(role)
-        elif role in build_plan.AUTHZ_ROLES:
-            targets.add(role)
         elif image in local:
             candidate["ids"][name] = local[image]
+        elif role in build_plan.AUTHZ_ROLES:
+            targets.add(role)
         elif role:
             targets.add(role)
     if not spec.is_file():
@@ -379,16 +388,65 @@ def report(log, current, candidate, targets, running):
         log.info("No changes. Checking existing services only.")
 
 
+def build_cache_path(root):
+    return root / "build-cache.json"
+
+
+def role_image(candidate, role):
+    for name, image in candidate["images"].items():
+        if role_of(image) == role:
+            return name, image
+    return None, None
+
+
+def record_built_images(docker, root, candidate, tag, roles):
+    """Remember successfully built images so a failed first install can resume without rebuilding."""
+    cache = load(build_cache_path(root))
+    changed = False
+    for role in roles:
+        name, image = role_image(candidate, role)
+        if not name:
+            continue
+        ref = image.rsplit(":", 1)[0] + ":" + tag
+        ids = image_ids(docker, [ref])
+        if ref in ids:
+            cache[role] = {"inputs": candidate["inputs"].get(role), "image": ids[ref]}
+            changed = True
+    if changed:
+        save(build_cache_path(root), cache)
+
+
+def reuse_built_images(docker, root, candidate):
+    """Tag cached images matching this installation's inputs so select() does not rebuild them."""
+    cache = load(build_cache_path(root))
+    for role, entry in cache.items():
+        if not isinstance(entry, dict) or entry.get("inputs") != candidate["inputs"].get(role):
+            continue
+        name, image = role_image(candidate, role)
+        image_id = entry.get("image")
+        if not name or not image_id:
+            continue
+        if image_ids(docker, [image_id]):
+            run(  # NOSONAR(S4721) Fixed Docker CLI arguments built from recorded image IDs.
+                docker, "image", "tag", image_id, image, capture=True,
+            )
+            candidate["ids"][name] = image_id
+
+
 def materialize(api, candidate, targets, directory, spec):
     docker = api.docker_path()
+    root = directory.parent
     tag = "deploy-" + candidate["version"]
-    if not targets and not (directory.parent / "history.json").exists():
+    if not targets and not (root / "history.json").exists():
         api.check_storage(8)
     if targets:
         heavy = targets.intersection(build_plan.TREES)
         api.check_storage(30 if heavy else 18 if targets.intersection(build_plan.GROUPS["build-enterprise"]) else 3)
         output = directory / "knowledge-service.json"
-        build_plan.build(targets, candidate["refs"], tag, output)
+        try:
+            build_plan.build(targets, candidate["refs"], tag, output)
+        finally:
+            record_built_images(docker, root, candidate, tag, targets)
         if "deepanalyze-java" in targets:
             spec = output
     names = {}
@@ -430,8 +488,8 @@ def first_start(api, settings, commands, directory, release, spec):
     port = release.get("skillhub_port")
     if port:
         api.skillhub.prepare(api, settings / "enterprise/skillhub", api.read_project(staged[0], api.PLATFORM), port)
-    api.start(*staged, settings=settings, selected=release["ids"],
-              backends=api.MANAGED_BACKENDS if "authz" in release["images"] else ())
+    api.start(*staged, settings=settings, selected=release["ids"], backends=release_backends(api, release),
+              config_dir=settings)
     verify(api, release)
     return [api.read_project(cmd, names) for cmd, names in zip(commands, groups, strict=True)]
 
@@ -514,7 +572,7 @@ def execute(api, settings, root, action):
     configs = [api.read_project(command, names) for command, names in zip(commands, groups, strict=True)]
     api.check_networks(*configs)
     if employee.authz_enabled():
-        api.check_authorization(*configs, api.MANAGED_BACKENDS)
+        api.check_authorization(*configs, employee.knowledge_backends())
     first_install.verify_installation(settings, *configs, existing)
     refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
     candidate = describe(api, configs, refs)
@@ -532,6 +590,8 @@ def execute(api, settings, root, action):
         adopt(api, root, configs, candidate, running, existing, action)
         return
     spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    if not current and action != "plan":
+        reuse_built_images(docker, root, candidate)
     lookup = {image for name, image in candidate["images"].items() if current.get("images", {}).get(name) != image}
     local = image_ids(docker, lookup)
     targets = select(current, candidate, local, spec)
@@ -582,6 +642,7 @@ def finish_install(api, settings, root, commands, candidate):
     snapshot(directory, configs, (platform_names(api, candidate), knowledge_names(api, candidate)), candidate, spec)
     save(root / "history.json", {"current": candidate})
     (root / "initial.json").unlink(missing_ok=True)
+    build_cache_path(root).unlink(missing_ok=True)
     api.LOG.info("WorkSwarm ready: %s", candidate["version"])
 
 

@@ -55,8 +55,33 @@ def solution_trees(cache, commit, url, preview):
     return {role: digest(git("-C", str(repo), "ls-tree", commit, "--", *paths)) for role, paths in TREES.items()}
 
 
+def offline_sources(path):
+    """Read the upstream revisions and solution trees recorded by an offline bundle."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not {"solution", "core", "runtime"} <= set(data):
+        raise ValueError("KBS_OFFLINE_SOURCES must record solution, core and runtime")
+    solution = data["solution"]
+    if not isinstance(solution.get("sha"), str) or not isinstance(solution.get("trees"), dict):
+        raise ValueError("Offline solution record requires sha and trees")
+    for name in TREES:
+        if not isinstance(solution["trees"].get(name), str):
+            raise ValueError(f"Offline solution record is missing trees for {name}")
+    for name in ("core", "runtime"):
+        if not isinstance(data[name].get("sha"), str):
+            raise ValueError(f"Offline {name} record requires sha")
+    return data
+
+
 def sources(previous, preview, log, *, authz=False):
     """Don't advance an unavailable upstream, including when restarting offline."""
+    offline = os.getenv("KBS_OFFLINE_SOURCES", "").strip()
+    if offline:
+        refs = offline_sources(offline)
+        if not authz and "ojw-knora" not in refs:
+            raise ValueError("Offline sources are missing ojw-knora")
+        log.info("Offline sources: solution %s, core %s, runtime %s", refs["solution"]["sha"][:9],
+                 refs["core"]["sha"][:9], refs["runtime"]["sha"][:9])
+        return refs
     refs = {}
     for name, prefix in SOURCES.items():
         if authz and name == "ojw-knora":
@@ -87,7 +112,8 @@ def sources(previous, preview, log, *, authz=False):
     return refs
 
 
-def inputs(refs, *, authz=False):
+def inputs(refs, *, authz=False, backends=None):
+    selected = tuple(backends) if backends is not None else (("dap",) if authz else ())
     hashes = {role: images.fingerprint(role) for role in GROUPS["build-enterprise"]}
     local = {"deepanalyze-java": ("da/Dockerfile", "da/build.sh", "da/make_kb_spec.py"),
              "loop-forest": ("lf/Dockerfile", "lf/build.sh", SERVICE / "lf-service"),
@@ -100,7 +126,8 @@ def inputs(refs, *, authz=False):
         shared = [refs[name]["sha"] for name in ("core", "runtime")] if role in ("deepanalyze-java", "loop-forest") else []
         hashes[role] = digest([remote, shared, images.digest_files([ROOT / path for path in paths])])
     for role in GROUPS["build-gateway"]:
-        unused_adapter = authz and role in ("weknora-adapter", "ojw-knora-adapter")
+        unused_adapter = authz and (role == "ojw-knora-adapter"
+                                    or (role == "weknora-adapter" and "weknora" not in selected))
         if unused_adapter or (not authz and role in AUTHZ_ROLES):
             continue
         directory = images.SUITE.parent / "authz" if role == "authz" else SERVICE / role

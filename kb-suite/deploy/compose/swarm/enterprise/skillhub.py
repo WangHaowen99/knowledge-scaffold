@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tarfile
 import tempfile
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from enterprise_cli import run
@@ -97,6 +98,16 @@ def stack(api, directory, project, port, origin):
                     HUB_MANAGER_ORIGIN=origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
+    index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    if index:
+        host = urlparse(index).hostname or ''
+        settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
+        settings.setdefault('HUB_PIP_INDEX_URL', index)
+        settings.setdefault('HUB_PIP_TRUSTED_HOST', host)
+        apt = os.getenv('KBS_APT_MIRROR', '').strip()
+        if apt:
+            # SkillHub 的 Dockerfile 只替换 deb.debian.org 主机名，不能带协议头
+            settings.setdefault('HUB_APT_MIRROR', urlparse(apt).hostname or apt)
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
     if storage:
         settings['HUB_STORAGE_IMAGE'] = storage

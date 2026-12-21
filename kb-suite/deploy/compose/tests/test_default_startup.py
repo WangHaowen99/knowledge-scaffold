@@ -414,3 +414,71 @@ def test_deploy_modes_are_loaded_without_overwriting_environment(startup, tmp_pa
     assert result.returncode == 0
     import json
     assert json.loads(result.stdout) == expected
+
+
+
+def test_deploy_file_project_names_reach_enterprise_launcher(startup, tmp_path):
+    (tmp_path / "settings/deploy.env").write_text(
+        "KBS_ENTERPRISE_PROJECT=team-enterprise\nKBGW_PORT=15211\nKBS_USER_PORT=15201\n",
+        encoding="utf-8",
+    )
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'print(json.dumps([os.getenv(k) for k in ("KBS_ENTERPRISE_PROJECT", "KBGW_PORT", "KBS_USER_PORT")]))\n',
+        encoding="utf-8",
+    )
+    result, _ = startup("status", KBS_EDITION="enterprise", PYTHON=sys.executable)
+    assert result.returncode == 0, result.stderr
+    import json
+    assert json.loads(result.stdout) == ["team-enterprise", "15211", "15201"]
+
+
+
+
+def test_interactive_prompt_selects_modes(startup, tmp_path):
+    import pty
+    import select
+    import time
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'print(json.dumps([os.getenv(k) for k in ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ")]))\n',
+        encoding="utf-8",
+    )
+    master, slave = pty.openpty()
+    process = subprocess.Popen(  # NOSONAR(S4721) Local synthetic deployment with shell substitutes
+        [bash_executable(), str(tmp_path / "deployment/kbsuite.sh"), "up"],
+        stdin=slave, stdout=slave, stderr=slave,
+        env={**os.environ, "KBS_SECRETS_DIR": (tmp_path / "settings").as_posix(),
+             "KBS_EDITION": "enterprise", "PYTHON": sys.executable,
+             "KBS_PROJECT": "synthetic-startup"},
+        close_fds=True,
+    )
+    os.close(slave)
+    output = ""
+    answers = ["3\n", "2\n"]
+    sent = 0
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk.decode("utf-8", "replace")
+            for marker in ("1/2/3", "1/2"):
+                if sent < len(answers) and output.count(marker) > sent and output.endswith("："):
+                    os.write(master, answers[sent].encode())
+                    sent += 1
+                    break
+        if process.poll() is not None and sent == len(answers):
+            break
+    process.wait(timeout=10)
+    os.close(master)
+    assert process.returncode == 0, output
+    assert "模拟企业统一认证" in output
+    assert '"oauth2-demo"' in output and '"off"' in output
