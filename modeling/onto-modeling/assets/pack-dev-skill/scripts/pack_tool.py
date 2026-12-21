@@ -160,7 +160,7 @@ def run_checks(directory: Path, platform: dict, *, write_checksums: bool) -> tup
     with tempfile.TemporaryDirectory(prefix="onto-pack-tool-") as scratch:
         snapshot = _Snapshot(platform, Path(scratch))
         try:
-            manifest, items = checks.run(directory, snapshot, tenant=True, core_names=core_names)
+            manifest, items = checks.run(directory, snapshot, tenant=True, private=True, core_names=core_names)
         except Exception as exc:  # noqa: BLE001 - 和服务器一样：检查本身出错也算失败
             return None, [checks.item("internal", "静态检查", "fail", f"检查过程出错：{type(exc).__name__}: {exc}")], []
         if manifest is None:
@@ -215,6 +215,9 @@ def cmd_init(args) -> int:
 
     platform = _platform()
     kind = args.kind or platform["kinds"][0]
+    knowledge_category = kind if kind in ("industry", "system") and platform["category"] in ("all", kind) else None
+    if knowledge_category:
+        kind = "knowledge"
     # 连接器包：--kind source 建数据源连接器（清单 kind 仍是 provider，ADR-0104），缺省建转换器
     section = "source" if kind == "source" and "provider" in platform["kinds"] else (
         "converter" if kind == "provider" else "")
@@ -232,6 +235,8 @@ def cmd_init(args) -> int:
         raise ToolError(f"{target} 已存在，换个包名或先处理掉它")
     for manifest_path in sorted((SKILL / "references" / "examples").glob("*/manifest.yaml")):
         example = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        if knowledge_category and example.get("category") != knowledge_category:
+            continue
         if example.get("kind") == kind and (not section or isinstance(example.get(section), dict)):
             break
     else:
@@ -246,7 +251,7 @@ def cmd_init(args) -> int:
             continue
         data = path.read_bytes()
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8").replace("\r\n", "\n")
         except UnicodeDecodeError:
             pass
         else:
@@ -262,12 +267,19 @@ def cmd_init(args) -> int:
     _out(f"已建骨架：{target}（kind: {kind}）")
     for rel in created:
         _out(f"  {rel}")
-    _out(f"下一步：按 references/{platform['category']}.md 把样例内容换成需求内容，再运行 build")
+    _out(f"下一步：按 references/{example['category']}.md 把样例内容换成需求内容，再运行 build")
     return 0
 
 
 def cmd_check(args) -> int:
     directory = _pack_dir(args.directory)
+    if args.page_capabilities is not None:
+        from checker.services.packs import manifest as mf
+
+        values = json.loads(args.page_capabilities)
+        if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+            raise ToolError("页面能力清单须为名称列表")
+        mf.PAGE_CAPABILITIES = tuple(values)
     manifest, items, upload_time = run_checks(directory, _platform(), write_checksums=not args.verify_only)
     _report(manifest, items, upload_time, as_json=args.json)
     return 1 if any(item["result"] == "fail" for item in items) else 0
@@ -315,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("directory", help="包目录")
     check.add_argument("--verify-only", action="store_true", help="不写校验和，只核对现有的")
     check.add_argument("--json", action="store_true", help="输出 JSON")
+    check.add_argument("--page-capabilities", help=argparse.SUPPRESS)
     check.set_defaults(run=cmd_check)
     build = commands.add_parser("build", help="检查通过后打 zip")
     build.add_argument("directory", help="包目录")

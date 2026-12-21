@@ -467,22 +467,20 @@ test('publisherChip：上传时没填租户名的包只标「租户」（V 阶�
 // ---------- 开发 skill（PL-27）----------
 test('开发 skill：四个分类有下载，全部、已启用、可更新、导出器没有', () => {
   for (const cat of ['capability', 'industry', 'system', 'provider']) {
-    assert.deepEqual(devSkillOf(cat), { path: `/packs/dev-skills/${cat}`, filename: `onto-plugin-dev-${cat}.zip` });
+    assert.deepEqual(devSkillOf(cat), { path: '/packs/dev-skills/download', filename: 'construction-plugin-dev.zip' });
   }
   for (const cat of ['all', 'inst', 'upd', 'exporter', undefined]) assert.equal(devSkillOf(cat), null);
-  assert.equal(devSkillOf(catOf({ cat: 'system' })).path, '/packs/dev-skills/system');
+  assert.equal(devSkillOf(catOf({ cat: 'system' })).path, '/packs/dev-skills/download');
   assert.equal(devSkillOf(catOf({})), null);
 });
 
-test('mock PL-27：四个分类给 zip 和文件名，导出器和不认识的分类 404', async () => {
+test('mock PL-27：统一下载地址返回开发包', async () => {
   const { ctx } = harness();
-  const res = await ctx.self('/api/v1/packs/dev-skills/provider');
+  const res = await ctx.self('/api/v1/packs/dev-skills/download');
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Content-Type'), 'application/zip');
-  assert.match(res.headers.get('Content-Disposition'), /filename="onto-plugin-dev-provider\.zip"/);
+  assert.match(res.headers.get('Content-Disposition'), /filename="construction-plugin-dev\.zip"/);
   assert.ok((await res.arrayBuffer()).byteLength > 0);
-  assert.equal((await ctx.self('/api/v1/packs/dev-skills/exporter')).status, 404);
-  assert.equal((await ctx.self('/api/v1/packs/dev-skills/nope')).status, 404);
 });
 
 test('mock PL-28 / PL-29：上传的多源连接器信任、撤销信任；内置的和别的包不行', async () => {
