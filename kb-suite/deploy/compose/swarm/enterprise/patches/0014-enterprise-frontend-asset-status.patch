@@ -1,0 +1,710 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+index a8b9b41..d276f8d 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
+ import { LoaderCircle } from 'lucide-react';
+ 
+ import { useTranslation } from 'react-i18next';
++import { AssetStatusBadge, isStoppedAsset } from '../EnterpriseHub';
+ import { type AgentCatalogItem, type RequestStatus } from '../../features/agentManagement';
+ import { getAgentAvatarUrl } from '../../features/agentManagement';
+ import { CategoryTabs, EmptyState, PageCard } from '../ui';
+@@ -35,6 +36,8 @@ type CatalogPageProps = {
+   onUse: (id: string) => void;
+   onReconnect: (id: string) => void;
+   onInstall: (id: string) => void;
++  /** 企业版已停止分配的专家只能卸载。 */
++  onUninstall?: (id: string) => void;
+   onCreate: () => void;
+ };
+ 
+@@ -56,6 +59,7 @@ export function CatalogPage({
+   onUse,
+   onReconnect,
+   onInstall,
++  onUninstall,
+   onCreate,
+ }: CatalogPageProps) {
+   const { t } = useTranslation();
+@@ -200,7 +204,14 @@ export function CatalogPage({
+                   ? item.tags.map(tg => tg.label)
+                   : undefined;
+ 
+-                const defaultButton = item.installed
++                const stopped = scope === 'mine' && isStoppedAsset(item);
++                const defaultButton = stopped
++                  ? {
++                      text: t('enterpriseHub.uninstall'),
++                      disabled: isBusy || !onUninstall,
++                      onClick: () => onUninstall?.(item.id),
++                    }
++                  : item.installed
+                   ? {
+                       text: t('agentManagement.actions.use'),
+                       className: 'agent-management-card-action--use',
+@@ -223,11 +234,13 @@ export function CatalogPage({
+                     className="agent-management-page-card agent-definition-card agent-management-catalog-card"
+                     testId="agent-card"
+                     variant={item.id}
+-                    onClick={() => onOpen(item.id)}
++                    onClick={() => { if (item.catalogStatus !== 'unassigned') onOpen(item.id); }}
+                     avatar={avatar}
+                     title={item.displayName}
+                     titleEnd={
+-                      scope === 'mine' && item.updateAvailable ? (
++                      scope === 'mine' && (stopped || item.catalogStatus === 'removed' || item.latestVersion) ? (
++                        <AssetStatusBadge status={item} />
++                      ) : scope === 'mine' && item.updateAvailable ? (
+                         <UpdateBadge label={t('agentManagement.states.newVersion')} />
+                       ) : undefined
+                     }
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCard.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCard.tsx
+index 1b0d4f4..2a9c32d 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCard.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCard.tsx
+@@ -1,6 +1,7 @@
+ import { useTranslation } from 'react-i18next';
+ import type { AgentGroupCatalogItem } from '../../features/agentManagement';
+ import { PageCard, type PageCardDefaultButton } from '../ui';
++import { AssetStatusBadge, isStoppedAsset } from '../EnterpriseHub';
+ 
+ type GroupCardProps = {
+   item: AgentGroupCatalogItem;
+@@ -8,16 +9,27 @@ type GroupCardProps = {
+   onOpen: (id: string) => void;
+   onUse: (id: string) => void;
+   onInstall: (id: string, displayName: string) => void;
++  /** 企业版已停止分配的专家团只能卸载。 */
++  onUninstall?: (id: string) => void;
+ };
+ 
+-export function GroupCard({ item, busy, onOpen, onUse, onInstall }: GroupCardProps) {
++export function GroupCard({ item, busy, onOpen, onUse, onInstall, onUninstall }: GroupCardProps) {
+   const { t } = useTranslation();
+-  const canUse = item.installed && item.capabilities.canUse;
++  const stopped = isStoppedAsset(item);
++  const canUse = item.installed && item.capabilities.canUse && !stopped;
+   const canInstall = !item.installed && item.capabilities.canInstall;
+   const description = item.description || t('agentManagement.unknownDescription');
+   const label = item.tags.length > 0 ? item.tags.map((tag) => tag.label) : undefined;
+   const avatar = { name: item.displayName, iconUrl: item.avatarUrl, testId: 'agent-management-group-card-avatar' };
+-  const defaultButton: PageCardDefaultButton | undefined = canUse
++  const defaultButton: PageCardDefaultButton | undefined = stopped && item.installed
++    ? {
++        text: t('enterpriseHub.uninstall'),
++        testId: 'agent-group-card-action',
++        variant: 'uninstall',
++        disabled: busy || !onUninstall,
++        onClick: () => onUninstall?.(item.id),
++      }
++    : canUse
+     ? {
+         text: t('agentManagement.group.actions.use'),
+         testId: 'agent-group-card-action',
+@@ -43,11 +55,12 @@ export function GroupCard({ item, busy, onOpen, onUse, onInstall }: GroupCardPro
+       testId={`agent-group-card-${item.id}`}
+       headerTestId="agent-group-card-open"
+       variant={item.id}
+-      onClick={() => onOpen(item.id)}
++      onClick={() => { if (item.catalogStatus !== 'unassigned') onOpen(item.id); }}
+       interactive
+       ariaLabel={t('agentManagement.group.card.open', { name: item.displayName })}
+       avatar={avatar}
+       title={item.displayName}
++      titleEnd={<AssetStatusBadge status={item} />}
+       label={label}
+       description={description}
+       defaultButton={defaultButton}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCatalogPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCatalogPage.tsx
+index 8a85627..10e56e8 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCatalogPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/GroupCatalogPage.tsx
+@@ -28,6 +28,7 @@ type GroupCatalogPageProps = {
+   onOpen: (id: string) => void;
+   onUse: (id: string) => void;
+   onInstall: (id: string, displayName: string) => void;
++  onUninstall?: (id: string) => void;
+   onCreate: () => void;
+ };
+ 
+@@ -46,6 +47,7 @@ export function GroupCatalogPage({
+   onOpen,
+   onUse,
+   onInstall,
++  onUninstall,
+   onCreate,
+ }: GroupCatalogPageProps) {
+   const { t } = useTranslation();
+@@ -192,6 +194,7 @@ export function GroupCatalogPage({
+                   onOpen={onOpen}
+                   onUse={onUse}
+                   onInstall={onInstall}
++                  onUninstall={onUninstall}
+                 />
+               ))}
+             </div>
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+index e6ed1fa..c9f477e 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+@@ -6,6 +6,7 @@ import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalog
+ import { ChevronDown } from 'lucide-react';
+ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
++import { EnterpriseSubmitLink } from '../EnterpriseHub';
+ import { CatalogPage } from './CatalogPage';
+ import { AgentEditor } from './AgentEditor';
+ import { DefinitionDetailPage } from './DefinitionDetailPage';
+@@ -504,12 +505,15 @@ export function AgentManagementPanel({
+           filter: equipmentListFilter('agent', 'mine'),
+           ...compatibilityOptions,
+           onPodStarting,
++          includeStopped: true,
+         }),
+       ]);
+       if (requestScope !== catalogScope()) return;
+       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
++      // Experts that are no longer assigned stay on the mine page only, never in pickers or chat.
++      const usableMine = mineCatalog.filter(item => item.catalogStatus !== 'unassigned');
+       const catalog = Array.from(
+-        new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
++        new Map([...usableMine, ...marketplaceCatalog].map(item => [item.id, item])).values(),
+       );
+       if (revision !== catalogRevisionRef.current) return;
+       withCatalogCache(catalog, cache);
+@@ -541,6 +545,7 @@ export function AgentManagementPanel({
+         filter: scope === 'catalog' ? 'builtin+hub' : 'local',
+         ...(scope === 'catalog' && !query ? { cache_mode: 'prefer_cache' } : {}),
+         ...(scope === 'catalog' && query ? { query } : {}),
++        ...(scope === 'mine' ? { includeStopped: true } : {}),
+       });
+       if (revision !== revisionRef.current) return;
+       if (scope === 'catalog') {
+@@ -1517,7 +1522,9 @@ export function AgentManagementPanel({
+       {(view === 'mine' || view === 'catalog' || view === 'teams') && (
+         <>
+         <div className="page-shell flex-none">
+-          <PageHeader title={t('agentManagement.title')} subtitle={t('agentManagement.subtitle')} />
++          <PageHeader title={t('agentManagement.title')} subtitle={t('agentManagement.subtitle')}>
++            {isEnterprise() ? <EnterpriseSubmitLink /> : null}
++          </PageHeader>
+           <div className="page-toolbar" data-testid="page-toolbar">
+             <Tabs
+               role="tablist"
+@@ -1667,6 +1674,7 @@ export function AgentManagementPanel({
+               onOpen={openGroupDetail}
+               onUse={handleUseGroup}
+               onInstall={handleInstallGroup}
++              onUninstall={requestUninstallGroup}
+               onCreate={openGroupCreate}
+             />
+           ) : (
+@@ -1696,6 +1704,7 @@ export function AgentManagementPanel({
+               onUse={handleUse}
+               onReconnect={handleReconnect}
+               onInstall={handleInstall}
++              onUninstall={requestUninstallAgent}
+               onCreate={openCreate}
+             />
+           )}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index 2e0296f..7defdb2 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -51,6 +51,7 @@ import {
+ import { useClickOutside } from './useClickOutside';
+ import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
+ import { PageToolbarSearch, PageHeader, CategoryTabs, Tabs, EmptyState } from '../ui';
++import { AssetStatusBadge, EnterpriseSubmitLink } from '../EnterpriseHub';
+ import { OfficeSuiteCard } from '../../features/officeAddins/OfficeSuite';
+ import {
+   isOfficeSuiteCategory,
+@@ -1005,7 +1006,9 @@ export function MarketplacePage({
+           subtitle={t('connectorMarket.subtitle')}
+           titleTestId="connector-market-marketplace-title"
+           subtitleTestId="connector-market-marketplace-subtitle"
+-        />
++        >
++          {enterpriseEdition ? <EnterpriseSubmitLink /> : null}
++        </PageHeader>
+ 
+         <div className="page-toolbar" data-testid="page-toolbar">
+           <div className="flex min-h-[34px] items-stretch">
+@@ -1290,6 +1293,13 @@ export function MarketplacePage({
+                     key={connector.id}
+                     title={connector.displayName}
+                     tags={isPreset ? [t('connectorMarket.filters.preset')] : undefined}
++                    titleEnd={enterpriseEdition ? (
++                      <AssetStatusBadge status={{
++                        updateAvailable: connector.hasUpdate,
++                        latestVersion: connector.latestVersion,
++                        catalogStatus: connector.catalogStatus,
++                      }} />
++                    ) : undefined}
+                     description={connector.description ?? ''}
+                     iconUrl={connector.icon ?? undefined}
+                     state={isPreset ? 'connected' : cs}
+@@ -1357,6 +1367,7 @@ export function MarketplacePage({
+                     key={`agent-${pkg.id}`}
+                     title={localizedText(pkg.displayName, i18n.language)}
+                     tags={tags}
++                    titleEnd={enterpriseEdition ? <AssetStatusBadge status={pkg} /> : undefined}
+                     description={localizedText(pkg.displayDescription, i18n.language)}
+                     iconUrl={pkg.avatar || undefined}
+                     state={pluginInstallingIds[pkg.id] ? 'connecting' : pluginInstalled ? 'connected' : 'idle'}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/EnterpriseHub.css b/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/EnterpriseHub.css
+new file mode 100644
+index 0000000..417567e
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/EnterpriseHub.css
+@@ -0,0 +1,32 @@
++.enterprise-asset-status {
++  display: inline-flex;
++  flex: 0 0 auto;
++  align-items: center;
++  padding: 0 6px;
++  border-radius: 999px;
++  font-size: 12px;
++  line-height: 18px;
++  white-space: nowrap;
++}
++
++.enterprise-asset-status--update {
++  color: var(--color-action-primary);
++  background: var(--color-action-primary-subtle);
++}
++
++.enterprise-asset-status--stopped {
++  color: var(--color-feedback-warning);
++  background: var(--color-feedback-warning-subtle);
++}
++
++.enterprise-asset-status--removed {
++  color: var(--color-text-secondary);
++  background: var(--color-surface-muted);
++}
++
++.enterprise-hub-submit {
++  display: inline-flex;
++  align-items: center;
++  text-decoration: none;
++  white-space: nowrap;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/index.tsx
+new file mode 100644
+index 0000000..e7ff4b2
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/index.tsx
+@@ -0,0 +1,68 @@
++import { useTranslation } from 'react-i18next';
++import './EnterpriseHub.css';
++
++export interface InstalledAssetStatus {
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  /** available: still in the catalog; removed: taken offline; unassigned: no longer assigned by the administrator. */
++  catalogStatus?: string;
++}
++
++/** 管理员已不再分配：安装保留，但不能使用，只能卸载。 */
++export function isStoppedAsset(status: InstalledAssetStatus): boolean {
++  return status.catalogStatus === 'unassigned';
++}
++
++/** 企业版“我的”列表：已停止分配、已下架或有新版本时显示，否则不渲染。 */
++export function AssetStatusBadge({ status }: { status: InstalledAssetStatus }) {
++  const { t } = useTranslation();
++  if (isStoppedAsset(status)) {
++    return (
++      <span className="enterprise-asset-status enterprise-asset-status--stopped" title={t('enterpriseHub.unassignedHint')}
++        data-testid="asset-status-stopped">
++        {t('enterpriseHub.stopped')}
++      </span>
++    );
++  }
++  if (status.catalogStatus === 'removed') {
++    return (
++      <span className="enterprise-asset-status enterprise-asset-status--removed" title={t('enterpriseHub.removedHint')}
++        data-testid="asset-status-removed">
++        {t('enterpriseHub.removed')}
++      </span>
++    );
++  }
++  if (!status.updateAvailable) return null;
++  return (
++    <span className="enterprise-asset-status enterprise-asset-status--update" title={t('enterpriseHub.updateHint')} data-testid="asset-status-update">
++      {status.latestVersion ? t('enterpriseHub.updateTo', { version: status.latestVersion }) : t('enterpriseHub.update')}
++    </span>
++  );
++}
++
++/** 部署注入的企业广场地址；未接入托管广场时为 null。 */
++export function enterpriseHubPublishUrl(): string | null {
++  const gallery = typeof document === 'undefined'
++    ? null
++    : document.querySelector<HTMLMetaElement>('meta[name="enterprise-gallery"]')?.content;
++  if (!gallery) return null;
++  try {
++    const url = new URL(gallery);
++    return url.protocol === 'http:' || url.protocol === 'https:' ? `${url.origin}/profile/publish` : null;
++  } catch {
++    return null;
++  }
++}
++
++/** 投稿到企业广场：在广场站点用 WorkSwarm 账号登录后发布，平台管理员审核后上架。 */
++export function EnterpriseSubmitLink({ className = 'btn secondary' }: { className?: string }) {
++  const { t } = useTranslation();
++  const url = enterpriseHubPublishUrl();
++  if (!url) return null;
++  return (
++    <a className={`${className} enterprise-hub-submit`} href={url} target="_blank" rel="noopener noreferrer"
++      title={t('enterpriseHub.submitHint')} data-testid="enterprise-hub-submit">
++      {t('enterpriseHub.submit')}
++    </a>
++  );
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+index ec7461f..ff6e21f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+@@ -72,6 +72,7 @@ import { DocToSkillModal } from './DocToSkillModal';
+ import { useSkillToasts } from './useSkillToasts';
+ import { useHubMarketplace, type MarketplaceSubView } from './useHubMarketplace';
+ import { isEnterprise } from '../../edition';
++import { AssetStatusBadge, EnterpriseSubmitLink, type InstalledAssetStatus } from '../EnterpriseHub';
+ import { useEnterpriseContext } from '../../services/enterpriseContext';
+ import { stageSkillZip } from '../../services/enterpriseSkillUpload';
+ import {
+@@ -397,6 +398,28 @@ export function SkillPanel({
+     await fetchSkills();
+   }, [fetchSkills]);
+ 
++  // 企业版“我的技能”：沿用技能源的更新检查，提醒新版本并标出已停止分配的技能。
++  const [skillStatuses, setSkillStatuses] = useState<Record<string, InstalledAssetStatus>>({});
++  useEffect(() => {
++    if (!enterpriseEdition || listState !== 'success') return;
++    let cancelled = false;
++    webRequest<{ items?: Array<{ name?: string; has_update?: boolean; latest_version?: string; remote_status?: string }> }>(
++      'skills.updates.check', {},
++    ).then((result) => {
++      if (cancelled) return;
++      const next: Record<string, InstalledAssetStatus> = {};
++      for (const item of result.items || []) {
++        if (!item.name) continue;
++        const catalogStatus = item.remote_status === 'removed'
++          ? 'removed'
++          : item.remote_status === 'no_access' ? 'unassigned' : 'available';
++        next[item.name] = { updateAvailable: item.has_update === true, latestVersion: item.latest_version, catalogStatus };
++      }
++      setSkillStatuses(next);
++    }).catch(() => undefined);
++    return () => { cancelled = true; };
++  }, [enterpriseEdition, listState]);
++
+   const {
+     hubSkills,
+     hubLoading,
+@@ -1826,7 +1849,12 @@ export function SkillPanel({
+               variant={listKey}
+               avatar={{ name: displayName }}
+               title={displayName}
+-              titleEnd={titleEndContent}
++              titleEnd={skillStatuses[skill.name] ? (
++                <>
++                  <AssetStatusBadge status={skillStatuses[skill.name]} />
++                  {titleEndContent}
++                </>
++              ) : titleEndContent}
+               label={labelTags}
+               actionSlot={actionContent}
+               description={skill.description || t('skills.noDescription')}
+@@ -1968,6 +1996,7 @@ export function SkillPanel({
+     // 固定区（header/toolbar）：page-shell 限宽 1400px 居中，与下方滚动列共用内容线
+     <div className="page-shell flex-none">
+       <PageHeader title={t('skills.title')} subtitle={t('skills.subtitle')}>
++        {enterpriseEdition ? <EnterpriseSubmitLink /> : null}
+         {/* 企业版技能源由管理端/企业技能源接入，不暴露个人版源管理入口 */}
+         {!enterpriseEdition && (
+           <button
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+index dc2c52e..8a413bb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+@@ -150,6 +150,9 @@ export function normalizeAgentGroupListItem(raw: RawAgentGroupListItem, locale:
+     tags: normalizeTags(raw.tags, locale),
+     avatarUrl: normalizeAvatarUrl(raw.avatar),
+     capabilities: normalizeGroupCapabilities(raw.capabilities, source, installed),
++    ...(raw.updateAvailable === true ? { updateAvailable: true } : {}),
++    ...(raw.latestVersion ? { latestVersion: raw.latestVersion } : {}),
++    ...(raw.catalogStatus ? { catalogStatus: raw.catalogStatus } : {}),
+   };
+ }
+ 
+@@ -181,6 +184,8 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
+     connectionState: normalizeAgentConnectionState(raw.connection_state),
+     ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
+     ...(typeof raw.updateAvailable === 'boolean' ? { updateAvailable: raw.updateAvailable } : {}),
++    ...(raw.latestVersion ? { latestVersion: raw.latestVersion } : {}),
++    ...(raw.catalogStatus ? { catalogStatus: raw.catalogStatus } : {}),
+     tags: normalizeTags(raw.tags, locale),
+     avatarUrl: raw.avatar ? raw.avatar : null,
+     ...(typeof raw.version === 'string' && raw.version ? { version: raw.version } : {}),
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
+index c366f70..df70257 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
+@@ -187,7 +187,8 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
+           ? await retryWhilePodStarting(loadCatalog, { onWaiting: options.onPodStarting })
+           : await loadCatalog();
+ 
+-        const items = (payload.templates || []).map((item) =>
++        const stopped = options.includeStopped && options.filter === 'mine' ? payload.stopped || [] : [];
++        const items = [...(payload.templates || []), ...stopped].map((item) =>
+           normalizeAgentTemplateListItem(item, getAgentManagementLocale()),
+         );
+         // Cached cards must not wait for remote details. Tag enrichment is an explicit optional operation.
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/groupClient.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/groupClient.ts
+index a5b5a98..a3c0139 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/groupClient.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/groupClient.ts
+@@ -57,8 +57,10 @@ export function createLiveAgentGroupManagementClient(): AgentGroupManagementClie
+           ...(options.cache_mode ? { cache_mode: options.cache_mode } : {}),
+           ...(options.query ? { query: options.query } : {}),
+         });
++        const stopped = options.includeStopped ? payload.stopped || [] : [];
+         return withCatalogCache(
+-          (payload.agentGroups || []).map((item) => normalizeAgentGroupListItem(item, getAgentManagementLocale())),
++          [...(payload.agentGroups || []), ...stopped]
++            .map((item) => normalizeAgentGroupListItem(item, getAgentManagementLocale())),
+           payload.cache,
+         );
+       } catch (error) {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+index 88837d6..697d74f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+@@ -60,6 +60,8 @@ export interface AgentCatalogListOptions {
+   query?: string;
+   /** 企业版列表遇到 Pod 冷启动时回调。个人版不会触发。 */
+   onPodStarting?: () => void;
++  /** 企业版“我的”页：附带已停止分配、仍保留安装的专家。其余入口不要传。 */
++  includeStopped?: boolean;
+ }
+ 
+ export interface SkillListOptions {
+@@ -88,6 +90,8 @@ export interface AgentGroupListOptions {
+   filter?: 'builtin' | 'builtin+hub' | 'local' | 'all';
+   cache_mode?: 'prefer_cache';
+   query?: string;
++  /** 企业版“我的”页：附带已停止分配、仍保留安装的专家团。其余入口不要传。 */
++  includeStopped?: boolean;
+ }
+ 
+ export interface AgentGroupManagementClient {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+index 1307a7e..4549848 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+@@ -17,6 +17,8 @@ export type RawAgentTemplateListItem = {
+   connection_state?: AgentConnectionState;
+   enabled?: boolean;
+   updateAvailable?: boolean;
++  latestVersion?: string;
++  catalogStatus?: string;
+   tags?: RawAgentTag[];
+   avatar?: string;
+   version?: string;
+@@ -86,6 +88,9 @@ export type RawAgentGroupListItem = {
+   skills?: RawAgentCapability[];
+   capabilities?: RawAgentGroupCapabilities;
+   version?: string;
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  catalogStatus?: string;
+   updatedAt?: string;
+   details?: string;
+   persona?: string;
+@@ -104,6 +109,8 @@ export type RawAgentGroupDetail = RawAgentGroupListItem & {
+ 
+ export type RawAgentGroupListPayload = {
+   agentGroups?: RawAgentGroupListItem[];
++  /** Enterprise mine list: installed expert teams the administrator no longer assigns. */
++  stopped?: RawAgentGroupListItem[];
+   cache?: import('../catalogCache').CatalogCacheMetadata;
+ };
+ 
+@@ -113,6 +120,8 @@ export type RawAgentGroupDetailPayload = {
+ 
+ export type RawAgentListPayload = {
+   templates?: RawAgentTemplateListItem[];
++  /** Enterprise mine list: installed experts the administrator no longer assigns. */
++  stopped?: RawAgentTemplateListItem[];
+ };
+ 
+ export type RawAgentDetailPayload = {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+index c441efb..9b1be75 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+@@ -18,6 +18,10 @@ export type AgentCatalogItem = {
+   connectionState: AgentConnectionState;
+   enabled?: boolean;
+   updateAvailable?: boolean;
++  /** Enterprise mine list: latest public version in the enterprise Hub. */
++  latestVersion?: string;
++  /** Enterprise mine list: available, removed (taken offline) or unassigned (no longer assigned). */
++  catalogStatus?: string;
+   tags: Array<{ id: string; label: string }>;
+   avatarUrl: string | null;
+   version?: string;
+@@ -83,6 +87,11 @@ export type AgentGroupCatalogItem = {
+   tags: Array<{ id: string; label: string }>;
+   avatarUrl: string | null;
+   capabilities: AgentGroupCapabilities;
++  /** Enterprise mine list: a newer public version exists in the enterprise Hub. */
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  /** Enterprise mine list: available, removed (taken offline) or unassigned (no longer assigned). */
++  catalogStatus?: string;
+ };
+ 
+ /**
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/viewModel.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/viewModel.ts
+index 8700787..1fefaa5 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/viewModel.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/viewModel.ts
+@@ -73,6 +73,8 @@ export function mergeAgentDetailWithCatalog(
+     connectionState: catalogItem.connectionState,
+     ...(catalogItem.enabled !== undefined ? { enabled: catalogItem.enabled } : {}),
+     ...(catalogItem.updateAvailable !== undefined ? { updateAvailable: catalogItem.updateAvailable } : {}),
++    ...(catalogItem.latestVersion ? { latestVersion: catalogItem.latestVersion } : {}),
++    ...(catalogItem.catalogStatus ? { catalogStatus: catalogItem.catalogStatus } : {}),
+     tags: detail.tags.length > 0 ? detail.tags : catalogItem.tags,
+     avatarUrl: detail.avatarUrl || catalogItem.avatarUrl,
+     ...(catalogItem.version ? { version: catalogItem.version } : {}),
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index 6afd255..a638093 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -9144,5 +9144,17 @@
+     "summary": {
+       "quotaExpand": "Requested quota {{size}}"
+     }
++  },
++  "enterpriseHub": {
++    "submit": "Submit to marketplace",
++    "submitHint": "Sign in to the enterprise marketplace with your WorkSwarm account to publish skills, plugins, connectors, experts or expert teams. Platform administrators review submissions before listing them.",
++    "update": "Update available",
++    "updateTo": "Update {{version}}",
++    "updateHint": "A newer version is available in the enterprise marketplace. Reinstall it there to update.",
++    "stopped": "No longer assigned",
++    "removed": "Removed",
++    "uninstall": "Uninstall",
++    "removedHint": "The enterprise marketplace has removed this resource, so it will receive no further updates. The installed copy is kept and can still be used or uninstalled.",
++    "unassignedHint": "Your administrator no longer assigns this resource. The installed copy is kept but cannot be used; you can uninstall it."
+   }
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index b96f0e4..96a736b 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -9143,5 +9143,17 @@
+     "summary": {
+       "quotaExpand": "申请配额 {{size}}"
+     }
++  },
++  "enterpriseHub": {
++    "submit": "投稿到企业广场",
++    "submitHint": "在企业广场用 WorkSwarm 账号登录后发布技能、插件、连接器、专家或专家团，平台管理员审核通过后上架",
++    "update": "有新版本",
++    "updateTo": "有新版本 {{version}}",
++    "updateHint": "企业广场有更新的版本，可在广场重新安装获取",
++    "stopped": "已停止分配",
++    "removed": "已下架",
++    "uninstall": "卸载",
++    "removedHint": "企业广场已下架该资源，之后不会再有更新。已安装的内容保留，可以继续使用或卸载",
++    "unassignedHint": "管理员已不再分配该资源。已安装的内容保留但不能使用，可以卸载"
+   }
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/connectorApi.ts b/jiuwenswarm/channels/web/frontend/src/services/connectorApi.ts
+index 871caa8..65d7505 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/connectorApi.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/connectorApi.ts
+@@ -49,6 +49,9 @@ interface RawConnectorSummary {
+   version_id?: string;
+   installedVersion?: string;
+   has_update?: boolean;
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  catalogStatus?: string;
+   tags?: string[];
+   update_time?: number;
+   editable?: boolean;
+@@ -110,7 +113,9 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
+       typeof raw.installedVersion === 'string' && raw.installedVersion.trim()
+         ? raw.installedVersion.trim()
+         : undefined,
+-    hasUpdate: raw.has_update === true,
++    hasUpdate: raw.has_update === true || raw.updateAvailable === true,
++    ...(raw.latestVersion ? { latestVersion: raw.latestVersion } : {}),
++    ...(raw.catalogStatus ? { catalogStatus: raw.catalogStatus } : {}),
+     tags: raw.tags ?? [],
+     updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
+     editable: raw.editable === true,
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+index 0b31627..b06f906 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+@@ -91,6 +91,9 @@ interface RawPluginPackageSummary {
+   connection_state?: PluginConnectionState;
+   version?: string;
+   installedVersion?: string;
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  catalogStatus?: string;
+   update_time?: number;
+   editable?: boolean;
+   publisher_name?: string;
+@@ -124,6 +127,9 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
+     connectionState: raw.connection_state ?? 'disconnected',
+     version: raw.version,
+     installedVersion: raw.installedVersion,
++    ...(raw.updateAvailable === true ? { updateAvailable: true } : {}),
++    ...(raw.latestVersion ? { latestVersion: raw.latestVersion } : {}),
++    ...(raw.catalogStatus ? { catalogStatus: raw.catalogStatus } : {}),
+     updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
+     editable: raw.editable === true,
+     publisherName: raw.publisher_name || undefined,
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/connector.ts b/jiuwenswarm/channels/web/frontend/src/types/connector.ts
+index d65988d..be13ee4 100644
+--- a/jiuwenswarm/channels/web/frontend/src/types/connector.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/connector.ts
+@@ -60,6 +60,10 @@ export interface ConnectorSummary {
+   installedVersion?: string;
+   /** True when installedVersion differs from version (enterprise SPI list). */
+   hasUpdate?: boolean;
++  /** Enterprise mine list: latest public version in the enterprise Hub. */
++  latestVersion?: string;
++  /** Enterprise mine list: available, or removed when the Hub no longer offers it. */
++  catalogStatus?: string;
+   tags?: string[];
+   /** Content update time (Unix ms) used by list sorting and detail display. */
+   updateTime?: number;
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+index cccab37..8e7d746 100644
+--- a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+@@ -51,6 +51,11 @@ export interface PluginPackageSummary {
+   connectionState: PluginConnectionState;
+   version?: string;
+   installedVersion?: string;
++  /** Enterprise mine list: a newer public version exists in the enterprise Hub. */
++  updateAvailable?: boolean;
++  latestVersion?: string;
++  /** Enterprise mine list: available, or removed when the Hub no longer offers it. */
++  catalogStatus?: string;
+   /** 内容更新时间（Unix ms），列表排序与详情展示用。 */
+   updateTime?: number;
+   /** 仅本地自定义包可编辑。 */

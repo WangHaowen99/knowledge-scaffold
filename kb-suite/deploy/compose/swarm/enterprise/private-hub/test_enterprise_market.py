@@ -81,6 +81,42 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
         self.headers['Origin'] = 'https://other.example.org'
         self.assertEqual((await self.submit()).status_code, 403)
 
+    async def test_catalog_rejects_unknown_filters(self):
+        with patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
+            for query in ({'kind': 'example-kind'}, {'review': 'approved'}):
+                response = await self.client.get('catalog', params=query, headers=self.headers)
+                self.assertEqual(response.status_code, 400, query)
+
+    async def test_catalog_filters_versions_and_keeps_overview_counts(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+        from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
+
+        engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
+        for model in (MarketAssetDB, MarketAssetVersionDB):
+            model.__table__.create(engine)
+        local = sessionmaker(bind=engine)
+        with local() as session:
+            for index, (kind, status) in enumerate((('skill', 'APPROVED'), ('agent-plugin', 'PENDING'),
+                                                    ('agent-plugin', 'APPROVED'))):
+                asset = f'example-asset-{index}'
+                session.add(MarketAssetDB(asset_id=asset, asset_type=kind, plugin_type=kind, name=asset,
+                                          display_name=asset, publisher_id='example', publisher_name='example',
+                                          visibility='public', public_latest_version='1.0.0'))
+                session.add(MarketAssetVersionDB(version_id=asset + '-v1', asset_id=asset, version='1.0.0',
+                                                 moderation_status=status))
+            session.commit()
+        with patch('plugins_market.core.database.SessionLocal', local), \
+                patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
+            for query, names in (({}, {0, 1, 2}), ({'kind': 'agent-plugin'}, {1, 2}), ({'review': 'pending'}, {1}),
+                                 ({'kind': 'skill', 'review': 'pending'}, set())):
+                response = await self.client.get('catalog', params=query, headers=self.headers)
+                self.assertEqual(response.status_code, 200, query)
+                data = response.json()['data'] if 'data' in response.json() else response.json()
+                self.assertEqual({item['name'] for item in data['items']}, {f'example-asset-{i}' for i in names}, query)
+                self.assertEqual((data['counts']['skill'], data['counts']['agent-plugin'], data['pending']), (1, 2, 1))
+
     async def test_manager_url_preserves_deployment_prefix(self):
         with patch.object(market, 'manager_url', 'https://manager.example.org/control'):
             self.assertEqual((await self.submit()).status_code, 200)
@@ -103,6 +139,8 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.json()['publish_result'], 'publish_success')
             submit.assert_awaited_once()
             self.assertEqual(submit.await_args.args, ('POST', '/api/v1/plugins'))
+            # The system channel publishes as the Hub system user, so the Manager operator goes into the notes.
+            self.assertIn('example', submit.await_args.kwargs['data']['version_desc'])
 
     async def test_plugin_preview(self):
         self.file = {'file': ('kit.zip', bundle(plugin=True))}

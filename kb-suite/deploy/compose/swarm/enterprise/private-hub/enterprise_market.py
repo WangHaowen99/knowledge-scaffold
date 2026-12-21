@@ -19,16 +19,17 @@ manager_url = os.environ['ENTERPRISE_MANAGER_URL'].rstrip('/')
 service_key = os.environ.get('SYSTEM_ADMIN_TOKEN') or secrets.token_urlsafe(48)
 os.environ['SYSTEM_ADMIN_TOKEN'] = service_key
 preview_key = secrets.token_bytes(32)
+system_user = os.environ.get('SYSTEM_ADMIN_USER', 'system_admin')
+# Browser address of the Hub site, shown in Manager as the place to review and manage submissions.
+hub_origin = os.environ.get('ENTERPRISE_HUB_ORIGIN', '').rstrip('/')
 base = '/api/v1/enterprise-market'
 limit = 32 * 1024 * 1024
 # System plugins stay out: they extend the shared AgentServer process itself.
 asset_types = ('skill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group', 'app')
 
 
-async def administrator(request: Request):
-    if request.method != 'GET' and request.headers.get('origin') != manager_origin:
-        raise HTTPException(403, '请从管理台提交')
-    authorization = request.headers.get('authorization', '')
+async def manager_identity(authorization):
+    """Ask Manager who holds this WorkSwarm token; Manager and User Web tokens are both accepted."""
     if not authorization.startswith('Bearer '):
         raise HTTPException(401, '请登录管理台')
     try:
@@ -43,9 +44,16 @@ async def administrator(request: Request):
     user = result.get('data') if isinstance(result, dict) else None
     if not isinstance(user, dict):
         raise HTTPException(503, '管理台授权响应异常')
-    valid_identity = result.get('code') == 200 and user.get('user_id')
-    platform_admin = user.get('manager_access') is True and user.get('is_platform_admin') is True
-    if not valid_identity or not platform_admin:
+    if result.get('code') != 200 or not user.get('user_id'):
+        raise HTTPException(403, '请重新登录管理台或检查权限')
+    return user
+
+
+async def administrator(request: Request):
+    if request.method != 'GET' and request.headers.get('origin') != manager_origin:
+        raise HTTPException(403, '请从管理台提交')
+    user = await manager_identity(request.headers.get('authorization', ''))
+    if user.get('manager_access') is not True or user.get('is_platform_admin') is not True:
         raise HTTPException(403, '仅平台管理员可以管理企业广场')
     return user['user_id']
 
@@ -65,20 +73,42 @@ async def hub_request(method, path, **kwargs):
 
 
 @app.get(f'{base}/catalog')
-async def catalog(actor=Depends(administrator)):
+async def catalog(kind: str = '', review: str = '', actor=Depends(administrator)):
+    """Overview for Manager: recent versions, moderation state and per-type counts. Hub stays the source of truth.
+
+    ``kind`` narrows the version list to one asset type and ``review=pending`` to versions awaiting review;
+    counts always cover the whole catalog so the overview cards stay stable while filtering.
+    """
+    if kind and kind not in asset_types:
+        raise HTTPException(400, '不支持的资源类型')
+    if review not in {'', 'pending'}:
+        raise HTTPException(400, '不支持的审核状态筛选')
     from plugins_market.core.database import SessionLocal
     from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
 
-    def list_entries():
+    def overview():
         with SessionLocal() as session:
             assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
                 MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
             ).filter(MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public')
-            return [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
-                         plugin_type=asset.plugin_type,
-                         version=version.version, publish_result=version.publish_result)
-                    for asset, version in assets.order_by(MarketAssetVersionDB.create_time.desc()).limit(200)]
-    return await run_in_threadpool(list_entries)
+            listed = assets
+            if kind:
+                listed = listed.filter(MarketAssetDB.plugin_type == kind)
+            if review:
+                listed = listed.filter(MarketAssetVersionDB.moderation_status == 'PENDING')
+            items = [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
+                          plugin_type=asset.plugin_type, version=version.version,
+                          publish_result=version.publish_result,
+                          moderation_status=(version.moderation_status or 'APPROVED').upper(),
+                          publisher=asset.publisher_name, official=asset.publisher_id == system_user)
+                     for asset, version in listed.order_by(MarketAssetVersionDB.create_time.desc()).limit(200)]
+            counts = dict.fromkeys(asset_types, 0)
+            for asset_type, latest in session.query(MarketAssetDB.plugin_type, MarketAssetDB.public_latest_version).filter(
+                    MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public'):
+                counts[asset_type] += 1 if latest else 0
+            pending = assets.filter(MarketAssetVersionDB.moderation_status == 'PENDING').count()
+        return dict(hub_url=hub_origin, counts=counts, pending=pending, items=items)
+    return await run_in_threadpool(overview)
 
 
 def listed_version(asset_id, version):
@@ -141,8 +171,10 @@ async def upload(action: str, actor=Depends(administrator), file: UploadFile = F
     wrapped, item = await run_in_threadpool(inspect_bundle, content, filename)
     if action == 'preview':
         return {**item, 'digest': proof}
+    # The system channel publishes as the Hub system user; keep the Manager operator in the version notes.
     data = await hub_request(
         'POST', '/api/v1/plugins', files={'file': (filename, wrapped, 'application/zip')},
+        data={'version_desc': f'管理台官方发布，操作人：{actor}'},
         headers={'X-System-Token': service_key, 'X-Checksum-SHA256': hashlib.sha256(wrapped).hexdigest()},
     )
     return {**item, 'plugin_id': data['plugin_id'], 'publish_result': data.get('publish_result')}

@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，共 70 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，企业广场登录投稿与更新提醒新增 2 份，共 72 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -65,6 +65,7 @@
 | `patches/swarm/0018-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 外部 MCP 需要平台用户身份 | Manager 模板委托、受限接收方、代理请求头、公钥入口、MCP 模板直查库与会话重连 | `test_mcp_delegated_identity.py` | 上游具备同等委托与隔离能力 |
 | `patches/swarm/0018-external-engine-session-context.patch` | 三方引擎 · 保留 | DeepAnalyze 等三方引擎只能读到租户技能目录，看不到当前专家、插件、连接器和模型 | 宿主 MCP `swarm_skills` 按原生引擎的范围扫描技能并分页列出，新增 `get_host_session_context` 返回会话装备和助手模型（不含地址与凭据），会话开始时写入概要提示 | `test_external_engine_context.py` | 上游为三方引擎提供与原生一致的会话上下文 |
 | `patches/swarm/0019-enterprise-plugin-market-guard.patch` | 企业插件广场 · 保留 | 插件广场在用户级路由上调用 `plugin_packages.list/show/install/uninstall`，会话被删除或归档后会被生命周期守卫拒绝 | 目录读取和用户级安装、卸载与连接器安装同样免查会话；显式指定任务或项目、以及其他写操作仍受守卫 | `test_plugin_market_routing.py` | 上游企业版插件广场走同等用户级路由例外 |
+| `patches/swarm/0020-enterprise-asset-status.patch` | 企业广场 · 保留 | 企业版“我的”列表不提示 Hub 资源的新版本，资源下线后无标记；专家包不再分配的专家和专家团被直接隐藏 | “我的”插件、连接器、专家、专家团列表标出最新版本和已下线状态；列表另带 `stopped` 字段返回停止分配但保留安装的专家和专家团，查询失败时不标记 | `test_enterprise_asset_status.py` | 上游提供 Hub 资源的统一更新与分配状态 |
 
 ### 用户端
 
@@ -86,6 +87,7 @@
 | `patches/0012-enterprise-frontend-html-preview-external-links.patch` | HTML 预览 · 保留 | 在 HTML 产物预览里点开外部链接时，新标签页沿用预览框架的沙箱，没有自己的源，无法带上内网 Cookie 或提交企业 SSO 登录表单 | 预览框架的沙箱和文档安全策略保持不变，由宿主页面校验后在新标签页打开跨源 http(s) 链接；浏览器拦截弹窗时显示手动打开的链接 | `npm run test:artifact-html-preview-external-links`、`npm run test:artifact-html-preview-sandbox`，在预览中点击链接和调用 `window.open` 的按钮 | 上游预览能在沙箱外打开外部链接，且不放宽预览框架的沙箱 |
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 | `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败；连接器广场只有一个目录源时不显示来源页签 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
+| `patches/0014-enterprise-frontend-asset-status.patch` | 企业广场 · 保留 | 用户不知道已安装的技能、插件、连接器、专家和专家团有新版本，也看不出哪些已下架或已停止分配；用户端没有向企业广场投稿的入口 | “我的”页五类资源显示“有新版本”或“已下架”（广场已删除该版本，已安装内容可继续使用）；专家和专家团撤销分配后显示“已停止分配”，只在“我的”页出现，不能使用，只能卸载；技能、扩展和专家页头增加“投稿到企业广场”，打开广场发布页 | 本地部署验收 | 上游提供企业广场投稿入口和统一的更新、分配状态 |
 
 ## agent-gateway
 
@@ -118,7 +120,7 @@
 | `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
-| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布、下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布，也看不到用户投稿和待审核数量 | 增加可选同源“企业广场”页：上架数量与待审核概览（点击卡片按类型或待审核筛选版本列表）、打开广场、官方快捷发布（预检后经系统通道发布并记录操作人）和下线，支持技能、插件、连接器、专家、专家团和应用 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
 | `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留，界面已隐藏 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 | `patches/manager-web/0005-manager-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 管理员需要显式控制身份委托 | 新开关、接收方校验、隐藏旧员工令牌界面并保留已有值 | `mcpTemplateForm.test.mjs`、`test_mcp_template_custom_config.py` | 上游具备同等模板能力 |
 

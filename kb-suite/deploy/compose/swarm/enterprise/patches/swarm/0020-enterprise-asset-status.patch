@@ -1,0 +1,259 @@
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+index 6167fe3..17eba0b 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+@@ -753,6 +753,9 @@ class ManagementRequests:
+                 payload: dict[str, Any] = {"agentGroups": cards}
+                 if hasattr(cards, "cache"):
+                     payload["cache"] = cards.cache
++                if params.get("filter") in {"mine", "local"}:
++                    # Kept installs the expert packages no longer assign; only the mine page shows them.
++                    payload["stopped"] = await package_manager.list_stopped_hub_packages("agent_group")
+             elif method == ReqMethod.AGENT_GROUPS_SHOW:
+                 group = await package_manager.show_agent_group_with_hub(str(name or ""))
+                 if group is None:
+@@ -788,6 +791,8 @@ class ManagementRequests:
+                 payload = {"templates": cards}
+                 if hasattr(cards, "cache"):
+                     payload["cache"] = cards.cache
++                if params.get("filter") in {"mine", "local"}:
++                    payload["stopped"] = await package_manager.list_stopped_hub_packages("agent_template")
+             elif method == ReqMethod.AGENT_TEMPLATES_SHOW:
+                 card = await package_manager.show_agent_template_with_hub(
+                     str(name or "")
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+index e8299b1..8dba2ce 100644
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -2967,12 +2967,11 @@ async def _list_equipment_with_hub(
+ 
+     source_filter = params.get("filter") if isinstance(params, dict) else None
+     if source_filter in {"local", "mine"}:
+-        return _finalize_equipment_list(
+-            _apply_list_source_filter(
+-                list(cards_by_id.values()), params, package_kind=kind
+-            ),
+-            params,
++        mine = _apply_list_source_filter(
++            list(cards_by_id.values()), params, package_kind=kind
+         )
++        await _annotate_enterprise_installed(hub_asset_kind, mine, hub_port)
++        return _finalize_equipment_list(mine, params)
+ 
+     query = str((params or {}).get("query") or "").strip()
+     if query:
+@@ -3183,28 +3182,30 @@ def list_agent_groups(params: dict | None = None) -> list[dict]:
+     return _apply_list_source_filter(cards, params)
+ 
+ 
++def _agent_group_cards_by_id() -> dict[str, dict]:
++    by_id: dict[str, dict] = {}
++    for card in list_agent_groups(None):
++        package_id = card["id"]
++        record = hub_install_state_store(_AGENT_GROUP_KIND).get_by_package_id(package_id)
++        if record is not None and record.kind == "agent_group":
++            card = {**card, "id": record.asset_id, "name": package_id, "source": "hub",
++                    "installedVersion": record.version}
++        by_id[card["id"]] = card
++    return by_id
++
++
+ async def list_agent_groups_with_hub(
+     params: dict | None = None, *, hub_port: HubAssetPort | None = None
+ ) -> list[dict]:
+     """Combine local groups with the separately typed Hub group catalog."""
+     if not _agent_group_catalog_bound():
+         return []
+-    cards = list_agent_groups(None)
+-    by_id: dict[str, dict] = {}
+-    for card in cards:
+-        package_id = card["id"]
+-        record = hub_install_state_store(_AGENT_GROUP_KIND).get_by_package_id(package_id)
+-        if record is not None and record.kind == "agent_group":
+-            card = {**card, "id": record.asset_id, "name": package_id, "source": "hub"}
+-        by_id[card["id"]] = card
++    by_id = _agent_group_cards_by_id()
+     source_filter = params.get("filter") if isinstance(params, dict) else None
+     if source_filter in {"local", "mine"}:
+-        return _omit_enterprise_hidden_cards(
+-            _filter_allowed_cards(
+-                "agent_group",
+-                _apply_list_source_filter(list(by_id.values()), params),
+-            )
+-        )
++        mine = _apply_list_source_filter(list(by_id.values()), params)
++        await _annotate_enterprise_installed("agent_group", mine, hub_port)
++        return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_group", mine))
+ 
+     query = str((params or {}).get("query") or "").strip()
+     if query:
+@@ -3283,6 +3284,46 @@ async def list_agent_groups_with_hub(
+     return _omit_enterprise_hidden_cards(_filter_allowed_cards("agent_group", result))
+ 
+ 
++async def _annotate_enterprise_installed(
++    hub_kind: str, cards: list[dict], hub_port: HubAssetPort | None = None
++) -> None:
++    """企业版“我的”列表：标出 Hub 安装资源的新版本和已下线状态。"""
++    from jiuwenswarm.enterprise.edition import is_enterprise
++
++    if not is_enterprise():
++        return
++    from jiuwenswarm.server.runtime.marketplace.install_status import annotate_installed
++
++    await annotate_installed(hub_kind, cards, port=hub_port)
++
++
++async def list_stopped_hub_packages(kind: str) -> list[dict]:
++    """企业版：已从 Hub 安装、但当前专家包不再分配的专家或专家团。
++
++    安装保留不删，只供“我的”页标记为已停止分配；这些卡片不可使用，也不进入对话选择。
++    """
++    from jiuwenswarm.enterprise.edition import is_enterprise
++
++    if not is_enterprise():
++        return []
++    if kind == "agent_template":
++        cards = await _list_equipment_with_hub(_AGENT_TEMPLATE_KIND, {"filter": "mine"})
++    else:
++        if not _agent_group_catalog_bound():
++            return []
++        cards = _apply_list_source_filter(list(_agent_group_cards_by_id().values()), {"filter": "mine"})
++    stopped = []
++    for card in cards:
++        card_id = str(card.get("id") or "")
++        if card.get("source") != "hub" or not card_id or _package_allowed(kind, card_id):
++            continue
++        capabilities = dict(card.get("capabilities") or {})
++        capabilities.update(canUse=False, canInstall=False, canPublish=False, canEdit=False)
++        stopped.append({**card, "catalogStatus": "unassigned", "updateAvailable": False,
++                        "capabilities": capabilities})
++    return stopped
++
++
+ def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
+     """企业版不展示依赖外部连接器的 Hub 包。保留 Hub 缓存标记。"""
+     from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+diff --git a/jiuwenswarm/server/runtime/marketplace/install_status.py b/jiuwenswarm/server/runtime/marketplace/install_status.py
+new file mode 100644
+index 0000000..9466f9e
+--- /dev/null
++++ b/jiuwenswarm/server/runtime/marketplace/install_status.py
+@@ -0,0 +1,102 @@
++"""Update and catalog status for assets the user installed from the Hub.
++
++Enterprise "mine" lists call this to remind users of newer versions and to mark assets that the
++catalog no longer offers. Installed packages are never removed here. Lookups are read-only and
++best effort: when the Hub cannot be reached the cards are returned unmarked.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import logging
++import time
++from typing import Any
++
++logger = logging.getLogger(__name__)
++
++_TTL_SECONDS = 60
++_TOTAL_TIMEOUT_SECONDS = 6
++_MAX_LOOKUPS = 64
++_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
++
++
++def is_newer(latest: str, installed: str) -> bool:
++    latest, installed = str(latest or "").strip(), str(installed or "").strip()
++    if not latest or not installed or latest == installed:
++        return False
++    try:
++        from packaging.version import InvalidVersion, Version
++
++        try:
++            return Version(latest) > Version(installed)
++        except InvalidVersion:
++            return True
++    except ImportError:
++        return True
++
++
++async def _latest_public_version(port: Any, kind: str, asset_id: str) -> str | None:
++    """Return the latest public version, or None when the catalog no longer has the asset."""
++    from .hub_asset_port import HubAssetQuery
++    from .hub_asset_type_adapter import get_hub_asset_type_contract
++    from .hub_client import HubNotFoundError
++
++    key = (str(getattr(port, "base_url", "") or ""), kind, asset_id)
++    cached = _cache.get(key)
++    if cached and cached[0] > time.monotonic():
++        return cached[1]
++    try:
++        if hasattr(port, "get_plugin"):
++            item = await port.get_plugin(
++                asset_id, plugin_type=get_hub_asset_type_contract(kind).hub_plugin_type
++            )
++            latest = str(getattr(item, "public_latest_version", "") or "").strip() or None
++        else:
++            latest = (await port.query_asset(HubAssetQuery(kind=kind, asset_id=asset_id))).version or None
++    except HubNotFoundError:
++        latest = None
++    _cache[key] = (time.monotonic() + _TTL_SECONDS, latest)
++    return latest
++
++
++async def annotate_installed(
++    kind: str,
++    cards: list[dict],
++    *,
++    port: Any = None,
++    installed_key: str = "installedVersion",
++) -> list[dict]:
++    """Add ``latestVersion``, ``updateAvailable`` and ``catalogStatus`` to Hub-installed cards."""
++    targets = [
++        card for card in cards
++        if card.get("source") == "hub" and str(card.get(installed_key) or "").strip() and card.get("id")
++    ][:_MAX_LOOKUPS]
++    if not targets:
++        return cards
++    if port is None:
++        from .hub_asset_port import create_package_hub_port
++
++        port = create_package_hub_port(kind)
++
++    async def mark(card: dict) -> None:
++        try:
++            latest = await _latest_public_version(port, kind, str(card["id"]))
++        except Exception:  # noqa: BLE001 -- an unreachable Hub leaves the card unmarked
++            logger.debug("Hub status lookup failed: kind=%s", kind, exc_info=True)
++            return
++        if latest is None:
++            card.update(catalogStatus="removed", updateAvailable=False)
++            return
++        card.update(
++            catalogStatus="available",
++            latestVersion=latest,
++            updateAvailable=is_newer(latest, str(card.get(installed_key))),
++        )
++
++    try:
++        await asyncio.wait_for(
++            asyncio.gather(*(mark(card) for card in targets)), _TOTAL_TIMEOUT_SECONDS
++        )
++    except asyncio.TimeoutError:
++        logger.warning("Hub status lookup timed out: kind=%s", kind)
++    return cards
+diff --git a/jiuwenswarm/server/runtime/mcp/marketplace.py b/jiuwenswarm/server/runtime/mcp/marketplace.py
+index 1b179e2..80e09d8 100644
+--- a/jiuwenswarm/server/runtime/mcp/marketplace.py
++++ b/jiuwenswarm/server/runtime/mcp/marketplace.py
+@@ -749,6 +749,10 @@ async def list_mcps_from_enterprise(
+     normalized_filter = str(mcp_filter or "").strip().lower()
+     if normalized_filter == "local":
+         cards = _build_enterprise_local_mcp_marketplace_cards()
++        from jiuwenswarm.server.runtime.marketplace.install_status import annotate_installed
++
++        # Remind users of newer connector versions and mark ones the catalog no longer offers.
++        await annotate_installed("mcp", cards)
+         preset_entities = await _load_enterprise_preset_mcp_entities(request)
+         merged = _merge_enterprise_preset_cards(cards, preset_entities)
+         return CatalogResult(merged)
