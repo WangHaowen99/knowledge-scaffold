@@ -106,7 +106,7 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                                           display_name=asset, publisher_id='example', publisher_name='example',
                                           visibility='public', public_latest_version='' if status == 'PENDING' else '1.0.0'))
                 session.add(MarketAssetVersionDB(version_id=asset + '-v1', asset_id=asset, version='1.0.0',
-                                                 moderation_status=status))
+                                                 moderation_status=status, create_time=1700000000000 + index))
             session.add(MarketAssetVersionDB(version_id='older', asset_id='example-asset-2', version='0.9.0',
                                              moderation_status='APPROVED'))
             session.commit()
@@ -125,6 +125,10 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data['version_counts']['agent-plugin'], 3)
                 self.assertEqual(data['version_counts']['agent-group'], 0)
                 self.assertEqual(data['total'], len(data['items']))
+                if query == {'review': 'pending'}:
+                    submission, = data['items']
+                    self.assertEqual(submission['submitted_at_ms'], 1700000000001)
+                    self.assertEqual(submission['version_id'], 'example-asset-1-v1')
             versions = set()
             for page in (1, 2):
                 response = await self.client.get('catalog', headers=self.headers, params={

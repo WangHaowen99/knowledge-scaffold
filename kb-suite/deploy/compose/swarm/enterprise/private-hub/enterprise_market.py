@@ -105,6 +105,7 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
             versions = listed.order_by(MarketAssetVersionDB.create_time.desc(), MarketAssetVersionDB.version_id.desc())
             items = [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
                           plugin_type=asset.plugin_type, version=version.version, version_id=version.version_id,
+                          submitted_at_ms=version.create_time,
                           publish_result=version.publish_result,
                           moderation_status=(version.moderation_status or 'APPROVED').upper(),
                           publisher=asset.publisher_name, official=asset.publisher_id == system_user)

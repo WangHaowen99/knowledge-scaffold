@@ -81,8 +81,8 @@ new file mode 100644
 index 0000000..200f286
 --- /dev/null
 +++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
-@@ -0,0 +1,344 @@
-+import { useEffect, useState, type ReactNode } from 'react';
+@@ -0,0 +1,325 @@
++import { useState, type ReactNode } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import { ConfirmDialog } from '../../components/ConfirmDialog';
 +import { Modal } from '../../components/Modal';
@@ -94,6 +94,7 @@ index 0000000..200f286
 +type Asset = {
 +  asset_id: string;
 +  version_id: string;
++  submitted_at_ms: number | null;
 +  name: string;
 +  display_name: string;
 +  plugin_type: string;
@@ -161,27 +162,23 @@ index 0000000..200f286
 +  </div>;
 +}
 +
-+type Decision = { item: Asset; action: 'approve' | 'reject' };
++export async function pendingSubmissions() {
++  const submissions = new Map<string, Asset>();
++  for (let page = 1; ; page++) {
++    const data = await enterpriseMarket<Overview>(catalogPath({ review: 'pending' }, page));
++    for (const item of data.items) submissions.set(item.version_id, item);
++    if (!data.items.length || page * data.page_size >= data.total) return [...submissions.values()];
++  }
++}
 +
-+export function MarketApprovals({ refresh, search }: { refresh: number; search: string }) {
++export function SubmissionActions({ item, reload }: { item: Asset; reload: () => Promise<void> }) {
 +  const { t } = useTranslation();
-+  const [page, setPage] = useState(1);
-+  const [decision, setDecision] = useState<Decision>();
++  const [action, setAction] = useState<'approve' | 'reject'>();
 +  const [reason, setReason] = useState('');
 +  const [saving, setSaving] = useState(false);
-+  const { data, error, reload } = useAsync(() => enterpriseMarket<Overview>(catalogPath({ review: 'pending' }, page)), [page, refresh]);
-+  useEffect(() => {
-+    const update = () => void reload();
-+    window.addEventListener('focus', update);
-+    return () => window.removeEventListener('focus', update);
-+  }, [reload]);
-+  useEffect(() => {
-+    if (data && page > 1 && !data.items.length) setPage(Math.max(1, Math.ceil(data.total / data.page_size)));
-+  }, [data, page]);
 +
 +  async function decide() {
-+    if (!decision || saving) return;
-+    const { item, action } = decision;
++    if (!action || saving) return;
 +    const body = new FormData();
 +    body.set('version', item.version);
 +    body.set('version_id', item.version_id);
@@ -191,7 +188,7 @@ index 0000000..200f286
 +    try {
 +      await enterpriseMarket(`assets/${encodeURIComponent(item.asset_id)}/moderation`, body);
 +      toast('success', t(action === 'approve' ? 'approvals.approved' : 'approvals.rejected'));
-+      setDecision(undefined);
++      setAction(undefined);
 +    } catch (failure) {
 +      toast('danger', failure instanceof Error ? failure.message : t('enterpriseMarket.error'));
 +    } finally {
@@ -201,39 +198,23 @@ index 0000000..200f286
 +    }
 +  }
 +
-+  if (error) return <div role="alert" className="text-danger">{t('enterpriseMarket.queue')}: {error}</div>;
-+  if (!data?.pending) return null;
-+  const rows = data.items.filter(item => [item.display_name, item.name, item.publisher, item.version].some(
-+    value => value?.toLowerCase().includes(search.trim().toLowerCase())));
-+  return <section className="card overflow-x-auto" data-testid="enterprise-market-approvals">
-+    <strong>{t('enterpriseMarket.queue')} · {data.pending}</strong>
-+    <table className="table w-full"><thead><tr>
-+      {['name', 'type', 'version', 'publisher', 'review', 'actions'].map(key => <th key={key}>{t('enterpriseMarket.' + key)}</th>)}
-+    </tr></thead><tbody>{rows.map(item => <tr key={item.asset_id + ':' + item.version}>
-+      <td>{item.display_name}<div className="text-xs text-muted">{item.name}</div></td>
-+      <td>{t('enterpriseMarket.types.' + item.plugin_type)}</td><td>{item.version}</td><td>{item.publisher}</td>
-+      <td>{t('enterpriseMarket.pending')}</td>
-+      <td><div className="flex gap-2 whitespace-nowrap">
-+        {(['approve', 'reject'] as const).map(action => (
-+          <button key={action} type="button" className={action === 'approve' ? 'btn primary sm' : 'btn danger sm'}
-+            disabled={saving} onClick={() => { setReason(''); setDecision({ item, action }); }}>
-+            {t('approvals.' + action)}
-+          </button>
-+        ))}
-+      </div></td>
-+    </tr>)}</tbody></table>
-+    {!rows.length && <p>{t('enterpriseMarket.filterEmpty')}</p>}
-+    <Pages data={data} change={setPage} />
-+    {decision && <Modal open title={t('approvals.sectionDecision')} onClose={() => { if (!saving) setDecision(undefined); }}
++  return <div className="flex gap-2">
++    {(['approve', 'reject'] as const).map(choice => (
++      <button key={choice} type="button" className={choice === 'approve' ? 'btn primary sm' : 'btn danger sm'}
++        disabled={saving} onClick={() => { setReason(''); setAction(choice); }}>
++        {t('approvals.' + choice)}
++      </button>
++    ))}
++    {action && <Modal open title={t('approvals.sectionDecision')} onClose={() => { if (!saving) setAction(undefined); }}
 +      footer={<>
-+        <button className="btn ghost" disabled={saving} onClick={() => setDecision(undefined)}>{t('common.cancel')}</button>
-+        <button className={decision.action === 'approve' ? 'btn primary' : 'btn danger'}
-+          disabled={saving || (decision.action === 'reject' && !reason.trim())} onClick={() => void decide()}>
-+          {saving ? t('enterpriseMarket.working') : t('enterpriseMarket.confirm' + (decision.action === 'approve' ? 'Approve' : 'Reject'))}
++        <button className="btn ghost" disabled={saving} onClick={() => setAction(undefined)}>{t('common.cancel')}</button>
++        <button className={action === 'approve' ? 'btn primary' : 'btn danger'}
++          disabled={saving || (action === 'reject' && !reason.trim())} onClick={() => void decide()}>
++          {saving ? t('enterpriseMarket.working') : t(action === 'approve' ? 'enterpriseMarket.confirmApprove' : 'enterpriseMarket.confirmReject')}
 +        </button>
 +      </>}>
-+      <p className="break-all text-sm">{decision.item.display_name} · {decision.item.name} · {decision.item.version}</p>
-+      {decision.action === 'approve' ? <p className="mt-3 text-sm">{t('enterpriseMarket.approveHint')}</p> : (
++      <p className="break-all text-sm">{item.display_name} · {item.name} · {item.version}</p>
++      {action === 'approve' ? <p className="mt-3 text-sm">{t('enterpriseMarket.approveHint')}</p> : (
 +        <label className="mt-3 block">
 +          <span className="field-label">{t('enterpriseMarket.rejectReason')}</span>
 +          <textarea className="input w-full min-h-24" required maxLength={1024} disabled={saving}
@@ -241,7 +222,7 @@ index 0000000..200f286
 +        </label>
 +      )}
 +    </Modal>}
-+  </section>;
++  </div>;
 +}
 +
 +export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: ReactNode }) {
@@ -430,7 +411,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 index 54cca15..b215fe1 100644
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -2515,6 +2515,70 @@
+@@ -2515,6 +2515,71 @@
      "sourcesHint": "连接器源保存在源配置表（kind=connector）；请在 Agent 模板引用 source_config 槽位。",
      "newSource": "新建连接器源配置"
    },
@@ -474,7 +455,8 @@ index 54cca15..b215fe1 100644
 +    "overviewHint": "点击卡片按版本筛选，包含历史版本和待审核投稿。同一资源有多个版本时，已上架资源数只计一次。专家和专家团上架后，还需通过专家包分配给助手。",
 +    "versions": "个版本",
 +    "listed": "已上架 {{count}} 个资源",
-+    "queue": "企业广场待审核",
++    "submission": "企业广场投稿",
++    "approvalNote": "企业广场投稿通过后会直接上架，驳回时请填写原因。配额等申请的生效结果请在审批详情中查看。",
 +    "decide": "审批",
 +    "confirmApprove": "确认通过",
 +    "confirmReject": "确认驳回",
@@ -505,7 +487,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 index 553e283..f7df045 100644
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -2514,6 +2514,70 @@
+@@ -2514,6 +2514,71 @@
      "sourcesHint": "Connector sources live in source_config_template (kind=connector). Reference them from the Agent template source_config slot.",
      "newSource": "New connector source config"
    },
@@ -549,7 +531,8 @@ index 553e283..f7df045 100644
 +    "overviewHint": "Filter by version, including older versions and pending submissions. Listed resources are counted once. Experts and teams must also be assigned to assistants through expert packages.",
 +    "versions": "versions",
 +    "listed": "{{count}} listed resources",
-+    "queue": "Marketplace submissions pending review",
++    "submission": "Marketplace submission",
++    "approvalNote": "Approved submissions are listed immediately. Rejections require a reason. For quota requests, check the approval details for the final result.",
 +    "decide": "Review",
 +    "confirmApprove": "Confirm approval",
 +    "confirmReject": "Confirm rejection",
@@ -633,61 +616,237 @@ diff --git a/applications/manager/manager_web/src/pages/approval/ApprovalPage.ts
 index b1ac147..4ac8d26 100644
 --- a/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx
 +++ b/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx
-@@ -11,7 +11,9 @@
+@@ -1,4 +1,4 @@
+-import { useMemo, useState } from 'react';
++import { useEffect, useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { Empty } from '../../components/Empty';
+ import { ListSearchInput } from '../../components/ListSearchInput';
+@@ -11,14 +11,18 @@
  import { useAsync } from '../../hooks/useAsync';
  import { useListSearch } from '../../hooks/useListSearch';
  import { useRouter } from '../../router';
 -import { ApprovalApi, type ApprovalOrder, type ApprovalSkillUploadApplyData } from '../../services/api';
 +import { useAuth } from '../../auth/AuthContext';
-+import { MarketApprovals } from '../templates/EnterpriseMarket';
++import { pendingSubmissions, SubmissionActions } from '../templates/EnterpriseMarket';
 +import { ApprovalApi, canManageMarket, hasPermission, type ApprovalOrder, type ApprovalSkillUploadApplyData } from '../../services/api';
  import { formatTime } from '../../utils/format';
  import { WorkspaceNote } from '../../components/WorkspaceNote';
++import './ApprovalPage.css';
  
-@@ -48,6 +50,8 @@
+ function approvalTypeLabel(
+   t: ReturnType<typeof useTranslation>['t'],
+   businessType: string,
+ ): string {
++  if (businessType === 'market_submission') return t('enterpriseMarket.submission');
+   if (businessType === 'workspace_quota_expand') {
+     return t('approvals.types.workspace_quota_expand');
+   }
+@@ -48,6 +52,8 @@
  
  export function ApprovalPage() {
    const { t } = useTranslation();
 +  const { user } = useAuth();
-+  const [marketRefresh, setMarketRefresh] = useState(0);
++  const includeMarket = canManageMarket(user);
    const { navigate } = useRouter();
    const { searchInput, setSearchInput, searchQuery } = useListSearch();
    const [businessType, setBusinessType] = useState('');
-@@ -119,10 +123,11 @@
+@@ -58,7 +64,33 @@
+     () => ApprovalApi.list({ view: 'todo', search: searchQuery }),
+     [searchQuery],
+   );
+-  const allItems = data?.items ?? [];
++  const market = useAsync(() => includeMarket ? pendingSubmissions() : Promise.resolve([]), [includeMarket]);
++  const reloadMarket = market.reload;
++  useEffect(() => {
++    if (!includeMarket) return;
++    const update = () => void reloadMarket();
++    window.addEventListener('focus', update);
++    return () => window.removeEventListener('focus', update);
++  }, [includeMarket, reloadMarket]);
++
++  const allItems = useMemo(() => {
++    const orders = data?.items ?? [];
++    if (!includeMarket || !market.data?.length) return orders;
++    const query = searchQuery?.toLowerCase();
++    const submissions = market.data.map(item => ({
++      submission: item,
++      business_type: 'market_submission',
++      order_num: 'HUB-' + item.version_id,
++      title: `${item.display_name || item.name} · ${item.version}`,
++      reason: `${t('enterpriseMarket.types.' + item.plugin_type)} · ${item.name}`,
++      applicant_id: item.publisher || '—',
++      approver_id: null,
++      status: 'pending' as const,
++      created_at: item.submitted_at_ms == null ? null : new Date(item.submitted_at_ms).toISOString(),
++    })).filter(order => !query || [order.order_num, order.title, order.reason, order.applicant_id,
++      t('enterpriseMarket.submission')].some(value => value.toLowerCase().includes(query)));
++    return [...orders, ...submissions];
++  }, [data, market.data, includeMarket, searchQuery, t]);
+ 
+   const businessTypeOptions = useMemo(() => [
+     { value: '', label: t('common.all') },
+@@ -93,13 +125,13 @@
+       if (status && order.status !== status) return false;
+       return true;
+     });
+-    if (!createdAtSort) return filtered;
++    if (!createdAtSort && !market.data?.length) return filtered;
+     return [...filtered].sort((left, right) => {
+       const leftTime = left.created_at ? Date.parse(left.created_at) : 0;
+       const rightTime = right.created_at ? Date.parse(right.created_at) : 0;
+       return createdAtSort === 'asc' ? leftTime - rightTime : rightTime - leftTime;
+     });
+-  }, [allItems, applicant, businessType, createdAtSort, status]);
++  }, [allItems, applicant, businessType, createdAtSort, status, market.data]);
+ 
+   return (
+     <div className="manager-page flex min-w-0 flex-col gap-4">
+@@ -119,16 +151,16 @@
              placeholder={t('approvals.searchPlaceholder')}
              className="basis-full sm:basis-auto"
            />
 -          <button className="btn sm" onClick={() => void reload()}>{t('common.refresh')}</button>
-+          <button className="btn sm" onClick={() => { setMarketRefresh(value => value + 1); void reload(); }}>{t('common.refresh')}</button>
++          <button className="btn sm" onClick={() => { void reload(); void reloadMarket(); }}>{t('common.refresh')}</button>
          </div>
        </div>
  
-+      {canManageMarket(user) && <MarketApprovals search={searchQuery ?? ''} refresh={marketRefresh} />}
++      {error && <div role="alert" className="text-sm text-danger">{t('errors.loadFailed', { detail: error })}</div>}
++      {includeMarket && market.error && <div role="alert" className="text-sm text-danger">{t('enterpriseMarket.submission')}: {market.error}</div>}
        <div className="flex w-full min-w-0 shrink-0 flex-col gap-4">
-         <div className="card !p-0">
-           {loading ? (
-@@ -176,6 +181,8 @@
+-        <div className="card !p-0">
+-          {loading ? (
++        <div className="card !p-0 approval-list">
++          {loading || (includeMarket && market.loading && !market.data) ? (
+             <div className="p-4 text-sm text-muted">{t('common.loading')}</div>
+-          ) : error ? (
+-            <div className="p-4 text-sm text-danger">{t('errors.loadFailed', { detail: error })}</div>
+           ) : (
+             <div className="overflow-x-auto">
+               <table className="table w-max min-w-full">
+@@ -176,39 +208,44 @@
                    {items.length === 0 ? (
                      <tr><td colSpan={8}><Empty text={t('common.empty')} /></td></tr>
                    ) : items.map((order) => {
++                    const submission = 'submission' in order ? order.submission : null;
 +                    const canDecide = order.status === 'pending' && hasPermission(user, 'approval:act')
 +                      && order.applicant_id !== user?.user_id && (!order.approver_id || order.approver_id === user?.user_id);
                      const reason = (order.reason || '').trim() || '—';
                      const title = approvalTitle(t, order) || '—';
                      return (
-@@ -204,10 +211,10 @@
+-                      <tr key={order.order_num}>
++                      <tr key={order.order_num} data-testid={submission ? 'market-submission' : undefined}>
+                         <td className="whitespace-nowrap">
+                           <span className="badge">{approvalTypeLabel(t, order.business_type)}</span>
+                         </td>
+-                        <td className="mono text-[11px] text-muted min-w-[16rem] max-w-[22rem] break-all select-all">
++                        <td className="mono text-[11px] text-muted min-w-[16rem] max-w-[22rem] break-all select-all" data-label={t('approvals.orderNum')}>
+                           {order.order_num}
+                         </td>
+                         <td className="max-w-[16rem]" title={title}>
+                           <div className="line-clamp-2 text-text-strong font-medium">{title}</div>
+                         </td>
+-                        <td className="mono text-[11px] break-all">{order.applicant_id}</td>
++                        <td className="mono text-[11px] break-all" data-label={t('approvals.applicant')}>{order.applicant_id}</td>
+                         <td className="whitespace-nowrap">
+                           <StatusBadge
+                             status={order.status}
+                             label={t(`approvals.status.${order.status}`)}
+                           />
+                         </td>
+-                        <td className="mono text-[11px] text-muted whitespace-nowrap">
++                        <td className="mono text-[11px] text-muted whitespace-nowrap" data-label={t('approvals.createdAt')}>
+                           {formatTime(order.created_at)}
+                         </td>
+                         <td className="max-w-[20rem]" title={reason}>
+                           <div className="line-clamp-2 text-sm text-muted">{reason}</div>
                          </td>
                          <td className="whitespace-nowrap min-w-[9.5rem]">
-                           <button
+-                          <button
 -                            className="btn sm ghost"
-+                            className={canDecide ? 'btn sm primary' : 'btn sm ghost'}
-                             onClick={() => navigate(`/approvals/${encodeURIComponent(order.order_num)}`)}
-                           >
+-                            onClick={() => navigate(`/approvals/${encodeURIComponent(order.order_num)}`)}
+-                          >
 -                            {t('common.detail')}
-+                            {t(canDecide ? 'enterpriseMarket.decide' : 'common.detail')}
-                           </button>
+-                          </button>
++                          {submission ? <SubmissionActions item={submission} reload={reloadMarket} /> : (
++                            <button
++                              className={canDecide ? 'btn sm primary' : 'btn sm ghost'}
++                              onClick={() => navigate(`/approvals/${encodeURIComponent(order.order_num)}`)}
++                            >
++                              {t(canDecide ? 'enterpriseMarket.decide' : 'common.detail')}
++                            </button>
++                          )}
                          </td>
                        </tr>
+                     );
+@@ -219,7 +256,7 @@
+           )}
+         </div>
+         <WorkspaceNote title={t('approvals.workspaceNoteTitle')}>
+-          {t('approvals.workspaceNoteBody')}
++          {t(includeMarket ? 'enterpriseMarket.approvalNote' : 'approvals.workspaceNoteBody')}
+         </WorkspaceNote>
+       </div>
+     </div>
+diff --git a/applications/manager/manager_web/src/pages/approval/ApprovalPage.css b/applications/manager/manager_web/src/pages/approval/ApprovalPage.css
+new file mode 100644
+--- /dev/null
++++ b/applications/manager/manager_web/src/pages/approval/ApprovalPage.css
+@@ -0,0 +1,54 @@
++.approval-list { container-type: inline-size; }
++
++@media (max-width: 560px) {
++  .manager-workspace:has(.approval-list) { --shell-nav-width: 112px; }
++  .manager-workspace .content:has(.approval-list) { padding: 12px 8px; }
++}
++
++@container (max-width: 980px) {
++  .approval-list > div { overflow: visible; }
++  .approval-list .table {
++    display: block;
++    width: 100%;
++    overflow: visible;
++  }
++  .approval-list .table thead,
++  .approval-list .table tbody { display: block; }
++  .approval-list .table thead tr {
++    display: grid;
++    grid-template-columns: repeat(4, minmax(0, 1fr));
++  }
++  .approval-list .table thead th:not(:has(.th-filter)) { display: none; }
++  .approval-list .table thead th { position: relative; }
++  .approval-list .table tbody tr {
++    display: grid;
++    grid-template-columns: minmax(0, 1fr) auto;
++    gap: 8px;
++    padding: 14px 16px;
++  }
++  .approval-list .table tbody tr + tr { border-top: 1px solid var(--border); }
++  .approval-list .table tbody tr td {
++    grid-column: 1 / -1;
++    min-width: 0;
++    max-width: none;
++    padding: 0;
++    border: 0;
++    position: static;
++    overflow-wrap: anywhere;
++  }
++  .approval-list .table tbody td[data-label]::before { content: attr(data-label) ' · '; }
++  .approval-list .table tbody td:first-child:not([colspan]) { grid-area: 1 / 1; }
++  .approval-list .table tbody td:nth-child(5) { grid-area: 1 / 2; }
++  .approval-list .table tbody td:nth-child(3) { grid-row: 2; }
++  .approval-list .table tbody td:nth-child(7) { grid-row: 3; }
++  .approval-list .table tbody td:nth-child(2) { grid-row: 6; }
++  .approval-list .table tbody td:last-child:not([colspan]) { grid-row: 7; justify-self: end; }
++  .approval-list .table tbody td[colspan] { padding: 12px; }
++}
++
++@container (max-width: 520px) {
++  .approval-list .table thead tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++  .approval-list .table thead th { padding: 10px 8px; }
++  .approval-list .table tbody td:nth-child(6) { white-space: normal; }
++  .approval-list .table thead th:is(:nth-child(4), :nth-child(6)) .th-filter__menu { left: auto; right: 0; }
++}
 diff --git a/applications/manager/manager_web/index.html b/applications/manager/manager_web/index.html
 index abfe02a..4efb7a2 100644
 --- a/applications/manager/manager_web/index.html
