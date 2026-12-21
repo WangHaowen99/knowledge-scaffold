@@ -296,7 +296,7 @@ new file mode 100644
 index 0000000..e7ff4b2
 --- /dev/null
 +++ b/jiuwenswarm/channels/web/frontend/src/components/EnterpriseHub/index.tsx
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,54 @@
 +import { useTranslation } from 'react-i18next';
 +import './EnterpriseHub.css';
 +
@@ -339,30 +339,16 @@ index 0000000..e7ff4b2
 +  );
 +}
 +
-+/** 部署注入的企业广场地址；未接入托管广场时为 null。 */
-+export function enterpriseHubPublishUrl(): string | null {
-+  const gallery = typeof document === 'undefined'
-+    ? null
-+    : document.querySelector<HTMLMetaElement>('meta[name="enterprise-gallery"]')?.content;
-+  if (!gallery) return null;
-+  try {
-+    const url = new URL(gallery);
-+    return url.protocol === 'http:' || url.protocol === 'https:' ? `${url.origin}/profile/publish` : null;
-+  } catch {
-+    return null;
-+  }
-+}
-+
-+/** 投稿到企业广场：在广场站点用 WorkSwarm 账号登录后发布，平台管理员审核后上架。 */
 +export function EnterpriseSubmitLink({ className = 'btn secondary' }: { className?: string }) {
 +  const { t } = useTranslation();
-+  const url = enterpriseHubPublishUrl();
-+  if (!url) return null;
++  if (typeof document === 'undefined' || !document.querySelector<HTMLMetaElement>('meta[name="enterprise-gallery"]')?.content) return null;
 +  return (
-+    <a className={`${className} enterprise-hub-submit`} href={url} target="_blank" rel="noopener noreferrer"
-+      title={t('enterpriseHub.submitHint')} data-testid="enterprise-hub-submit">
-+      {t('enterpriseHub.submit')}
-+    </a>
++    <form action="/hub-sso/publish" method="post" target="_blank" rel="noopener">
++      <button type="submit" className={`${className} enterprise-hub-submit`} title={t('enterpriseHub.submitHint')}
++        data-testid="enterprise-hub-submit">
++        {t('enterpriseHub.submit')}
++      </button>
++    </form>
 +  );
 +}
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
@@ -595,7 +581,7 @@ index 6afd255..a638093 100644
 +  },
 +  "enterpriseHub": {
 +    "submit": "Submit to marketplace",
-+    "submitHint": "Sign in to the enterprise marketplace with your WorkSwarm account to publish skills, plugins, connectors, experts or expert teams. Platform administrators review submissions before listing them.",
++    "submitHint": "Open the submission form with your current account. A platform administrator reviews submissions before listing them.",
 +    "update": "Update available",
 +    "updateTo": "Update {{version}}",
 +    "updateHint": "A newer version is available in the enterprise marketplace. Reinstall it there to update.",
@@ -617,7 +603,7 @@ index b96f0e4..96a736b 100644
 +  },
 +  "enterpriseHub": {
 +    "submit": "投稿到企业广场",
-+    "submitHint": "在企业广场用 WorkSwarm 账号登录后发布技能、插件、连接器、专家或专家团，平台管理员审核通过后上架",
++    "submitHint": "使用当前用户端账号打开投稿面板，平台管理员审核通过后上架",
 +    "update": "有新版本",
 +    "updateTo": "有新版本 {{version}}",
 +    "updateHint": "企业广场有更新的版本，可在广场重新安装获取",

@@ -81,7 +81,7 @@ new file mode 100644
 index 0000000..200f286
 --- /dev/null
 +++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,285 @@
 +import { useEffect, useState, type ReactNode } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -207,6 +207,35 @@ index 0000000..200f286
 +  const filtered = Boolean(filter.kind || filter.review);
 +  const filterLabel = filter.review ? t('enterpriseMarket.pendingReview') : filter.kind ? t('enterpriseMarket.types.' + filter.kind) : '';
 +
++  async function openHub() {
++    if (!overview?.hub_url) return;
++    const popup = window.open('', '_blank');
++    if (!popup) {
++      setError(t('enterpriseMarket.popupBlocked'));
++      return;
++    }
++    popup.opener = null;
++    popup.document.title = t('enterpriseMarket.openHub');
++    setError('');
++    try {
++      const { ticket } = await enterpriseMarket<{ ticket: string }>('sso/start', undefined, 'POST');
++      if (popup.closed) return;
++      const form = popup.document.createElement('form');
++      form.method = 'post';
++      form.action = new URL('/api/v1/auth/workswarm/enter', overview.hub_url).href;
++      const field = popup.document.createElement('input');
++      field.type = 'hidden';
++      field.name = 'ticket';
++      field.value = ticket;
++      form.append(field);
++      popup.document.body.append(form);
++      form.submit();
++    } catch (reason) {
++      popup.close();
++      setError(reason instanceof Error ? reason.message : t('enterpriseMarket.error'));
++    }
++  }
++
 +  function choose(next: Filter) {
 +    const same = next.kind === filter.kind && next.review === filter.review;
 +    const value = same ? {} : next;
@@ -273,7 +302,7 @@ index 0000000..200f286
 +        {header}
 +        <div className="flex flex-wrap gap-2">
 +          <button className="btn sm" disabled={busy} onClick={() => { void reload(); void packages.reload(); }}>{t('enterpriseMarket.refresh')}</button>
-+          {overview?.hub_url && <a className="btn sm" href={overview.hub_url} target="_blank" rel="noopener noreferrer">{t('enterpriseMarket.openHub')}</a>}
++          {overview?.hub_url && <button type="button" className="btn sm" onClick={openHub}>{t('enterpriseMarket.openHub')}</button>}
 +          <button className="btn primary sm" disabled={editing} onClick={() => reset(true)}>{t('enterpriseMarket.create')}</button>
 +        </div>
 +      </div>
@@ -342,7 +371,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 index 54cca15..b215fe1 100644
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -2515,6 +2515,64 @@
+@@ -2515,6 +2515,65 @@
      "sourcesHint": "连接器源保存在源配置表（kind=connector）；请在 Agent 模板引用 source_config 槽位。",
      "newSource": "新建连接器源配置"
    },
@@ -382,6 +411,7 @@ index 54cca15..b215fe1 100644
 +    "offlineConfirm": "下线后，用户无法再搜索或安装「{{name}}」{{version}}。该版本的资源包会被删除，不能恢复；如需重新上架，请再次发布。",
 +    "offlined": "已下线：{{name}} · {{version}}",
 +    "openHub": "打开企业广场",
++    "popupBlocked": "请允许弹出窗口后再打开企业广场。",
 +    "overviewHint": "点击卡片按版本筛选，包含历史版本和待审核投稿。同一资源有多个版本时，已上架资源数只计一次。专家和专家团上架后，还需通过专家包分配给助手。",
 +    "versions": "个版本",
 +    "listed": "已上架 {{count}} 个资源",
@@ -411,7 +441,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 index 553e283..f7df045 100644
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -2514,6 +2514,64 @@
+@@ -2514,6 +2514,65 @@
      "sourcesHint": "Connector sources live in source_config_template (kind=connector). Reference them from the Agent template source_config slot.",
      "newSource": "New connector source config"
    },
@@ -451,6 +481,7 @@ index 553e283..f7df045 100644
 +    "offlineConfirm": "Users will no longer be able to find or install “{{name}}” {{version}}. The package for this version is deleted and cannot be restored. Publish it again to bring it back.",
 +    "offlined": "Taken offline: {{name}} · {{version}}",
 +    "openHub": "Open marketplace",
++    "popupBlocked": "Allow pop-ups to open the enterprise marketplace.",
 +    "overviewHint": "Filter by version, including older versions and pending submissions. Listed resources are counted once. Experts and teams must also be assigned to assistants through expert packages.",
 +    "versions": "versions",
 +    "listed": "{{count}} listed resources",
