@@ -81,7 +81,7 @@ new file mode 100644
 index 0000000..200f286
 --- /dev/null
 +++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,256 @@
 +import { useEffect, useState, type ReactNode } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -147,15 +147,6 @@ index 0000000..200f286
 +  }
 +}
 +
-+function ReviewLink({ hub, item }: { hub: string; item: Asset }) {
-+  const { t } = useTranslation();
-+  if (!hub || item.moderation_status !== 'PENDING') return null;
-+  const section = item.plugin_type === 'skill' ? 'skills' : 'assets';
-+  const query = new URLSearchParams({ version: item.version });
-+  return <a className="btn sm" target="_blank" rel="noopener noreferrer"
-+    href={`${hub}/api/v1/market-review/${section}/${encodeURIComponent(item.asset_id)}?${query}`}>{t('enterpriseMarket.reviewLink')}</a>;
-+}
-+
 +function Pages({ data, change }: { data: Overview; change: (page: number) => void }) {
 +  const { t } = useTranslation();
 +  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
@@ -182,13 +173,12 @@ index 0000000..200f286
 +    value => value?.toLowerCase().includes(search.trim().toLowerCase())));
 +  return <section className="card overflow-x-auto" data-testid="enterprise-market-approvals">
 +    <strong>{t('enterpriseMarket.queue')} · {data.pending}</strong>
-+    <p className="text-sm text-muted">{t('enterpriseMarket.reviewHint')}</p>
 +    <table className="table w-full"><thead><tr>
-+      {['name', 'type', 'version', 'publisher', 'review', 'actions'].map(key => <th key={key}>{t('enterpriseMarket.' + key)}</th>)}
++      {['name', 'type', 'version', 'publisher', 'review'].map(key => <th key={key}>{t('enterpriseMarket.' + key)}</th>)}
 +    </tr></thead><tbody>{rows.map(item => <tr key={item.asset_id + ':' + item.version}>
 +      <td>{item.display_name}<div className="text-xs text-muted">{item.name}</div></td>
 +      <td>{t('enterpriseMarket.types.' + item.plugin_type)}</td><td>{item.version}</td><td>{item.publisher}</td>
-+      <td>{t('enterpriseMarket.pending')}</td><td><ReviewLink hub={data.hub_url} item={item} /></td>
++      <td>{t('enterpriseMarket.pending')}</td>
 +    </tr>)}</tbody></table>
 +    {!rows.length && <p>{t('enterpriseMarket.filterEmpty')}</p>}
 +    <Pages data={data} change={setPage} />
@@ -333,8 +323,7 @@ index 0000000..200f286
 +            <td>{kind(item)}</td><td>{item.version}</td>
 +            <td>{item.official ? <span className="tag">{t('enterpriseMarket.official')}</span> : item.publisher}</td>
 +            <td>{review(item.moderation_status)}</td><td>{status(item.publish_result)}</td>
-+            <td><div className="flex gap-2"><ReviewLink hub={overview?.hub_url ?? ''} item={item} />
-+              <button className="btn sm danger" disabled={busy} onClick={() => setRemoving(item)}>{t('enterpriseMarket.offline')}</button></div></td>
++            <td><button className="btn sm danger" disabled={busy} onClick={() => setRemoving(item)}>{t('enterpriseMarket.offline')}</button></td>
 +          </tr>)}</tbody>
 +        </table>
 +        {loading && <p className="p-4 text-sm text-muted">{t('common.loading')}</p>}
@@ -353,7 +342,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 index 54cca15..b215fe1 100644
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -2515,6 +2515,66 @@
+@@ -2515,6 +2515,64 @@
      "sourcesHint": "连接器源保存在源配置表（kind=connector）；请在 Agent 模板引用 source_config 槽位。",
      "newSource": "新建连接器源配置"
    },
@@ -397,8 +386,6 @@ index 54cca15..b215fe1 100644
 +    "versions": "个版本",
 +    "listed": "已上架 {{count}} 个资源",
 +    "queue": "企业广场待审核",
-+    "reviewHint": "使用平台管理员的 WorkSwarm 账号登录企业广场后，可查看投稿详情并通过或驳回。",
-+    "reviewLink": "去广场审核",
 +    "packageHint": "点击管理专家包。当前助手须绑定包含此资源的专家包才能使用，广场上架不代表已分配。",
 +    "packages": "关联专家包：{{names}}",
 +    "noPackage": "未加入启用的专家包 · 去分配",
@@ -424,7 +411,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 index 553e283..f7df045 100644
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -2514,6 +2514,66 @@
+@@ -2514,6 +2514,64 @@
      "sourcesHint": "Connector sources live in source_config_template (kind=connector). Reference them from the Agent template source_config slot.",
      "newSource": "New connector source config"
    },
@@ -468,8 +455,6 @@ index 553e283..f7df045 100644
 +    "versions": "versions",
 +    "listed": "{{count}} listed resources",
 +    "queue": "Marketplace submissions pending review",
-+    "reviewHint": "Sign in to the marketplace with a WorkSwarm platform administrator account to review, approve or reject submissions.",
-+    "reviewLink": "Review in marketplace",
 +    "packageHint": "Manage expert packages. The assistant must be linked to a package containing this resource to use it.",
 +    "packages": "Expert packages: {{names}}",
 +    "noPackage": "No enabled package · Assign",

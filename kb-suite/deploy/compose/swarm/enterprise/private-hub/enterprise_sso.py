@@ -17,7 +17,6 @@ import hmac
 import html
 import json
 import os
-import re
 import secrets
 import threading
 import time
@@ -26,6 +25,8 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette.datastructures import MutableHeaders
+from starlette.responses import Response
 
 from enterprise_market import manager_identity
 
@@ -38,6 +39,37 @@ router = APIRouter()
 _lock = threading.Lock()
 _codes: dict[str, dict] = {}
 _headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+
+
+class AccountChoice:
+    cookie = 'hub_choose_workswarm_account'
+    start = '/api/v1/auth/oauth/workswarm/start'
+    events = {('POST', '/api/v1/auth/logout'), ('GET', start), ('POST', '/api/v1/auth/oauth/workswarm/session')}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or (scope['method'], scope['path']) not in self.events:
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+
+        async def update(message):
+            if message['type'] == 'http.response.start':
+                headers = MutableHeaders(scope=message)
+                if scope['path'] == self.start:
+                    if message['status'] == 302 and request.cookies.get(self.cookie) == '1' and 'location' in headers:
+                        headers['location'] += '&prompt=select_account'
+                elif 200 <= message['status'] < 300:
+                    logout = scope['path'] == '/api/v1/auth/logout'
+                    marker = Response()
+                    marker.set_cookie(self.cookie, '1' if logout else '', path='/api/v1/auth', httponly=True,
+                                      secure=callback_uri().startswith('https://'), samesite='lax',
+                                      max_age=86400 if logout else 0)
+                    headers.append('set-cookie', marker.headers['set-cookie'])
+            await send(message)
+
+        await self.app(scope, receive, update)
 
 
 def _b64(data: bytes) -> str:
@@ -132,10 +164,10 @@ def _page(status: int, title: str, text: str, action: str = '', refresh: str = '
     return HTMLResponse(body, status_code=status, headers=_headers)
 
 
-def _resume_url(request: Request, attempt: int) -> str:
+def _resume_url(request: Request, attempt: int, **options: str) -> str:
     """Same page, relative to the User Web path that proxies it, with the next attempt number."""
-    query = [(key, value) for key, value in request.query_params.multi_items() if key != 'resume']
-    return '?' + urlencode(query + [('resume', str(attempt))])
+    query = [(key, value) for key, value in request.query_params.multi_items() if key != 'resume' and key not in options]
+    return '?' + urlencode(query + [('resume', str(attempt)), *options.items()])
 
 
 def _signed_out(request: Request, attempt: int) -> HTMLResponse:
@@ -148,33 +180,21 @@ def _signed_out(request: Request, attempt: int) -> HTMLResponse:
         return _page(401, '登录等待已超时', '请回到企业广场重新点击“WorkSwarm 账号”登录。')
     login = '<p><a href="/" target="_blank" rel="noopener">在新窗口登录 WorkSwarm 用户端</a></p>'
     return _page(200, '请先登录 WorkSwarm', '在新窗口登录 WorkSwarm 用户端后，本页会自动继续登录企业广场。',
-                 login, _resume_url(request, attempt + 1), RESUME_INTERVAL)
+                 login, _resume_url(request, attempt + 1, prompt='', selected=''), RESUME_INTERVAL)
 
 
-@router.get('/api/v1/market-review/{section}/{asset_id}', response_class=HTMLResponse)
-async def review_entry(section: str, asset_id: str, version: str):
-    if section not in {'skills', 'assets'} or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', asset_id):
-        raise HTTPException(400, '审核资源无效')
-    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,127}', version):
-        raise HTTPException(400, '审核版本无效')
-    target = f'/{section}/{asset_id}?' + urlencode({'version': version, 'moderation_status': 'PENDING'})
-    return HTMLResponse('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>企业广场审核</title>
-<body><p id="status">正在打开待审核版本…</p><script>
-const target = ''' + json.dumps(target) + ''';
-async function openReview() {
-  const response = await fetch('/api/v1/auth/me', {cache: 'no-store'});
-  if (response.status === 401) {
-    sessionStorage.setItem('marketplace_post_login_redirect', target);
-    location.replace('/login');
-    return;
-  }
-  if (!response.ok) throw new Error();
-  const profile = (await response.json()).data;
-  if (profile?.is_market_moderation_admin) location.replace(target);
-  else document.getElementById('status').textContent = '请在企业广场退出当前账号，使用平台管理员账号登录后再打开审核链接。';
-}
-openReview().catch(() => { document.getElementById('status').textContent = '无法打开待审核版本，请刷新重试。'; });
-</script></body></html>''', headers=_headers)
+def _choose_account(request: Request, login: str, selection: str) -> HTMLResponse:
+    confirm = html.escape(_resume_url(request, 0, prompt='continue', selected=selection))
+    waiting = html.escape(_resume_url(request, 1, prompt='switch', selected=selection))
+    switch = (f'<a id="switch" href="/auth/federation/logout" target="_blank" rel="noopener" '
+              f'data-wait="{waiting}">切换账号</a>')
+    actions = (f'<p><a href="{confirm}">继续使用当前账号</a>　{switch}</p>'
+               '<p>切换账号会在新窗口退出 WorkSwarm 用户端。请登录其他账号，然后返回本页。</p>'
+               '<script>const link = document.getElementById("switch");'
+               'link.addEventListener("click", () => setTimeout(() => location.replace(link.dataset.wait), 0));</script>')
+    response = _page(200, '选择登录企业广场的账号', f'当前 WorkSwarm 账号：{login}', actions)
+    response.headers['X-Frame-Options'] = 'DENY'
+    return response
 
 
 @router.get('/api/v1/enterprise-sso/authorize')
@@ -198,6 +218,18 @@ async def authorize(request: Request, state: str = '', redirect_uri: str = '',
     login = str(user.get('user_id') or '').strip()
     if not login or len(login) > 64:
         return _page(403, '无法登录企业广场', '当前账号不能用于企业广场。')
+    prompt = request.query_params.get('prompt')
+    if prompt in {'select_account', 'continue', 'switch'}:
+        selection = _b64(hmac.digest(_key, json.dumps([state, login]).encode(), 'sha256'))
+        same = request.query_params.get('selected') == selection
+        if prompt == 'switch' and same:
+            if attempt >= RESUME_LIMIT:
+                return _page(401, '登录等待已超时', '请回到企业广场重新登录。')
+            return _page(200, '正在切换 WorkSwarm 账号', '请在新窗口登录其他账号，本页会自动继续。',
+                         '<p><a href="/auth/federation/logout" target="_blank" rel="noopener">重新打开登录窗口</a></p>',
+                         _resume_url(request, attempt + 1), RESUME_INTERVAL)
+        if prompt == 'select_account' or (prompt == 'continue' and not same):
+            return _choose_account(request, login, selection)
     sync_reviewer(login, user.get('manager_access') is True and user.get('is_platform_admin') is True)
     code = secrets.token_urlsafe(32)
     profile = {'id': login, 'login': login, 'name': login, 'avatar_url': None}

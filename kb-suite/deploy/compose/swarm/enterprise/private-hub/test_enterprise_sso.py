@@ -21,7 +21,8 @@ os.environ.setdefault('ENTERPRISE_SSO_CALLBACK', 'http://127.0.0.1:9002/api/v1/a
 import enterprise_market as market  # noqa: E402 -- reads the environment above
 import enterprise_policy  # noqa: E402
 import enterprise_sso as sso  # noqa: E402
-from fastapi import FastAPI  # noqa: E402
+from fastapi import FastAPI, Response  # noqa: E402
+from fastapi.responses import RedirectResponse  # noqa: E402
 from identity_extensions.workswarm import create_adapter  # noqa: E402
 from plugins_market.core.errors import PublishError  # noqa: E402
 
@@ -51,9 +52,11 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
         self.reviewers = Path(tempfile.mkdtemp()) / 'review-admins'
         self.user = {'user_id': 'example-user', 'manager_access': False, 'is_platform_admin': False}
 
-    async def begin(self, token='Bearer ' + 'x' * 32, resume=None):
+    async def begin(self, token='Bearer ' + 'x' * 32, resume=None, choose=False):
         start = await self.adapter.start_authorization(state=secrets.token_urlsafe(16))
         query = urlsplit(start.url).query + ('' if resume is None else f'&resume={resume}')
+        if choose:
+            query += '&prompt=select_account'
         identity = AsyncMock(return_value=self.user)
         with patch.object(sso, 'manager_identity', identity), \
                 patch.dict(os.environ, {'MARKET_REVIEW_ADMIN_USERNAMES_FILE': str(self.reviewers)}):
@@ -61,14 +64,61 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
                                               headers={'Authorization': token} if token else {})
         return start, response
 
-    async def test_review_entry_keeps_the_target_on_the_hub(self):
-        response = await self.client.get('/api/v1/market-review/assets/example-asset?version=1.0.0')
+    async def test_logout_prompts_only_after_success_and_clears_after_login(self):
+        app = FastAPI()
+        app.add_middleware(sso.AccountChoice)
+
+        @app.post('/api/v1/auth/logout')
+        async def logout(status: int):
+            return Response(status_code=status)
+
+        @app.get('/api/v1/auth/oauth/workswarm/start')
+        async def start():
+            return RedirectResponse('/hub-sso/authorize?state=example', status_code=302)
+
+        @app.post('/api/v1/auth/oauth/workswarm/session')
+        async def exchange(status: int):
+            return Response(status_code=status)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://hub.example.org') as browser:
+            for event, expected in (('logout?status=403', False), ('logout?status=200', True),
+                                    ('oauth/workswarm/session?status=401', True), ('oauth/workswarm/session?status=200', False)):
+                await browser.post('/api/v1/auth/' + event)
+                response = await browser.get('/api/v1/auth/oauth/workswarm/start')
+                query = parse_qs(urlsplit(response.headers['location']).query)
+                self.assertEqual(query.get('prompt'), ['select_account'] if expected else None)
+                self.assertEqual(query['state'], ['example'])
+
+    async def test_account_choice_checks_the_current_user_again(self):
+        _, response = await self.begin(choose=True)
         self.assertEqual(response.status_code, 200)
-        self.assertIn('/assets/example-asset?version=1.0.0&moderation_status=PENDING', response.text)
-        self.assertEqual(response.headers['cache-control'], 'no-store')
-        for path in ('other/example-asset?version=1', 'skills/example-asset?version=1%26next=other',
-                     'assets/example%23fragment?version=1'):
-            self.assertEqual((await self.client.get('/api/v1/market-review/' + path)).status_code, 400)
+        self.assertIn('切换账号', response.text)
+        self.assertNotIn('http-equiv="refresh"', response.text)
+        confirm = html.unescape(re.search(r'href="([^"]+)"', response.text)[1])
+        self.assertNotIn(self.user['user_id'], confirm)
+        path = '/api/v1/enterprise-sso/authorize' + confirm
+        switching = '/api/v1/enterprise-sso/authorize' + html.unescape(re.search(r'data-wait="([^"]+)"', response.text)[1])
+        self.client.headers['Authorization'] = 'Bearer ' + secrets.token_urlsafe()
+        with patch.object(sso, 'manager_identity', AsyncMock(return_value=self.user)), \
+                patch.dict(os.environ, {'MARKET_REVIEW_ADMIN_USERNAMES_FILE': str(self.reviewers)}):
+            waiting = await self.client.get(switching)
+            self.assertEqual(self.refresh(waiting)['query']['prompt'], ['switch'])
+            self.assertNotIn('location', waiting.headers)
+            self.assertEqual((await self.client.get(path)).status_code, 302)
+            self.user.update(user_id='example-admin', manager_access=True, is_platform_admin=True)
+            changed = await self.client.get(path)
+            self.assertIn('当前 WorkSwarm 账号：example-admin', changed.text)
+            self.assertFalse(self.reviewers.exists())
+            self.assertEqual((await self.client.get(switching)).status_code, 302)
+            current = html.unescape(re.search(r'href="([^"]+)"', changed.text)[1])
+            self.assertEqual((await self.client.get('/api/v1/enterprise-sso/authorize' + current)).status_code, 302)
+            self.assertEqual(self.reviewers.read_text(encoding='utf-8').split(), ['example-admin'])
+
+    async def test_account_choice_survives_same_site_retry(self):
+        _, response = await self.begin(token='', choose=True)
+        self.assertEqual(self.refresh(response)['query']['prompt'], ['select_account'])
+        _, waiting = await self.begin(token='', resume=1, choose=True)
+        self.assertNotIn('prompt', self.refresh(waiting)['query'])
 
     async def test_member_signs_in_with_one_time_code(self):
         start, response = await self.begin()
