@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Request
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..deps import require
 from ..enterprise_schemas import (
@@ -25,6 +27,19 @@ from .access import Recorded
 router = APIRouter(prefix="/enterprise/v1", tags=["enterprise"])
 gateway = require("access")
 manager = require("admin")
+
+
+@router.post("/directory/refresh", status_code=202, include_in_schema=False)
+async def refresh_directory(request: Request) -> Recorded:
+    """Accept a wake-up signal only. All member data comes from Identity."""
+    sync = request.app.state.directory
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not secrets.compare_digest(
+        headers[0].encode(), f"Bearer {sync.membership.key}".encode()
+    ):
+        raise HTTPException(403, "directory service required")
+    sync.requested.set()
+    return Recorded()
 
 
 @router.post("/session")

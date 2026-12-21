@@ -112,7 +112,7 @@
 | `patches/manager/0001-desktop-identity.patch` | 桌面 · 保留 | 无法给用户发放可撤销的桌面密钥 | 按账号签发、校验目标站点与证书 | 签发、兑换、过期、撤销 | 身份中心原生支持桌面密钥 |
 | `patches/manager/0002-desktop-keys-web.patch` | 桌面 · 保留 | 管理员需要选择有效期及导出 PEM | 用户管理页提供桌面密钥入口 | 导出、重新申请及取消 | 管理台原生具备同等操作 |
 | `patches/manager/0003-static-runtime.patch` | 桌面 · 保留 | 单机静态部署缺少独立 Runtime | 静态模式跳过探测与推送并保留配置校验 | 静态和多实例配置同步 | 上游按部署模式处理探测和推送 |
-| `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
+| `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需发现并核验有效成员 | 提供内部目录分页、成员核验和变更通知 | `test_knowledge_members.py` 覆盖停用、组织隔离、分页与通知失败 | 上游支持成员发现、变更通知和批量核验 |
 | `patches/identity-center/0002-userinfo-federation.patch` | OAuth 2.0 · 保留 | 联合登录缺通用 UserInfo 连接器 | 注册可选 OAuth 2.0 UserInfo 提供方 | `test_federation.py`、`test_federation_config.py` | 上游原生支持此连接器 |
 | `patches/identity-center/0003-federated-user-id-strategy.patch` | OAuth 2.0 · 保留 | 外部账号需要稳定映射并限制员工密码登录 | 可选外部主体 ID 策略和仅联合登录模式 | `test_federation.py` | 上游支持相同 ID 冲突检查和入口限制 |
 | `patches/identity-center/0004-employee-entry.patch` | OAuth 2.0 · 保留 | 单连接员工入口及退出缺少跳转 | 可选直接登录与退出跳转 | `test_federation.py` | 上游具备相同入口行为 |

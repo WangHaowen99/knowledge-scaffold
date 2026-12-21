@@ -31,6 +31,7 @@ class Settings(Deployment):
     authserver_token_env: str | None = None
     identity_url: str | None = None
     membership_key: SecretStr | None = None
+    directory_sync_seconds: float = Field(300, gt=0)
     authserver_sync_seconds: float = Field(60, gt=0)
     access_log_required: bool = True
     access_log_days: int = Field(90, gt=0, le=36500)
