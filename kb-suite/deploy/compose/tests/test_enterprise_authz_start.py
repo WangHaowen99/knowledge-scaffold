@@ -405,7 +405,9 @@ def test_builtin_weknora_backend_selection_renders_and_locks(tmp_path, monkeypat
     monkeypatch.setenv("KBS_ENTERPRISE_PROJECT", "example")
     for name in ("KBS_AUTHZ_INIT", "KBS_AUTHZ_BACKENDS", "KBS_AUTHZ_ENABLED_BACKENDS", ADMIN_URL, ADMIN_ADAPTER_ENV):
         monkeypatch.setenv(name, "synthetic")
-    login = lambda action="up": employee.configure(tmp_path, action, start.LOG)  # noqa: E731
+    def login(action="up"):
+        return employee.configure(tmp_path, action, start.LOG)
+
     login()
     assert (tmp_path / "enterprise/backends-mode").read_text().strip() == "dap,weknora"
     assert start.options_for(tmp_path) == {"knowledge_backends": ("dap", "weknora")}
