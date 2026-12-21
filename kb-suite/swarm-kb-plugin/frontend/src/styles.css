@@ -815,7 +815,22 @@ audio.file-media { background: transparent; }
 .files-table td.cell-r { white-space: nowrap; }
 .doc-size { flex: none; font-size: var(--font-size-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(30%, 200px); }
 .doc-path { font-size: var(--font-size-xs); color: var(--color-text-secondary); margin: 3px 0 0 44px; overflow-wrap: anywhere; }
+.files-error-banner, .search-error-box {
+  margin-top: 0; display: flex; gap: 10px; border: 1px solid color-mix(in srgb, var(--color-feedback-danger) 28%, transparent);
+  line-height: 1.6; word-break: normal; overflow-wrap: anywhere;
+}
+.files-error-banner { align-items: center; flex-wrap: wrap; }
+.files-error-banner .grow { flex: 1 1 280px; min-width: 0; }
+.files-error-actions, .search-error-box strong { display: flex; gap: 8px; align-items: center; }
+.files-error-banner .doc-upstream-error, .search-error-box > div { color: var(--color-text-primary); }
+.search-error-box { flex-direction: column; align-items: flex-start; padding: 18px 20px; }
+.search-error-box strong { font-size: 16px; }
+.search-warning {
+  padding: 10px 12px; border-radius: var(--radius-md); background: var(--color-feedback-warning-subtle);
+  border-left: 3px solid var(--color-feedback-warning); font-size: var(--font-size-sm);
+}
 .doc-error { font-size: var(--font-size-xs); color: var(--color-feedback-danger); margin: 4px 0 0 44px; display: flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
+.doc-error span { white-space: pre-wrap; user-select: text; }
 .doc-error code { font-family: var(--font-mono); font-size: 11px; padding: 0 5px; border-radius: 4px; background: var(--color-feedback-danger-subtle); }
 .doc-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .text-success { color: var(--color-feedback-success); }
@@ -846,6 +861,7 @@ audio.file-media { background: transparent; }
   display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
   border: 1px solid var(--color-border-default); border-radius: var(--radius-xl, 16px); background: var(--color-surface-card);
 }
+.drawer-head .doc-upstream-error, .doc-card-head .doc-upstream-error { max-height: 25vh; overflow-y: auto; }
 .doc-card-head { padding: 18px 20px 0; }
 .doc-card-title-row { display: flex; align-items: center; gap: 10px; }
 .doc-card-title { flex: 1; min-width: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

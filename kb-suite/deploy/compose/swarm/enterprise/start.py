@@ -9,11 +9,12 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
 import desktop_tls
+import employee
 import enterprise_images
 import first_install
 import provision
@@ -33,10 +34,16 @@ STORES = ("kbs-redis", "weknora-postgres", "weknora-redis", "weknora-docreader",
 ENGINES = ("kb-gateway", "da-engine", "lf-engine")
 KNOWLEDGE = STORES + ENGINES
 AUTHORIZATION = ("authz-postgres", "openfga", "authz", "authz-admin")
+# Kept for the legacy helpers below; built-in installations select backends via employee.knowledge_backends().
+MANAGED_BACKENDS = ("dap",)
 PROVIDERS = {
     "dap": ("da-platform", ("dap-postgres", "dap-knowledge", "dap-adapter"), "DA 知识管线"),
+    "weknora": ("weknora", ("weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app",
+                            "weknora-adapter"), "WeKnora"),
     "ojw": ("ojw", ("ojw-knora", "ojw-adapter"), "OJW-Knora"),
 }
+PREFIXES = {"dap": "dap_", "weknora": "wk_", "ojw": "ojw_"}
+ADAPTER_KEY_ENVS = {"dap": "DA_KB_ADAPTER_KEY", "weknora": "WEKNORA_ADAPTER_KEY", "ojw": "OJW_ADAPTER_KEY"}
 CHECK_PORTS = """import socket, sys, time
 pending = [('agentserver', int(sys.argv[1]) + index) for index in range(int(sys.argv[4]))]
 pending.append(('gateway', int(sys.argv[2])))
@@ -50,6 +57,31 @@ while pending:
             sys.exit('Not ready: %s:%s' % pending[0])
         time.sleep(2)
 """
+
+CHECK_KNOWLEDGE = """import json, sys, time, urllib.request
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def get(url):
+    with client.open(url, timeout=4) as response:
+        return json.load(response)
+plugins = get(f'http://gateway:{sys.argv[1]}/api/application-plugins')['plugins']
+if not any(p.get('plugin_id') == 'kb-manager' and p.get('enabled') and p.get('entry_url') for p in plugins):
+    sys.exit('Gateway did not load kb-manager. Check EXTENSION_DIRS and the execution image.')
+deadline = time.monotonic() + int(sys.argv[2])
+while True:
+    try:
+        health = get('http://kb-gateway:8080/healthz')
+    except OSError:
+        health = None
+    pending = [name for name in sys.argv[4:] if not health or health.get('backends', {}).get(name) != 'ok']
+    if not pending:
+        if health.get('authz_mode') != sys.argv[3]:
+            print('Knowledge gateway mode differs from Compose:', health.get('authz_mode'), file=sys.stderr)
+        print('Knowledge gateway: authz_mode=%s, ready=%s' % (health.get('authz_mode'), ','.join(sys.argv[4:])))
+        break
+    if time.monotonic() >= deadline:
+        sys.exit('Knowledge backends not ready: ' + ', '.join(pending))
+    time.sleep(2)
+"""  # NOSONAR(S5332) Service discovery and health checks on private Compose networks.
 
 
 def docker_path():
@@ -100,6 +132,8 @@ def required(path):
 
 
 def options_for(settings):
+    if first_install.builtin(settings):
+        return {"knowledge_backends": employee.knowledge_backends()} if employee.authz_enabled() else {}
     spec = settings / "enterprise-start.json"
     options = json.loads(spec.read_text(encoding="utf-8-sig")) if spec.is_file() else {}
     if not isinstance(options, dict) or set(options) - {"bundle", "knowledge_compose", "knowledge_backends"}:
@@ -109,7 +143,7 @@ def options_for(settings):
         nonempty_list = isinstance(names, list) and bool(names)
         if (not nonempty_list or not all(isinstance(n, str) and n in PROVIDERS for n in names)
                 or len(set(names)) != len(names)):
-            raise ValueError("knowledge_backends expects dap and/or ojw, without duplicates")
+            raise ValueError("knowledge_backends expects dap, weknora and/or ojw, without duplicates")
     elif (settings / "enterprise-authz.env").exists():
         raise ValueError("Set knowledge_backends explicitly when enterprise-authz.env exists")
     return options
@@ -119,16 +153,32 @@ def _adapter_key_env(name):
     return f"KBGW_{name.upper()}_ADAPTER_KEY"
 
 
+def _adapter_url(name):
+    return urlunsplit(("http", f"{PROVIDERS[name][1][-1]}:8080", "", "", ""))
+
+
 def registry(names):
     rows = []
-    for name, (_, services, label) in PROVIDERS.items():
+    for name, provider in PROVIDERS.items():
         if name in names:
             # The bundled adapters listen on the private Compose network only.
-            endpoint = urlunsplit(("http", f"{services[-1]}:8080", "", "", ""))
-            rows.append({"id": name, "label": label, "base_url": endpoint,
-                         "credential_env": _adapter_key_env(name), "id_prefix": name + "_",
+            rows.append({"id": name, "label": provider[2], "base_url": _adapter_url(name),
+                         "credential_env": _adapter_key_env(name), "id_prefix": PREFIXES[name],
                          "authz": True, "default": not rows})
     return json.dumps({"backends": rows}, ensure_ascii=False)
+
+
+def weknora_ssrf_hosts(settings):
+    """Hosts WeKnora must be allowed to call: its model endpoints plus any configured MinerU hosts."""
+    current = os.environ.get("KBS_MINERU_SSRF_ALLOW", "host.docker.internal")
+    hosts = [item.strip() for item in current.split(",") if item.strip()]
+    for name in ("secrets.env", "weknora.env"):
+        values = first_install.values(settings / name)
+        for key in ("KBS_LLM_BASE_URL", "WEKNORA_CHAT_BASE_URL", "WEKNORA_EMBED_BASE_URL"):
+            host = urlsplit(values.get(key, "").strip()).hostname
+            if host and host not in hosts:
+                hosts.append(host)
+    return ",".join(hosts) or "host.docker.internal"
 
 
 def projects(settings, options=None, *, action="status"):
@@ -145,8 +195,10 @@ def projects(settings, options=None, *, action="status"):
     common += ["--env-file", required(settings / "secrets.env")]
     env = []
     files = ["gateway.env", "onto.env", "deploy.env"]
-    if not selected:
+    if not selected or "weknora" in selected:
         files.insert(1, "weknora.env")
+    if not selected:
+        os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
     if not selected or "dap" in selected:
         files.insert(-2, "da-platform.env")
     for name in files:
@@ -160,11 +212,39 @@ def projects(settings, options=None, *, action="status"):
 
     app = common + keys + ["-f", native, "-f", overlay("compose.integration.yaml")]
     kb = common + env + keys + ["-f", required(knowledge), "-f", overlay("compose.knowledge.yaml")]
+    federation = employee.directory(settings) if internal else settings / "federation"
+    employee_only = employee.federation_only_enabled(internal=internal)
+    enabled = employee.uses_oauth2() if internal else federation.exists()
+    if enabled and employee_only and not federation.exists():
+        raise ValueError("Employee login requires federation/connections.json")
+    if enabled:
+        preview_demo = action == "plan" and internal and employee.demonstration()
+        if not (preview_demo and not federation.exists()):
+            required(federation / "connections.json")
+        os.environ["KBS_EMPLOYEE_CONNECTION_DIR"] = federation.as_posix()
+        os.environ["KBS_IDENTITY_SEED_USER1"] = "true" if (internal and employee.local_user_enabled()) else "false"
+        app += ["-f", str(HERE / "compose.federation.yaml")]
+        if internal and employee.demonstration():
+            app += ["-f", required(first_install.NATIVE / "compose.demo.yaml")]
+        if employee_only:
+            os.environ["KBS_EMPLOYEE_LOGIN_STYLE"] = required(HERE / "federation/employee-login.css")
+            os.environ["KBS_EMPLOYEE_LOGIN_SCRIPT"] = required(HERE / "federation/employee-login.js")
+            app += ["-f", str(HERE / "compose.federation-only.yaml")]
+    registration = settings / "agent-registration"
+    if registration.exists():
+        required(registration / "registration.json")
+        app += ["-f", str(HERE / "compose.agent-registration.yaml")]
     if selected:
+        if "weknora" in selected:
+            os.environ["KBS_WEKNORA_SSRF_ALLOW"] = weknora_ssrf_hosts(settings)
         credentials = ["--env-file", required(settings / "enterprise-authz.env")]
         os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
+        os.environ["KBS_AUTHZ_ENABLED_BACKENDS"] = ",".join(selected)
+        os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_URL"] = _adapter_url("weknora") if "weknora" in selected else ""
+        # Compose takes the ordinary adapter key from gateway.env only when the URL is enabled.
+        os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY"] = ""
         os.environ["KBS_AUTHZ_INIT"] = required(ROOT.parents[2] / "authz/deploy/init-openfga.sh")
-        app = credentials + app + ["-f", str(HERE / "compose.manager.yaml")]
+        app = credentials + app + ["-f", str(HERE / ("compose.authz-env.yaml" if internal else "compose.manager.yaml"))]
         kb = credentials + kb + ["-f", str(HERE / "compose.authz.yaml"), "--profile", "authz-admin"]
         for name in selected:
             kb.extend(["--profile", PROVIDERS[name][0]])
@@ -206,6 +286,9 @@ def read_project(command, services):
             source = Path(volume["source"])
             if source == DA_SPEC and not source.exists():
                 continue  # Generated by build-da before the first up.
+            if (volume["target"] in ("/run/enterprise-federation", "/run/demo")
+                    and not source.exists() and employee.demonstration()):
+                continue  # Previewing a local -> oauth2-demo switch before creating demo files.
             if not source.exists() or (Path(volume["target"]).suffix and not source.is_file()):
                 raise ValueError(f"Missing bind source for {name}: {volume['target']}")
     return config
@@ -240,7 +323,7 @@ def frontend_url(config, service):
     return urlunsplit(("http", f"{authority}:{int(ports[0]['published'])}", "", "", ""))
 
 
-def wait_http(user, manager, timeout, *, authorized=False, check_identity=False):
+def wait_http(user, manager, timeout, *, authorized=False, check_identity=False, refresh_manager=None):
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + timeout
     contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
@@ -251,20 +334,26 @@ def wait_http(user, manager, timeout, *, authorized=False, check_identity=False)
         checks.extend((urljoin(base, "/idp/v1/auth/public_key"), 200) for base in (manager, user))
     for endpoint, expected in checks:
         while True:
+            wrong_page = False
             try:
                 with opener.open(endpoint, timeout=3) as response:
                     status = response.status
-                    if (endpoint.endswith("/admin/authz/")
-                            and "<title>知识权限管理</title>".encode() not in response.read(8192)):
-                        raise ValueError(
-                            "Manager did not serve enterprise authz-admin. Check the nginx template mount."
-                        )
+                    wrong_page = (endpoint.endswith("/admin/authz/")
+                                  and "<title>知识权限管理</title>".encode() not in response.read(8192))
             except HTTPError as error:
                 status = error.code
+                error.close()
             except OSError:
                 status = None
-            if status == expected:
+            if status == expected and not wrong_page:
                 break
+            if refresh_manager and endpoint.startswith(f"{manager}/"):
+                # A recreated manager or authz-admin can get a new Compose address.
+                # Refresh nginx's startup DNS exactly once, only on a failed route.
+                refresh_manager()
+                refresh_manager = None
+            elif wrong_page:
+                raise ValueError("Manager did not serve enterprise authz-admin. Check the nginx template mount.")
             if time.monotonic() >= deadline:
                 raise ValueError(f"Readiness timeout: {endpoint} (HTTP {status})")
             time.sleep(2)
@@ -330,6 +419,40 @@ def stores_for(selected):
     return ("kbs-redis", *(s for name in selected for s in PROVIDERS[name][1]))
 
 
+def _check_adapter(services, name):
+    service = services[PROVIDERS[name][1][-1]]
+    if service.get("ports") or service.get("network_mode") == "host":
+        raise ValueError(f"The {name} adapter must stay on the private Compose network")
+    key = services["kb-gateway"]["environment"].get(_adapter_key_env(name))
+    if not (key or "").strip() or key != service["environment"].get(ADAPTER_KEY_ENVS[name]):
+        raise ValueError(f"Missing or inconsistent {name} adapter credentials")
+
+
+def _check_weknora(services, enabled):
+    admin = services["authz-admin"]["environment"]
+    url = admin.get("AUTHZ_ADMIN_WEKNORA_ADAPTER_URL")
+    key = admin.get("AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY")
+    if not enabled:
+        if url or key:
+            raise ValueError("Unexpected WeKnora configuration in authz-admin")
+        return
+    gateway = services["kb-gateway"]["environment"]
+    if url != _adapter_url("weknora") or key != gateway[_adapter_key_env("weknora")]:
+        raise ValueError("Inconsistent WeKnora adapter configuration in authz-admin")
+    app = services["weknora-app"]["environment"]
+    database = services["weknora-postgres"]["environment"]
+    credentials = (database.get("POSTGRES_PASSWORD"), app.get("SYSTEM_AES_KEY"), app.get("JWT_SECRET"),
+                   app.get("REDIS_PASSWORD"))
+    if not all((value or "").strip() for value in credentials):
+        raise ValueError("Missing WeKnora database or application credentials")
+    adapter = services["weknora-adapter"]["environment"]
+    if adapter.get("WEKNORA_ID_PREFIX") != PREFIXES["weknora"]:
+        raise ValueError("Invalid WeKnora adapter prefix")
+    legacy = ("WEKNORA_TENANT_KEYS", "WEKNORA_ADMIN_TENANT_KEYS", "WEKNORA_AUTHZ_ADMIN_KEY")
+    if adapter.get("WEKNORA_AUTHZ_SYNC_ENABLED", "") not in ("", "false") or any(adapter.get(k) for k in legacy):
+        raise ValueError("WeKnora permission sync and tenant channels must be disabled")
+
+
 def check_authorization(platform, knowledge, selected):
     app = platform["services"]
     services = knowledge["services"]
@@ -340,21 +463,18 @@ def check_authorization(platform, knowledge, selected):
                    services["authz-postgres"]["environment"]["POSTGRES_PASSWORD"]]
     if len(set(credentials)) != len(credentials) or not all(key.strip() for key in credentials):
         raise ValueError("Enterprise authorization requires independent credentials")
-    gateway_mismatch = (gateway["KBGW_ENTERPRISE"] != "true" or gateway["KBGW_AUTHZ_MODE"] != "enforce"
-                        or gateway["KBGW_AUTHZ_KEY"] != credentials[0])
-    if (gateway_mismatch or admin["AUTHZ_ADMIN_AUTHZ_ADMIN_KEY"] != credentials[1]
+    if (gateway.get("KBGW_AUTHZ_KEY") != credentials[0] or admin["AUTHZ_ADMIN_AUTHZ_ADMIN_KEY"] != credentials[1]
             or app["identity"]["environment"]["IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY"] != credentials[2]):
         raise ValueError("Inconsistent enterprise authorization configuration")
+    if authz.get("AUTHZ_ENABLED_BACKENDS") != ",".join(selected):
+        raise ValueError("Inconsistent AUTHZ_ENABLED_BACKENDS")
+    if gateway.get("KBGW_AUTHZ_MODE") != "enforce":
+        LOG.warning("KBGW_AUTHZ_MODE=%s；--authz 默认使用 enforce。", gateway.get("KBGW_AUTHZ_MODE"))
     for name in selected:
-        key = gateway.get(_adapter_key_env(name))
-        service = services[PROVIDERS[name][1][-1]]
-        if service.get("ports") or service.get("network_mode") == "host":
-            raise ValueError(f"The {name} adapter must stay on the private Compose network")
-        adapter = service["environment"]
-        if not key or key != adapter["DA_KB_ADAPTER_KEY" if name == "dap" else "OJW_ADAPTER_KEY"]:
-            raise ValueError(f"Missing or inconsistent {name} adapter credentials")
+        _check_adapter(services, name)
     if "dap" in selected and not services["dap-postgres"]["environment"]["POSTGRES_PASSWORD"]:
         raise ValueError("Missing DA database password")
+    _check_weknora(services, "weknora" in selected)
 
 
 def verify_running(app, expected, names):
@@ -381,10 +501,13 @@ def start_timeout(managed):
     return timeout
 
 
-def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), desktop_cleared=False):
-    # Built-in releases pin service image IDs. External permission bundles select knowledge backends.
-    if backends and (settings is not None or selected is not None):
-        raise ValueError("knowledge_backends requires an external enterprise bundle")
+def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=(), config_dir=None,
+          desktop_cleared=False):
+    backends = tuple(backends)
+    if backends and any(name not in PROVIDERS for name in backends):
+        raise ValueError("Unknown knowledge backend: " + ", ".join(backends))
+    if "weknora" in backends and (config_dir is None) and not plan_only:
+        raise ValueError("WeKnora requires the configuration directory")
     timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
     stores = stores_for(backends)
@@ -424,16 +547,22 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         raise ValueError(f"Missing enterprise dependencies: {', '.join(builds)}")
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
+    if employee.DEMO_SERVICE in services:
+        run_up(app, (employee.DEMO_SERVICE,), timeout, reconcile=True)
     if backends:
-        # Manager Web resolves authz-admin at nginx startup.
+        # Make the authorization page available before starting Manager Web.
         run_up(app, PLATFORM[:5], timeout, reconcile=True)
         run_up(kb, ("authz-postgres",), timeout, reconcile=True)
         run(*kb, "run", "--rm", "--no-deps", "authz-migrate")  # NOSONAR(S4721) Fixed Compose migration service
         run_up(kb, ("openfga",), timeout, reconcile=True)
         run_up(kb, ("authz", "authz-admin"), timeout, reconcile=True)
-        if "dap" in backends:
+        if settings is None and "dap" in backends:
             run_up(kb, ("dap-postgres",), timeout, reconcile=True)
             provision.configure_dap(kb, knowledge["services"]["da-engine"]["environment"], preserve_existing=True)
+        if "weknora" in backends:
+            run_up(kb, PROVIDERS["weknora"][1][:-1], timeout, reconcile=True)
+            provision.configure_weknora(kb, config_dir)
+            run_up(kb, ("weknora-adapter",), timeout, reconcile=True)
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
         run_up(app, PLATFORM[:6], timeout)
@@ -457,15 +586,20 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
     if settings is not None:
         verify_running(app, expected, PLATFORM[6:])
     check_ports(app, platform, timeout)
+    if backends:
+        check_knowledge(app, platform, timeout, backends, knowledge)
     if settings is not None:
         provision.initialize_manager(app, settings, platform, model)
+        if backends:
+            provision.initialize_authorization(kb, settings)
+        provision.connect_hub_sources(app, settings, platform, LOG)
         LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
-    user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends))
+    user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends), app=app)
     if settings is not None:
         try:
             provision.verify_first_access(settings, user, min(90, timeout))
         except (OSError, KeyError, json.JSONDecodeError) as exc:
-            raise ValueError("First login verification failed. Check user1, Identity and the Manager grants "
+            raise ValueError("First login verification failed. Check KBS_AUTH_MODE, Identity and Manager grants "
                              f"({type(exc).__name__}).") from exc
     LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
 
@@ -483,22 +617,64 @@ def reconcile_service(app, name, timeout):
     run(*app, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", str(timeout), name)
 
 
-def check_http(platform, timeout, managed, *, authorized=False):
+def check_http(platform, timeout, managed, *, authorized=False, app=None):
     if "desktop-https" in platform["services"]:
         desktop_tls.wait_for_services(platform["services"], timeout)
     user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
-    wait_http(user, manager, timeout, check_identity=managed, authorized=authorized)
+    extra = {}
+    if managed and authorized and app:
+        def refresh_manager():
+            run(  # NOSONAR(S4721) Fixed manager-web service and nginx reload arguments.
+                *app, "exec", "-T", "manager-web", "nginx", "-s", "reload", check=False,
+            )
+        extra["refresh_manager"] = refresh_manager
+    wait_http(user, manager, timeout, check_identity=managed, authorized=authorized, **extra)
     return user, manager
 
 
+def check_knowledge(app, platform, timeout, backends, knowledge):
+    # The process health check may pass before the first successful adapter refresh.
+    port = int(platform["services"]["gateway"]["environment"]["WEB_PORT"])
+    run(  # NOSONAR(S4721) Fixed probe script with separate port, timeout, mode and backend arguments
+        *app, "exec", "-T", "web-server", "python", "-c", CHECK_KNOWLEDGE,
+        str(port), str(timeout), knowledge["services"]["kb-gateway"]["environment"].get("KBGW_AUTHZ_MODE", "off"),
+        *backends,
+    )
+
+
+def managed_groups(platform_config=None):
+    backends = employee.knowledge_backends() if employee.authz_enabled() else ()
+    extras = (employee.DEMO_SERVICE,) if employee.demonstration() else ()
+    if platform_config and "desktop-https" in platform_config["services"]:
+        extras += ("desktop-https",)
+    return PLATFORM + extras, stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
+
+
+def python_version_ok():
+    return sys.version_info >= (3, 11, 4)
+
+
 def main():
+    if not python_version_ok():
+        raise ValueError(
+            "需要 Python 3.11.4 或更高版本（当前 %d.%d.%d）；请设置 PYTHON 指向合适的解释器后重试"
+            % sys.version_info[:3])
     settings = Path(sys.argv[1]).expanduser().resolve()
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
     action = sys.argv[2]
     if action == "check-build-space":
         check_storage(12)
         return
+    if first_install.builtin(settings) or action == "configure-login":
+        employee.configure(settings, action, LOG)
+    if action == "configure-login":
+        return
     options = options_for(settings)
+    if action == "knowledge-backends":
+        output = logging.Logger("enterprise.start.output", level=logging.INFO)
+        output.addHandler(logging.StreamHandler(sys.stdout))
+        output.info("%s", ",".join(options.get("knowledge_backends", ())))
+        return
     if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
         releases.deploy(sys.modules[__name__], settings, action)
         return
@@ -510,7 +686,7 @@ def main():
     had_desktop = (settings / "desktop-https/compose.https.json").is_file()
     app, kb = projects(settings, options, action=action)
     desktop_cleared = action == "up" and had_desktop and not (settings / "desktop-https/compose.https.json").is_file()
-    platform_names = PLATFORM
+    platform_names = PLATFORM + ((employee.DEMO_SERVICE,) if employee.demonstration() else ())
     if Path(app[-1]).name == "compose.https.json" and "desktop-https" in json.loads(
             Path(app[-1]).read_text(encoding="utf-8"))["services"]:
         platform_names += ("desktop-https",)
@@ -528,7 +704,8 @@ def main():
                                                    state["port"], state["origin"])
             groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan", backends=backends, desktop_cleared=desktop_cleared)
+        start(app, kb, plan_only=action == "plan", backends=backends, config_dir=settings,
+              desktop_cleared=desktop_cleared)
     elif action == "status":
         for project, names, env in groups:
             run(*project, "ps", "-a", *names, env=env)

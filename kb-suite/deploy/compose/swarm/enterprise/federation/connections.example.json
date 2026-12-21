@@ -1,0 +1,29 @@
+{
+  "connections": [
+    {
+      "provider_type": "oauth2_userinfo",
+      "connection_id": "staff",
+      "name": "员工统一认证",
+      "issuer": "https://login.example.org/saaslogin1/oauth2",
+      "organization_id": "org_a",
+      "client_id": "<OAuth 应用标识>",
+      "client_secret": "<由部署方填写>",
+      "redirect_uri": "https://work.example.org/idp/v1/auth/federation/staff/callback",
+      "authorization_endpoint": "https://login.example.org/saaslogin1/oauth2/authorize",
+      "token_endpoint": "https://login.example.org/saaslogin1/oauth2/accesstoken",
+      "userinfo_endpoint": "https://login.example.org/saaslogin1/oauth2/userinfo",
+      "logout_endpoint": "https://login.example.org/logout",
+      "scope": "base.profile",
+      "display": "page",
+      "userinfo_auth": "query",
+      "handoff_access_token": false,
+      "pkce": false,
+      "tenant_field": "tenantId",
+      "expected_tenant": "sample-tenant",
+      "subject_field": "uuid",
+      "subject_prefix": "uuid~",
+      "user_id_strategy": "external_subject",
+      "name_fields": ["displayName", "cn", "givenName", "uid"]
+    }
+  ]
+}

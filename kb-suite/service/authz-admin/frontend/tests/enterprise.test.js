@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import {
   canManageOrganization, candidates, excludedSubgroups, grantBody, grantsFor, groupOptions,
-  requestManagement, scopeRoles, spacePolicy,
+  creationBackends, requestManagement, resourceNames, scopeRoles, spaceLabel, spacePolicy,
 } from '../src/enterprise/management.js';
 
 test('read the latest Manager session, restrict its destination and stop after logout', async (t) => {
@@ -43,7 +43,7 @@ test('read the latest Manager session, restrict its destination and stop after l
   assert.equal(request.mock.callCount(), 2);
 });
 
-test('only platform can assign organizations and only DA spaces can be assigned', () => {
+test('only platform can assign organizations and OJW spaces cannot be assigned', () => {
   const native = [{ space_id: 'space_b', backend_id: 'ojw' }];
   const mixed = [...native, { space_id: 'space_a', backend_id: 'dap' }];
   assert.deepEqual(scopeRoles('platform', mixed), ['tenant', 'space']);
@@ -92,4 +92,18 @@ test('user and group grants retain the exact direct resource, subject and role',
   assert.deepEqual(grantsFor(grants, 'dap_1', 'dap_doc'), [doc]);
   assert.deepEqual(grantBody('dap_1', null, { ...library, group_id: null }, false), { ...library, remove: false });
   assert.deepEqual(grantBody('dap_1', 'dap_doc', { ...doc, user_id: null }, true), { ...doc, remove: true });
+});
+
+test('managed backends respect deployment choices and default space labels', () => {
+  assert.deepEqual(creationBackends([]), ['dap']);
+  assert.deepEqual(creationBackends(['ojw']), []);
+  assert.deepEqual(creationBackends(['weknora', 'ojw']), ['weknora']);
+  assert.deepEqual(creationBackends(['dap', 'weknora', 'ojw']), ['dap', 'weknora']);
+  const spaces = [
+    { space_id: 'dap_default', backend_id: 'dap' }, { space_id: 'wk_default', backend_id: 'weknora' },
+    { space_id: 'ojw_default', backend_id: 'ojw' },
+  ];
+  const names = resourceNames({ spaces, users: [], groups: [], kbs: [], tenants: [] });
+  assert.deepEqual(spaces.map((s) => spaceLabel(s, names)), ['默认空间 · DA', 'WeKnora 默认空间 · WeKnora', '只读空间 · OJW-Knora']);
+  assert.deepEqual(scopeRoles('tenant', [spaces[1]]), ['space']);
 });

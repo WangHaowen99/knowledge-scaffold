@@ -110,9 +110,13 @@ def startup(tmp_path):
     enterprise = deploy / "swarm" / "enterprise"
     enterprise.mkdir(parents=True)
     shutil.copyfile(COMPOSE_ROOT / "swarm/provision_swarm.py", deploy / "swarm/provision_swarm.py")
-    for name in ("start.py", "enterprise_cli.py", "first_install.py", "provision.py", "desktop_tls.py", "skillhub.py",
-                 "enterprise_images.py", "releases.py", "build_plan.py", "verify_control_plane.py", "pinned_sources.py"):
+    for name in (
+        "start.py", "desktop_tls.py", "employee.py", "skillhub.py", "enterprise_cli.py",
+        "first_install.py", "provision.py", "enterprise_images.py", "releases.py",
+        "build_plan.py", "verify_control_plane.py", "pinned_sources.py",
+    ):
         shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
+    shutil.copytree(COMPOSE_ROOT / "swarm/enterprise/federation", enterprise / "federation")
     settings = tmp_path / "settings"
     settings.mkdir()
     (settings / "secrets.env").write_text("", encoding="utf-8")
@@ -351,6 +355,137 @@ def test_platform_build_refuses_to_lose_cancellation(startup):
     assert result.returncode != 0
     assert "lacks document parser cancellation" in result.stderr
     assert not any(call[0] == "build" for call in calls)
+
+
+@pytest.mark.parametrize("arguments,mode,authz", [
+    (["--auth", "oauth2", "logs", "manager", "--authz"], "oauth2", "on"),
+    (["restart", "--auth=oauth2-demo", "manager-web", "--no-authz"], "oauth2-demo", "off"),
+    (["--authz", "plan", "--auth", "local"], "local", "on"),
+])
+def test_global_modes_override_environment_and_deploy_file(startup, tmp_path, arguments, mode, authz):
+    settings = tmp_path / "settings"
+    (settings / "deploy.env").write_text("KBS_AUTH_MODE=local\nKBS_KNOWLEDGE_AUTHZ=off\nKBS_USER_PORT=19012\n")
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os, sys\n'
+        'print(json.dumps([sys.argv[2:], os.getenv("KBS_AUTH_MODE"), '
+        'os.getenv("KBS_KNOWLEDGE_AUTHZ"), os.getenv("KBS_USER_PORT")]))\n'
+    )
+    result, calls = startup(*arguments, KBS_EDITION="enterprise", PYTHON=sys.executable,
+                            KBS_AUTH_MODE="local", KBS_KNOWLEDGE_AUTHZ="off")
+    assert result.returncode == 0, result.stderr
+    import json
+    args, selected, permission, port = json.loads(result.stdout)
+    assert (selected, permission, port) == (mode, authz, "19012")
+    assert args == [a for a in arguments if a in ("logs", "manager", "restart", "manager-web", "plan")]
+    assert all(call[0] != "docker" for call in calls)
+
+
+@pytest.mark.parametrize("arguments", [["--auth"], ["--auth=wrong"], ["plan", "--auth", "--authz"]])
+def test_invalid_global_auth_stops_before_docker(startup, arguments):
+    result, calls = startup(*arguments, KBS_EDITION="enterprise")
+    assert result.returncode != 0
+    assert "--auth" in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize("source", ["environment", "deploy.env"])
+def test_old_login_mode_is_explicitly_rejected(startup, tmp_path, source):
+    kwargs = {"KBS_EDITION": "enterprise"}
+    if source == "environment":
+        kwargs["KBS_LOGIN_MODE"] = "obsolete"
+    else:
+        (tmp_path / "settings/deploy.env").write_text("KBS_LOGIN_MODE=obsolete\n")
+    result, calls = startup("plan", **kwargs)
+    assert result.returncode != 0
+    assert "KBS_LOGIN_MODE" in result.stderr and "KBS_AUTH_MODE" in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize("environment,expected", [({}, ["oauth2-demo", "on", "19012"]),
+    ({"KBS_AUTH_MODE": "local", "KBS_KNOWLEDGE_AUTHZ": "off", "KBS_USER_PORT": "19013"},
+     ["local", "off", "19013"])])
+def test_deploy_modes_are_loaded_without_overwriting_environment(startup, tmp_path, environment, expected):
+    (tmp_path / "settings/deploy.env").write_text(
+        "KBS_AUTH_MODE=oauth2-demo\nKBS_KNOWLEDGE_AUTHZ=on\nKBS_USER_PORT=19012\n"
+    )
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'print(json.dumps([os.getenv(k) for k in ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ", "KBS_USER_PORT")]))\n'
+    )
+    result, _ = startup("status", KBS_EDITION="enterprise", PYTHON=sys.executable, **environment)
+    assert result.returncode == 0
+    import json
+    assert json.loads(result.stdout) == expected
+
+
+
+def test_deploy_file_project_names_reach_enterprise_launcher(startup, tmp_path):
+    (tmp_path / "settings/deploy.env").write_text(
+        "KBS_ENTERPRISE_PROJECT=team-enterprise\nKBGW_PORT=15211\nKBS_USER_PORT=15201\n",
+        encoding="utf-8",
+    )
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'print(json.dumps([os.getenv(k) for k in ("KBS_ENTERPRISE_PROJECT", "KBGW_PORT", "KBS_USER_PORT")]))\n',
+        encoding="utf-8",
+    )
+    result, _ = startup("status", KBS_EDITION="enterprise", PYTHON=sys.executable)
+    assert result.returncode == 0, result.stderr
+    import json
+    assert json.loads(result.stdout) == ["team-enterprise", "15211", "15201"]
+
+
+
+
+def test_interactive_prompt_selects_modes(startup, tmp_path):
+    import pty
+    import select
+    import time
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'print(json.dumps([os.getenv(k) for k in ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ")]))\n',
+        encoding="utf-8",
+    )
+    master, slave = pty.openpty()
+    process = subprocess.Popen(  # NOSONAR(S4721) Local synthetic deployment with shell substitutes
+        [bash_executable(), str(tmp_path / "deployment/kbsuite.sh"), "up"],
+        stdin=slave, stdout=slave, stderr=slave,
+        env={**os.environ, "KBS_SECRETS_DIR": (tmp_path / "settings").as_posix(),
+             "KBS_EDITION": "enterprise", "PYTHON": sys.executable,
+             "KBS_PROJECT": "synthetic-startup"},
+        close_fds=True,
+    )
+    os.close(slave)
+    output = ""
+    answers = ["3\n", "2\n"]
+    sent = 0
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk.decode("utf-8", "replace")
+            for marker in ("1/2/3", "1/2"):
+                if sent < len(answers) and output.count(marker) > sent and output.endswith("："):
+                    os.write(master, answers[sent].encode())
+                    sent += 1
+                    break
+        if process.poll() is not None and sent == len(answers):
+            break
+    process.wait(timeout=10)
+    os.close(master)
+    assert process.returncode == 0, output
+    assert "模拟企业统一认证" in output
+    assert '"oauth2-demo"' in output and '"off"' in output
 
 
 def test_swarm_not_ready_stops_before_edge_and_retirement(startup):

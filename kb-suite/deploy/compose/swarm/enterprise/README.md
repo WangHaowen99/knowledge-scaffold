@@ -1,10 +1,44 @@
 # Enterprise integration build
 
+## 内置部署的认证与知识权限
+
+在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh` 或 `./kbsuite.sh up`，全新内置安装默认使用 Swarm 企业版自带认证（`local`），创建 `user1`，启动 DA 知识管线、OpenFGA、authz 和 authz-admin，网关使用 `KBGW_AUTHZ_MODE=enforce`，不启动 WeKnora 和 OJW。本地默认组织为 `workswarm`，空间为 `dap_default`，保留桌面端支持。
+
+两个开关互相独立，可放在子命令前后：
+
+| 设置 | 命令行 | 环境变量或 `deploy.env` | 默认值 |
+| --- | --- | --- | --- |
+| 认证 | `--auth local\|oauth2\|oauth2-demo`，也支持 `--auth=oauth2` | `KBS_AUTH_MODE` | `local` |
+| 知识权限 | `--authz` / `--no-authz` | `KBS_KNOWLEDGE_AUTHZ=on\|off` | `on` |
+| 权限栈知识后端 | `--backends dap\|weknora\|dap,weknora` | `KBS_KNOWLEDGE_BACKENDS` | `dap` |
+
+命令行优先于环境变量，环境变量优先于 `$KBS_SECRETS_DIR/deploy.env`。旧变量 `KBS_LOGIN_MODE` 会报错，请改用 `KBS_AUTH_MODE`。
+
+| 组合 | 登录方式 | 知识服务 |
+| --- | --- | --- |
+| `./kbsuite.sh --no-authz` | 本地账号，初始化 `user1` | WeKnora + DA + OJW |
+| `./kbsuite.sh`（或加 `--authz`） | 本地账号，初始化 `user1` | DA + OpenFGA + authz + authz-admin |
+| `./kbsuite.sh --auth oauth2 --no-authz` | 外部 OAuth 2.0，使用 `oauth2_userinfo` | WeKnora + DA + OJW |
+| `./kbsuite.sh --auth oauth2`（或加 `--authz`） | 外部 OAuth 2.0，使用 `oauth2_userinfo` | DA + OpenFGA + authz + authz-admin |
+
+`--backends` 只在知识权限开启时生效，选择权限栈里启用的知识库后端：`dap` 为 DA 知识管线（默认），`weknora` 为 WeKnora，`dap,weknora` 两者同时启用。WeKnora 后端会额外启动 WeKnora 实例与适配器，并生成 `weknora.env` 凭据；首次 `up` 将选择保存在 `enterprise/backends-mode`，此后未指定时沿用，切换后端请使用独立配置目录、项目名、端口和数据卷新装。交互式首次 `up` 会依次提示认证方式、权限栈和后端。
+
+`oauth2-demo` 是 OAuth 2.0 的本机回环模拟 IdP 变体，只暴露 OAuth 2.0 连接（不显示 OIDC），默认开启知识权限栈，并与 Swarm 原生登录共存（`IDENTITY_FEDERATION_ONLY=false`，保留 `user1`，统一使用组织 `workswarm`）。工作台 `/auth` 同时提供本地账号表单和「使用 企业登录 · OAuth 2.0 登录」按钮，模拟 IdP 登录页也提供「使用 Swarm 原生账号登录」按钮可随时切回 `/auth`。同一配置目录支持在 `local` 与 `oauth2-demo` 之间原地切换，无需清空重建；无模型配置时可使用登录演示占位配置（此时聊天和文档向量化不可用）。模拟 IdP、工作台和管理台端口分别由 `KBS_DEMO_IDP_PORT`、`KBS_USER_PORT`、`KBS_MANAGER_PORT` 设置，需互不冲突。
+
+外部 OAuth 2.0（`oauth2`）首次配置可执行 `./kbsuite.sh configure-login`，交互终端中填写连接信息；非交互运行须提前提供 `$KBS_SECRETS_DIR/federation/connections.json`。未指定认证方式时，这个命令按 `oauth2` 检查；已选择 `oauth2-demo` 的目录沿用模拟认证。它不写模式锁。普通无参数启动不会询问登录方式。外部 `oauth2` 模式不生成 `USER_PASSWORD`，默认使用 `IDENTITY_FEDERATION_ONLY=true`；`local` 和 `oauth2-demo` 均保留本地 `user1` 账号密码。OAuth 的组织 ID 来自连接配置（`oauth2-demo` 默认 `workswarm`），Manager 和知识权限服务使用相同组织。
+
+首次 `up` 将认证和知识栈分别保存在 `enterprise/login-mode`、`enterprise/knowledge-mode`。以后未指定开关时沿用记录，同一目录允许在 `local` 与 `oauth2-demo` 之间原地切换，与外部 `oauth2` 或知识权限栈冲突的显式设置会报错。旧版安装没有锁文件时视为 `local`；若有 `authz.ready`，知识栈沿用 `on`，否则检测到 `prepared`、`projects.json`、`releases/history.json` 或 `weknora.ready` 时沿用 `off`，不会因新默认值而切换。只有没有安装痕迹和知识模式锁的全新安装才默认 `on`；原有本地安装可原地升级。切换到外部 `oauth2` 或更换知识权限栈请使用独立配置目录、项目名、端口和数据卷。`plan` 只预览，不写锁文件、凭据或演示配置。
+
+知识权限栈默认开启，使用 `KBGW_AUTHZ_MODE=enforce`，默认只启用 DA 后端（`--backends weknora` 或 `dap,weknora` 可启用 WeKnora；OJW 不启用），初始化当前组织和 `dap_default`；权限关闭时管理页的 `/admin/authz/` 返回 404，Manager Web 无需解析未启动的权限服务。控制面镜像同时包含桌面、OAuth 和知识权限能力，按运行配置启用；保留 `desktop-https` 与桌面网关配置。
+
+以下外部部署包的 `enterprise-start.json` 和手动组件说明仍适用；外部包可单独挂载 OAuth 连接，不要求启用知识权限。内置部署无需为了开启权限手动设置 `knowledge_backends`，使用 `--backends` 选择后端。
+
+
 对话并发、首帧转发、旧版兼容镜像和回退步骤见[流式回归报告](CHAT_STREAM_TEST_REPORT.md)。
 
 在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 !746 的七份执行端源码和独立管理面归档。工作台和管理台分别使用回环端口 29012 和 29003。
 
-启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
+全新内置部署默认启用企业知识权限，关闭使用 `--no-authz`；外部部署包请按[知识权限部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
 
 This build applies enterprise-specific patches to the native enterprise image.
 It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
@@ -71,13 +105,13 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 脚本会自动部署独立的 SkillHub 项目，接入管理台和执行端，并把插件站点地址注入用户端。默认只读站点为 `http://127.0.0.1:9002`；端口冲突时设置 `KBS_SKILLHUB_PORT`。已有安装和中断续装沿用原来的启用状态和端口。使用手工部署的广场时，请在新装前在 `$KBS_SECRETS_DIR/deploy.env` 中设置 `KBS_PRIVATE_SKILLHUB=off`，继续使用原接入方式。
 
-部署不会修改助手模板或现有授权。管理员按[私有广场接入说明](private-hub/README.md)创建技能源、绑定助手，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
+部署只为默认助手模板补一次企业技能源和连接器源引用，并让执行端的技能、插件、连接器、专家、专家团目录和管理台的专家包清单改读企业广场，离线时无需访问公网 Hub。专家和专家团还需管理员建专家包并在助手模板中引用后才对用户可见。不改其他模板或现有授权。技能源、发布与下线见[私有广场接入说明](private-hub/README.md)，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
 
 ### 全新服务器
 
 1. 确保当前用户能使用 Docker，进入本目录运行 `./kbsuite.sh`。首次按提示填入容器可访问的 OpenAI 兼容接口地址 `KBS_LLM_BASE_URL` 和密钥 `KBS_LLM_API_KEY`。无人值守可预先设置这两个环境变量，或写入配置目录下的 `secrets.env`（每行一个 `变量名=值`）。不要把密钥写入仓库或命令行参数。
 2. 默认聊天模型为 `qwen-plus`，向量模型为 `text-embedding-v4`。若接口提供不同模型，在首次启动前设置 `DA_KB_CHAT_MODEL`（同时用于企业助手初始模板）、`DA_MODEL_NAME`、`LF_MODEL_NAME`、`WEKNORA_CHAT_MODEL`；向量模型用 `DA_KB_EMBED_MODEL`、`WEKNORA_EMBED_MODEL`。DA 知识管线要求 1024 维；WeKnora 可另设 `WEKNORA_EMBED_DIM`。启动就绪不代表模型推理或向量化已经验证。
-3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，初始化 DA 知识管线与 WeKnora。WeKnora 注册服务账号后关闭注册。OJW 由服务自身初始化。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
+3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，默认初始化 DA 知识管线及知识权限组织 `workswarm`、空间 `dap_default`。仅在 `--no-authz` 或已识别的旧模式下初始化 WeKnora（注册服务账号后关闭注册）和 OJW。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
 4. 配置目录默认是 `~/.config/kb-suite`。请将整个目录和数据卷一起备份。启动失败排障后重新运行原命令，已完成的初始化不会重复执行。若发现同名旧卷、已有配置缺失或数据库卷丢失，先恢复与之对应的配置和卷；另起一套平台需同时换用新的 `KBS_SECRETS_DIR`、`KBS_ENTERPRISE_PROJECT`、`KBS_PROJECT` 和端口（`KBS_USER_PORT`、`KBS_MANAGER_PORT`、`KBS_SKILLHUB_PORT`、`KBGW_PORT`、`DA_ENGINE_PORT`、`LF_ENGINE_PORT`），并在后续操作中保持一致。
 
 如果平台部署在远程服务器，可在自己的电脑上执行 `ssh -N -L 15199:127.0.0.1:15199 -L 15200:127.0.0.1:15200 用户名@服务器地址`，保持该终端连接。用浏览器访问 `http://127.0.0.1:15200`，以 `admin` 登录管理台，检查 WorkSwarm 实例；访问 `http://127.0.0.1:15199`，以 `user1` 登录用户端，进入「任务 → 新建任务」检查 Jiuwen、DeepAnalyze 和知识库入口。新建环境的知识库列表为空是正常的。
@@ -114,7 +148,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 {"bundle": "enterprise", "knowledge_compose": "release/compose.yaml"}
 ```
 
-启动前先检查两份 Compose、挂载和网络对应关系。Python 预检只输出缺少的标准构建项，`kbsuite.sh` 按固定清单执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。构建失败或复查仍缺少标准镜像或必需的 DA 挂载文件时，停止启动。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，依次启动管理基础服务、三类知识后端及适配器、知识网关和引擎、执行和用户入口。不会启动历史单容器 Swarm 或 edge。
+启动前先检查两份 Compose、挂载和网络对应关系。Python 预检只输出缺少的标准构建项，`kbsuite.sh` 按固定清单执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。构建失败或复查仍缺少标准镜像或必需的 DA 挂载文件时，停止启动。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，按所选知识模式启动管理基础服务、知识后端及适配器、知识网关和引擎、执行和用户入口；权限开启时先使 authz-admin 就绪，再启动 Manager Web。不会启动历史单容器 Swarm 或 edge。
 
 单实例直连部署的企业版清单共 10 项：`postgres`、`redis`、`minio`（S3 兼容存储）、`identity`、`manager`、`manager-web`、`agentserver`、`gateway`、`web-server`、`user-web`。对应原生 `AGENT_RUNTIME_DEPLOY_MODE=off`，网关直连预启动的单个 AgentServer，不启动独立的 Runtime；当前部署包另设 `SANDBOX_TYPE=off`，未启用沙箱。集成层另启 14 项知识和引擎服务。切换原生多实例或沙箱模式需要额外部署对应服务并配置路由或隔离环境。
 
@@ -132,9 +166,13 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 同一容器内运行两个独立的 AgentServer 及各自的 Worker，使用不同的进程标识、WebSocket 与 HTTP 端口，共享原工作区和持久化存储。直连网关按 Web 用户固定分流，追问和中断需携带相同用户身份；同一用户的多个会话不会分散。无用户身份及非 Web 通道走主进程，不跨进程重试。任一前端进程意外退出时整组重启，未完成的请求可能中断。该模式不提供高可用，不改变模型限额，也不适用于独立 Runtime、Lite 或外部包。上线前验证本环境的工具回调、文件和定时任务。
 
-脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口，并在首次安装时通过用户端以 `user1` 登录，验证能获取 WorkSwarm 助手后注销。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
+脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口；本地认证首次安装时以 `user1` 登录，验证能获取 WorkSwarm 助手后注销；OAuth 2.0 模式检查认证跳转入口。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
 
 任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
+
+DeepAnalyze 等三方引擎通过宿主 MCP 服务 `swarm_skills` 获得与 Jiuwen 原生引擎相同的会话信息：技能库包括租户技能、任务项目内的技能（企业版仅限租户目录内的项目）、已启用插件和所选连接器自带的技能，用 `list_host_skills` 分页查看；`get_host_session_context` 返回当前专家与执行引擎、已启用插件、连接器、本助手可用模型及当前模型，只含名称、说明和版本，不含连接地址、请求头或密钥。会话开始时引擎会收到这些信息的概要；对话中切换插件或连接器后，引擎调用该工具即可读到最新状态。原生引擎同样只看到当前专家，不提供全部已安装专家的列表。
+
+用户端“扩展”提供插件广场，只列出企业广场发布的 Agent 插件；安装后在“我的扩展 → Agent 插件”中管理，并可在对话输入框“+”的扩展面板中启用。系统插件会扩展所有用户共用的执行服务，企业版不显示；插件可以携带在执行服务上运行的连接器命令，因此企业版用户不能新建或上传本地插件。
 
 ## Windows 桌面端接入
 
@@ -152,9 +190,9 @@ export KBS_AGENTSERVER_INSTANCES=2
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 19 份、前端 13 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
+| jiuwenswarm | a3d90cc41 | 后端 22 份、前端 16 份补丁。支持桌面登录、项目目录与专家分流，按助手加载技能源并默认选中企业技能源。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误；连接器广场只显示已部署插件的页签；“扩展”提供企业插件广场，三方引擎可读取会话装备 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
-| agent-gateway | 579242552 | 企业网关，8 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
+| agent-gateway | 579242552 | 企业网关，9 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
 | agent-protocol | 908fe95ee | e2a-python-sdk，安装到基础镜像原有的可编辑导入目录 |
 | agent-memory | 2e7309eed | 记忆库 |
@@ -202,10 +240,12 @@ web_dist="$WEB_CHECKOUT/jiuwenswarm/channels/web/frontend/dist"
 input_label="$(python -B "$integration/enterprise_images.py" user-web)"
 docker buildx build --load -f "$integration/Dockerfile.user-web" \
   --label "$input_label" --label org.workswarm.enterprise.role=user-web \
-  --build-context "frontend-dist=$web_dist" -t workswarm-enterprise/user-web:local "$integration"
+  --build-context "frontend-dist=$web_dist" \
+  --build-context "user-web-config=$WEB_CHECKOUT/docker/jiuwenswarm-ee" \
+  -t workswarm-enterprise/user-web:local "$integration"
 ```
 
-前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
+前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源、User Web nginx 配置和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
 
 打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。构建和迁移都验证页面入口及其脚本、样式引用。在停止旧服务前，先使用候选镜像执行 `python /opt/enterprise-migrate-plugins.py --check-only`，缺件时重新构建插件。迁移会在各自 profile 下保留旧插件备份；回退时同时恢复镜像及对应插件目录。
 
@@ -242,12 +282,12 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 
 管理台有四类不同操作：
 
-1. **配置广场目录**：Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
+1. **配置广场目录**：内置企业版首装会自动创建并引用 `corp-skills` 源，见[接入企业私有技能广场](private-hub/README.md)。接入其他广场或独立部署时，Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
 2. **自动安装给用户**：在“预置技能 → 新建预置 Skill”中选“技能包”，填写 Skill ID、可直接下载的 ZIP 地址及可选的 SHA256；或选“技能源”，填写实际 source_id、Skill ID 与版本 ID。在 Agent模板的“预置技能”中引用，切换到已获授权的 Agent 后在“我的技能 → 预置”核验。ZIP 直链须在运行端下载白名单内；表单不接收本地 ZIP。
 3. **迁移模板**：预置技能列表的“导出”生成模板工作簿，目标环境通过“导入”选择原始 XLSX，预检后确认。相同配置复用，冲突须先处理。工作簿不包含技能包本体，不会自动创建技能源或给用户授权。
-4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业技能广场 → 新增插件或技能”，选择 ZIP、预检并确认发布。给用户配置入口还需完成第 1 步。
+4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业技能广场 → 新增资源”，选择技能、插件、连接器、专家、专家团或应用的 ZIP，预检并确认发布。给用户配置入口还需完成第 1 步；专家和专家团另需加入专家包。当前 Swarm 企业版用户端不提供应用市场，网关也不转发应用市场请求，已发布的应用只在广场站点展示，企业用户暂不能安装。
 
-技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
+技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；内置托管广场把它设为只读的企业广场地址，用户端发布不可用。登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
 
 本次对接沿用固定版本的 Hub 返回格式，依赖授权结果中存在调用方可用的访问凭据。仅设置浏览器会话 Cookie 的 Hub 版本不能直接替代它；私有化选型时须验证授权响应、发布接口及审核后可见性。
 
@@ -267,7 +307,7 @@ docker run --rm --network none --entrypoint python \
 
 ## 企业目录查询与任务隔离
 
-网关为不带任务号的目录查询和连接器安装请求复用每用户的 `shared_user_` 路由。该编号只负责服务调度，不是任务。执行端补丁 0009 对列出的只读目录查询，以及用户在 Web 端安装、连接、保存凭证、发起或等待授权、取消连接的操作，不用内部路由编号查询任务状态。连接器安装流程只匹配已认证用户本人的共享路由；显式指定任务或项目时仍检查其状态。身份、租户和所有权检查照常执行。工具调用、卸载和其他写操作不在例外范围。
+网关为不带任务号的目录查询、连接器安装和插件广场请求复用每用户的 `shared_user_` 路由。该编号只负责服务调度，不是任务。执行端补丁 0009 对列出的只读目录查询，以及用户在 Web 端安装、连接、保存凭证、发起或等待授权、取消连接的操作，不用内部路由编号查询任务状态；补丁 0019 把插件广场的目录读取和用户级安装、卸载也列入例外。这些流程只匹配已认证用户本人的共享路由；显式指定任务或项目时仍检查其状态。身份、租户和所有权检查照常执行。工具调用、连接器卸载和其他写操作不在例外范围。
 
 活动及归档任务列表过滤内部编号；网关补丁 0006 和执行端同时拒绝以内部编号为目标的删除、归档与恢复。
 
@@ -299,3 +339,11 @@ python -m kb_gateway.migrate_private_acl --db "$ACCESS_DB" \
 ```
 
 用多个 `--kb-id` 明确指定每个待迁移的库。核对预览后，在同一命令后加 `--apply --backup "$ACL_BACKUP"`，工具先创建新的 SQLite 权限备份，再原子更新归属。备份路径不能已存在。维护期间暂停其他权限管理操作，迁移后核对企业用户的知识库列表、详情、文档数量及任务选库，并验证其他用户和租户仍无权访问。不要通过关闭委托校验、修改后端公共租户或放开所有库来绕过归属问题。
+
+## 预置 MCP 用户身份委托
+
+Manager 的远程预置 MCP 模板可开启「向 MCP 传递用户身份」，默认关闭。接收方标识留空时使用 MCP 名称，下游从 `X-Delegation-Token` 验签并读取平台 `sub`。静态请求头与服务端 TLS 设置保留，企业访问令牌不转发。旧员工令牌开关和列表标记已隐藏，已有配置值保持。
+
+从 Compose 目录运行 `./kbsuite.sh trust-jwks [输出文件]` 可导出运行中企业栈的公钥；不给文件时打印到标准输出，文件已存在时拒绝覆盖，栈未启动时明确报错。下游也可读取 `https://work.example.org/.well-known/jwks.json`，执行代理 `/trust/v1/*` 仍不对外开放。接入步骤、验签代码和密钥更换处理见 [MCP 用户身份委托接入](mcp-delegated-identity.md)。本功能不依赖 OAuth handoff。
+
+`handoff_access_token` 默认改为 `false`，省略该字段的已有配置也会关闭企业 access token 交接；显式配置 `true` 仍生效。需要员工令牌转发或让动态令牌网关收到企业令牌时，请在 `connections.json` 的对应连接中显式写入 `"handoff_access_token": true`。

@@ -1,6 +1,6 @@
 import { Button } from 'antd';
 import { useState } from 'react';
-import { canManageOrganization } from './management.js';
+import { canManageOrganization, isManagedBackend } from './management.js';
 import { ROLE_SCOPE, actionLabels } from './access.js';
 import { policyFor, recipients, shareableRoles } from './sharing.js';
 import { Heading, Panel, SpacePicker } from './Controls.jsx';
@@ -35,8 +35,8 @@ function PolicyPanel({ title, subtitle, policy, roles, onEdit, busy, className }
 export default function Sharing(props) {
   const { data, names, space, setSpaceId, busy, go } = props;
   const [edit, setEdit] = useState();
-  const spaces = data.spaces.filter((s) => s.backend_id === 'dap');
-  const current = space?.backend_id === 'dap' ? space : spaces[0];
+  const spaces = data.spaces.filter((s) => isManagedBackend(s.backend_id));
+  const current = isManagedBackend(space?.backend_id) ? space : spaces[0];
   const { parent, effective, inherited } = policyFor(data.policies, current?.space_id);
   const canEdit = canManageOrganization(data.scope);
   return (
@@ -51,7 +51,7 @@ export default function Sharing(props) {
       </Heading>
       <div className="policy-panels">
         <PolicyPanel title="组织共享上限" className="policy-panel policy-panel-org"
-          subtitle={<span className="policy-caption">适用于本组织的所有 DA 空间</span>}
+          subtitle={<span className="policy-caption">适用于本组织的所有受管知识空间</span>}
           policy={parent} roles={data.roles}
           busy={busy} onEdit={canEdit && (() => setEdit('tenant'))} />
         {current ? <PolicyPanel title="空间生效规则" className="policy-panel policy-panel-space"
@@ -61,7 +61,7 @@ export default function Sharing(props) {
           </span>}
           policy={effective}
           roles={data.roles} busy={busy} onEdit={() => setEdit('space')} />
-          : <section className="panel empty"><h3>暂无可设置的 DA 空间</h3><p>OJW 只支持查看。</p></section>}
+          : <section className="panel empty"><h3>暂无可设置的知识空间</h3><p>OJW 只支持查看。</p></section>}
       </div>
       {current && <div className="panel row summary">
         <div><h3>所有者能共享什么？</h3>

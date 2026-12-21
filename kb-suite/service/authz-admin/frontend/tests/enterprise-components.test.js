@@ -102,3 +102,18 @@ test('duplicate role names retain scope, version and only the allowed role is sh
   assert.match(access, /所有者可共享上传资料/);
   assert.doesNotMatch(access, /所有者可共享阅读与检索/);
 });
+
+test('WeKnora libraries, backend labels, scopes and policy controls use the managed view', async () => {
+  const space = { ...example.spaces[0], space_id: 'wk_default', name: '', backend_id: 'weknora' };
+  const library = { ...example.kbs[0], backend_id: 'weknora', kb_id: 'wk_a', space_id: 'wk_default' };
+  const data = {
+    ...example, spaces: [space, ...example.spaces], kbs: [library, ...example.kbs],
+    assignments: example.assignments.map((row) => ({ ...row, kb_id: 'wk_a' })),
+  };
+  const result = await render('Libraries', data);
+  assert.match(result, /WeKnora 默认空间 · WeKnora/);
+  assert.match(result, /查个人权限.*分配权限.*管理空间.*修改.*移除.*收回共享/);
+  assert.match(await render('Administrators', data), /默认空间 · DA/);
+  assert.match(await render('Policies.Spaces', data), /知识后端.*WeKnora.*DA/);
+  assert.match(await render('Sharing', data), /适用于本组织的所有受管知识空间/);
+});

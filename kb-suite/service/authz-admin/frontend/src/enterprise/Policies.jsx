@@ -7,7 +7,7 @@ import Icon from './Icon.jsx';
 import ResourceLabel from './ResourceLabel.jsx';
 import {
   canManageOrganization, candidates, excludedSubgroups, groupMembers, groupOptions, matches,
-  newResourceId, spacePolicy,
+  BACKEND, creationBackends, isManagedBackend, newResourceId, spacePolicy,
 } from './management.js';
 
 function RecipientFields({ data, names, groupId, space, users, groups, setUsers, setGroups, busy }) {
@@ -34,6 +34,8 @@ function ResourceEditor({ data, names, group, space, busy, close, change, setSpa
     if (!id || (original && original !== id)) return original || '';
     return space ? names.space(id) : names.group(id);
   });
+  const backends = creationBackends(data.enabled_backends);
+  const [backend, setBackend] = useState(space?.backend_id ?? backends[0]);
   const [all, setAll] = useState(space?.create_all ?? false);
   const [users, setUsers] = useState(space?.create_users || group?.user_ids || []);
   const [groups, setGroups] = useState(space?.create_groups || group?.group_ids || []);
@@ -42,10 +44,13 @@ function ResourceEditor({ data, names, group, space, busy, close, change, setSpa
   const duplicate = name.trim() !== (space || group).name && (space ? data.spaces : data.groups).some((item) =>
     item.name === name.trim() && (space ? item.space_id : item.group_id) !== id);
   const submit = async () => {
-    const saved = space ? await change('space', spacePolicy({
-      space_id: key, name: canManageOrganization(data.scope) ? name : space.name || name,
-      create_all: all, create_users: users, create_groups: groups,
-    }), '已保存空间与建库权限') : await change('group', {
+    const saved = space ? await change('space', {
+      backend_id: backend,
+      ...spacePolicy({
+        space_id: key, name: canManageOrganization(data.scope) ? name : space.name || name,
+        create_all: all, create_users: users, create_groups: groups,
+      }),
+    }, '已保存空间与建库权限') : await change('group', {
       group_id: key, name: name.trim(), user_ids: users, group_ids: groups, remove: false,
     }, '已保存授权组');
     if (saved) {
@@ -61,6 +66,14 @@ function ResourceEditor({ data, names, group, space, busy, close, change, setSpa
           disabled={busy || (space && !canManageOrganization(data.scope))} onChange={(e) => setName(e.target.value)} />
         {duplicate && <small className="warning">此名称已使用，请选择其他名称。</small>}
       </Field>
+      {space && <Field label="知识后端" tip={id ? '创建后不可更改' : undefined}>
+        {id || backends.length === 1 ? <span className="badge blue">{BACKEND[backend]}</span> : (
+          <div className="choice-grid">
+            {backends.map((item) => <Choice key={item} title={BACKEND[item]} radio="backend" disabled={busy}
+              checked={item === backend} onChange={() => setBackend(item)} />)}
+          </div>
+        )}
+      </Field>}
       {space && <Field label="建库权限">
         <div className="choice-grid">
           <Choice title="组织全员" radio="create" checked={all} disabled={busy} onChange={() => setAll(true)} />
@@ -103,10 +116,13 @@ export function Spaces(props) {
   const [admin, setAdmin] = useState();
   const [search, setSearch] = useState('');
   const canEdit = canManageOrganization(data.scope);
-  const spaces = data.spaces.filter((s) => s.backend_id === 'dap' && matches(search, names.space(s.space_id)));
+  const canCreate = canEdit && creationBackends(data.enabled_backends).length > 0;
+  const spaces = data.spaces.filter((s) => isManagedBackend(s.backend_id)
+    && matches(search, names.space(s.space_id), BACKEND[s.backend_id]));
   const columns = [
     { title: '空间名称', width: '22%', render: (_, s) => <Person type="space" label={names.space(s.space_id)} /> },
-    { title: '知识库', width: '11%', render: (_, s) => data.kbs.filter((k) => k.space_id === s.space_id).length + ' 个' },
+    { title: '知识后端', width: 98, render: (_, s) => <span className="count">{BACKEND[s.backend_id]}</span> },
+    { title: '知识库', width: 74, render: (_, s) => data.kbs.filter((k) => k.space_id === s.space_id).length + ' 个' },
     { title: '空间管理员', width: '20%', render: (_, s) => (
       <Recipients labels={managers(data, 'space', s.space_id).map(names.user)} empty="未指定" />
     ) },
@@ -129,13 +145,13 @@ export function Spaces(props) {
   return (
     <>
       <Heading title="知识空间" description={canEdit ? '按空间指定管理员，设置哪些成员或组可以建库。' : '设置受管空间中哪些成员或组可以建库。'}>
-        {canEdit && <Button icon={<Icon name="Plus" />} type="primary" disabled={busy}
+        {canCreate && <Button icon={<Icon name="Plus" />} type="primary" disabled={busy}
           onClick={() => setEdit({})}>新建空间</Button>}
       </Heading>
       <Panel title={names.tenant + '的空间'} count={spaces.length}
         tools={<Search label="搜索空间" value={search} onChange={setSearch} />}>
-        <ManagementTable rowKey="space_id" dataSource={spaces} columns={columns} width={685}
-          empty={search ? '未找到匹配的空间' : '暂无可管理的 DA 空间'} />
+        <ManagementTable rowKey="space_id" dataSource={spaces} columns={columns} width={860}
+          empty={search ? '未找到匹配的空间' : '暂无可管理的知识空间'} />
       </Panel>
       {edit && <ResourceEditor {...{ data, names, busy }} change={props.change} setSpaceId={props.setSpaceId}
         space={edit} close={() => setEdit()} />}

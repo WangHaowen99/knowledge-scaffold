@@ -199,8 +199,9 @@ class Authorization:
             raise AuthzUnavailable()
         return data
 
-    async def spaces(self, principal: Principal) -> list[dict[str, str]]:
-        items = (await self._enterprise_json("spaces", principal)).get("items")
+    async def spaces(self, principal: Principal, *, backend_id: str | None = None) -> list[dict[str, str]]:
+        query = {"backend_id": backend_id} if backend_id is not None else {}
+        items = (await self._enterprise_json("spaces", principal, **query)).get("items")
         if not isinstance(items, list):
             raise AuthzUnavailable()
         spaces = {}
@@ -212,8 +213,15 @@ class Authorization:
                 raise AuthzUnavailable()
             if not isinstance(name, str) or not name.strip():
                 raise AuthzUnavailable()
-            spaces[space_id] = name
-        return [{"space_id": key, "name": name} for key, name in spaces.items()]
+            space = {"space_id": space_id, "name": name}
+            if "backend_id" in item:
+                provider = item["backend_id"]
+                mismatch = backend_id is not None and provider != backend_id
+                if not isinstance(provider, str) or not provider or mismatch:
+                    raise AuthzUnavailable()
+                space["backend_id"] = provider
+            spaces[space_id] = space
+        return list(spaces.values())
 
     async def shares(self, principal: Principal, kb_id: str, change: dict | None = None) -> dict:
         if change is None:
@@ -221,7 +229,7 @@ class Authorization:
         return await self._enterprise_json("shares/change", principal, kb_id=kb_id, **change)
 
     async def mutable_documents(self, principal: Principal, kb_id: str, doc_ids: list[str], action: str) -> set[str]:
-        """Check inheritance for a non-owner after the library action has been granted."""
+        """Check document inheritance after a non-owner receives a managed library action."""
         allowed = set()
         for start in range(0, len(doc_ids), DOCUMENT_BATCH):
             batch = doc_ids[start:start + DOCUMENT_BATCH]
@@ -235,6 +243,7 @@ class Authorization:
 
     async def sync_documents(self, principal: Principal, kb_id: str, items: list[dict],
                              *, remove_ids: list[str] | None = None) -> None:
+        """Register or remove metadata for one managed library at a time."""
         removed = remove_ids or []
         for start in range(0, max(len(items), len(removed)), DOCUMENT_BATCH):
             end = start + DOCUMENT_BATCH
@@ -256,7 +265,7 @@ class Authorization:
         return DocumentAccess(data["restricted"], read, download)
 
     async def documents(self, principal: Principal, kb_id: str, doc_ids: list[str]) -> DocumentAccess:
-        """Only for verified DA resources. An empty batch queries whether KB-wide data can be used."""
+        """Only for verified managed resources. An empty batch checks access to KB-wide data."""
         local = self._local(principal)
         if local is not None:
             if kb_id not in local:

@@ -18,7 +18,7 @@ import { ancestors, buildTree, findFolder, hitFolders, normFolder, type FolderNo
 import { UploadMenu, UploadTray, useUploader } from './uploader';
 import { KbScopeContext, declaredActions, declaredViews, has, loadBackends, offers, useBackends, type ActionDecl, type BackendInfo } from './backend';
 import type { Focus } from './preview';
-import { accessKey, canRead, canShare, libraryForPage, selectedSpace, supportsCreate } from './permissions';
+import { accessKey, canRead, canShare, libraryConfigSchema, libraryForPage, selectedSpace, supportsCreate } from './permissions';
 import { accessDenied, rpc } from './rpc';
 import { usePolling } from './usePolling';
 import { ToastProvider, errorText, useToast } from './toast';
@@ -145,9 +145,10 @@ function CreateGenericForm({
   const [description, setDescription] = useState('');
   const [pickedSpace, setPickedSpace] = useState('');
   const spaceId = selectedSpace(backend.spaces, pickedSpace);
-  const [config, setConfig] = useState<Record<string, unknown>>(() => schemaDefaults(backend.config_schema));
+  const schema = libraryConfigSchema(backend, rpc.enterprise);
+  const [config, setConfig] = useState<Record<string, unknown>>(() => schemaDefaults(schema));
   const [busy, setBusy] = useState(false);
-  const invalid = (backend.spaces !== undefined && !spaceId) || schemaProblems(backend.config_schema, config).length > 0;
+  const invalid = (backend.spaces !== undefined && !spaceId) || schemaProblems(schema, config).length > 0;
   const submit = async () => {
     if (!name.trim() || invalid) return;
     setBusy(true);
@@ -157,7 +158,7 @@ function CreateGenericForm({
         description,
         backend: backend.id,
         ...(spaceId ? { space_id: spaceId } : {}),
-        ...(backend.config_schema ? { config } : {}),
+        ...(schema ? { config } : {}),
       });
       notify('知识库已创建');
       onCreated(kb);
@@ -204,7 +205,7 @@ function CreateGenericForm({
       <Field label="说明" hint="写清楚这个知识库装了什么，agent 会据此判断要不要检索它。">
         <textarea className="textarea" style={{ minHeight: 90 }} value={description} onChange={(e) => setDescription(e.target.value)} />
       </Field>
-      {backend.config_schema ? <SchemaForm schema={backend.config_schema} value={config} onChange={setConfig} /> : null}
+      {schema ? <SchemaForm schema={schema} value={config} onChange={setConfig} /> : null}
     </Modal>
   );
 }

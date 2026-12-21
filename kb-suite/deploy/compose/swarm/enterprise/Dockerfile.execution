@@ -9,9 +9,15 @@ COPY dependencies /opt/baseline/dependencies
 RUN --mount=type=bind,from=enterprise-sources,target=/archives python pinned_sources.py
 
 FROM ${NATIVE_IMAGE} AS providers
+ARG UV_DEFAULT_INDEX
+ARG APT_MIRROR=http://mirrors.huaweicloud.com
 USER root
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system pytest pytest-asyncio
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN set -e \
+ && if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+ && apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 COPY --from=da-harness . /opt/src/da-harness
 COPY --from=lf-harness . /opt/src/lf-harness
 RUN uv pip install --system --no-deps /opt/src/da-harness /opt/src/lf-harness

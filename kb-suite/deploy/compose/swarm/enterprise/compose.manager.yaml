@@ -4,6 +4,7 @@ services:
     image: workswarm-enterprise/identity:${KBS_AUTHZ_TAG:-knowledge}
     environment:
       IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
+      IDENTITY_KNOWLEDGE_AUTHZ_URL: http://authz:8080
   manager:
     image: workswarm-enterprise/manager-server:${KBS_AUTHZ_TAG:-knowledge}
   manager-web:

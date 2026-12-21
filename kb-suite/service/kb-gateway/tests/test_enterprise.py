@@ -54,6 +54,7 @@ class Policy:
         self.share_options = {"users": [], "groups": [], "roles": [], "policy": {}, "assignments": []}
         self.share_error = None
         self.spaces = {"dap_default": "Default"}
+        self.weknora_spaces = {"wk_default": "WeKnora"}
         self.documents = {("dap_kb9", "dap_d1"): "a.md"}
         self.detached = set()
         self.grants = {}
@@ -100,6 +101,11 @@ class Policy:
                 self.members.add(actor)
                 return httpx.Response(200)
             if path.endswith("/spaces"):
+                if body.get("backend_id") == "weknora":
+                    items = []
+                    for key, value in self.weknora_spaces.items():
+                        items.append({"space_id": key, "name": value, "backend_id": "weknora"})
+                    return httpx.Response(200, json={"items": items})
                 return httpx.Response(200, json={"items": [{"space_id": k, "name": v} for k, v in self.spaces.items()]})
             if path.endswith("/documents/check"):
                 return httpx.Response(200, json=self.check(actor, body["kb_id"], body["doc_ids"]))
@@ -126,15 +132,21 @@ class Policy:
             if path.endswith("/documents/sync"):
                 kb = body["kb_id"]
                 assert self.owners[kb][0] == org
+                prefix = "wk_" if kb.startswith("wk_") else "dap_"
                 for item in body["items"]:
-                    assert set(item) == {"doc_id", "name"} and item["doc_id"].startswith("dap_")
+                    assert set(item) == {"doc_id", "name"} and item["doc_id"].startswith(prefix)
                     self.documents[kb, item["doc_id"]] = item["name"]
                 for doc in body.get("remove_ids", []):
+                    assert doc.startswith(prefix)
                     self.documents.pop((kb, doc), None)
             elif path.endswith("/kbs"):
                 kb = body["kb_id"]
-                assert body["space_id"] in self.spaces
-                assert kb.startswith(body["backend_id"] + "_")
+                if body["backend_id"] == "weknora":
+                    assert body["space_id"] in self.weknora_spaces
+                    assert kb.startswith("wk_")
+                else:
+                    assert body["space_id"] in self.spaces
+                    assert kb.startswith(body["backend_id"] + "_")
                 if kb in self.owners:
                     return httpx.Response(409)
                 self.owners[kb] = actor
@@ -244,9 +256,10 @@ def enterprise(tmp_path, env, monkeypatch):
         settings = Settings(authz_mode=mode, authz_url="https://policy.example.com",
                             authz_key=SecretStr(policy.key), authz_list_cache_seconds=600)
         backends = []
-        for name in ("personal", "dap", "ojw"):
+        for name in ("personal", *providers):
             backends.append({
-                "id": name, "id_prefix": name + "_", "base_url": f"https://{name}.example.com",
+                "id": name, "id_prefix": "wk_" if name == "weknora" else name + "_",
+                "base_url": f"https://{name}.example.com",
                 "default": name == "personal",
                 "credential_env": "DA_KB_ADAPTER_KEY" if name == "dap" and adapter else "",
             })

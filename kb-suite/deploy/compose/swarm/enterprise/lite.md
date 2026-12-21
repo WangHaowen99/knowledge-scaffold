@@ -1,5 +1,39 @@
 # 在单机上用官方 Lite 验证企业知识权限
 
+## 内置部署的认证与知识权限
+
+在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh` 或 `./kbsuite.sh up`，全新内置安装默认使用 Swarm 企业版自带认证（`local`），创建 `user1`，启动 DA 知识管线、OpenFGA、authz 和 authz-admin，网关使用 `KBGW_AUTHZ_MODE=enforce`，不启动 WeKnora 和 OJW。本地默认组织为 `workswarm`，空间为 `dap_default`，保留桌面端支持。
+
+两个开关互相独立，可放在子命令前后：
+
+| 设置 | 命令行 | 环境变量或 `deploy.env` | 默认值 |
+| --- | --- | --- | --- |
+| 认证 | `--auth local\|oauth2\|oauth2-demo`，也支持 `--auth=oauth2` | `KBS_AUTH_MODE` | `local` |
+| 知识权限 | `--authz` / `--no-authz` | `KBS_KNOWLEDGE_AUTHZ=on\|off` | `on` |
+| 权限栈知识后端 | `--backends dap\|weknora\|dap,weknora` | `KBS_KNOWLEDGE_BACKENDS` | `dap` |
+
+命令行优先于环境变量，环境变量优先于 `$KBS_SECRETS_DIR/deploy.env`。旧变量 `KBS_LOGIN_MODE` 会报错，请改用 `KBS_AUTH_MODE`。
+
+| 组合 | 登录方式 | 知识服务 |
+| --- | --- | --- |
+| `./kbsuite.sh --no-authz` | 本地账号，初始化 `user1` | WeKnora + DA + OJW |
+| `./kbsuite.sh`（或加 `--authz`） | 本地账号，初始化 `user1` | DA + OpenFGA + authz + authz-admin |
+| `./kbsuite.sh --auth oauth2 --no-authz` | 外部 OAuth 2.0，使用 `oauth2_userinfo` | WeKnora + DA + OJW |
+| `./kbsuite.sh --auth oauth2`（或加 `--authz`） | 外部 OAuth 2.0，使用 `oauth2_userinfo` | DA + OpenFGA + authz + authz-admin |
+
+`--backends` 只在知识权限开启时生效，选择权限栈里启用的知识库后端：`dap` 为 DA 知识管线（默认），`weknora` 为 WeKnora，`dap,weknora` 两者同时启用。WeKnora 后端会额外启动 WeKnora 实例与适配器，并生成 `weknora.env` 凭据；首次 `up` 将选择保存在 `enterprise/backends-mode`，此后未指定时沿用，切换后端请使用独立配置目录、项目名、端口和数据卷新装。交互式首次 `up` 会依次提示认证方式、权限栈和后端。
+
+`oauth2-demo` 是 OAuth 2.0 的本机回环模拟 IdP 变体，只暴露 OAuth 2.0 连接（不显示 OIDC），默认开启知识权限栈，并与 Swarm 原生登录共存（`IDENTITY_FEDERATION_ONLY=false`，保留 `user1`，统一使用组织 `workswarm`）。工作台 `/auth` 同时提供本地账号表单和「使用 企业登录 · OAuth 2.0 登录」按钮，模拟 IdP 登录页也提供「使用 Swarm 原生账号登录」按钮可随时切回 `/auth`。同一配置目录支持在 `local` 与 `oauth2-demo` 之间原地切换，无需清空重建；无模型配置时可使用登录演示占位配置（此时聊天和文档向量化不可用）。模拟 IdP、工作台和管理台端口分别由 `KBS_DEMO_IDP_PORT`、`KBS_USER_PORT`、`KBS_MANAGER_PORT` 设置，需互不冲突。
+
+外部 OAuth 2.0（`oauth2`）首次配置可执行 `./kbsuite.sh configure-login`，交互终端中填写连接信息；非交互运行须提前提供 `$KBS_SECRETS_DIR/federation/connections.json`。未指定认证方式时，这个命令按 `oauth2` 检查；已选择 `oauth2-demo` 的目录沿用模拟认证。它不写模式锁。普通无参数启动不会询问登录方式。外部 `oauth2` 模式不生成 `USER_PASSWORD`，默认使用 `IDENTITY_FEDERATION_ONLY=true`；`local` 和 `oauth2-demo` 均保留本地 `user1` 账号密码。OAuth 的组织 ID 来自连接配置（`oauth2-demo` 默认 `workswarm`），Manager 和知识权限服务使用相同组织。
+
+首次 `up` 将认证和知识栈分别保存在 `enterprise/login-mode`、`enterprise/knowledge-mode`。以后未指定开关时沿用记录，同一目录允许在 `local` 与 `oauth2-demo` 之间原地切换，与外部 `oauth2` 或知识权限栈冲突的显式设置会报错。旧版安装没有锁文件时视为 `local`；若有 `authz.ready`，知识栈沿用 `on`，否则检测到 `prepared`、`projects.json`、`releases/history.json` 或 `weknora.ready` 时沿用 `off`，不会因新默认值而切换。只有没有安装痕迹和知识模式锁的全新安装才默认 `on`；原有本地安装可原地升级。切换到外部 `oauth2` 或更换知识权限栈请使用独立配置目录、项目名、端口和数据卷。`plan` 只预览，不写锁文件、凭据或演示配置。
+
+知识权限栈默认开启，使用 `KBGW_AUTHZ_MODE=enforce`，默认只启用 DA 后端（`--backends weknora` 或 `dap,weknora` 可启用 WeKnora；OJW 不启用），初始化当前组织和 `dap_default`；权限关闭时管理页的 `/admin/authz/` 返回 404，Manager Web 无需解析未启动的权限服务。控制面镜像同时包含桌面、OAuth 和知识权限能力，按运行配置启用；保留 `desktop-https` 与桌面网关配置。
+
+以下外部部署包的 `enterprise-start.json` 和手动组件说明仍适用；外部包可单独挂载 OAuth 连接，不要求启用知识权限。内置部署无需为了开启权限手动设置 `knowledge_backends`，使用 `--backends` 选择后端。
+
+
 开发机可用这条路径联调 Swarm 工作台、Manager、知识网关、OpenFGA 和 DA。已验证组织切换、建库、上传、分块、检索、授权、下载和撤权。验收使用 Linux 回环端口和独立的合成数据。完整企业部署仍按 [#732 的 Compose 说明](knowledge-authz.md) 验收。
 
 | 组件 | 版本与用途 |
@@ -57,6 +91,13 @@ python3 -B migrate_plugins.py --source "$repos/plugins" \
 | authz、OpenFGA、authz-admin | 28391、28392、28393 | 企业模式，管理服务使用独立的 admin 密钥 |
 | kb-gateway | 28320 | 企业模式、`KBGW_TRUST_MODE=required`、`KBGW_AUTHZ_MODE=enforce`，仅登记 `dap`，前缀 `dap_`，`authz: true` |
 | DA 适配器、引擎、模型服务 | 28322、28325、28328 | 独立 DA 数据库，开启自动处理 |
+
+### 可选接入 WeKnora
+
+1. 按[接入 WeKnora](knowledge-authz.md#接入-weknora)准备独立实例、单个全权限 API 密钥和两个模型 ID，关闭自助注册。单机运行的 `weknora-adapter` 只监听回环地址。设置 `WEKNORA_ID_PREFIX=wk_` 和 `WEKNORA_AUTHZ_SYNC_ENABLED=false`，不加载 `weknora-authz.env`。清空 `WEKNORA_TENANT_KEYS`、`WEKNORA_ADMIN_TENANT_KEYS` 和 `WEKNORA_AUTHZ_ADMIN_KEY`。
+2. 在 `authz` 设置 `AUTHZ_ENABLED_BACKENDS=dap,weknora`。只用 WeKnora 时填 `weknora`，只用上表的 DA 时填 `dap`。网关的 `KBGW_BACKENDS_FILE` 指向 `enterprise-backends.json`，后端列表与授权服务保持一致。
+3. 在该文件的 `backends` 数组中登记 `id` 为 `weknora` 的条目。`id_prefix` 填 `wk_`，`base_url` 填适配器的本机地址，`credential_env` 填 `KBGW_WEKNORA_ADAPTER_KEY`，`authz` 设为 `true`。只保留一个 `default: true`，有 DA 时默认用 DA，否则优先用 WeKnora。
+4. 在 `authz-admin` 将 `AUTHZ_ADMIN_WEKNORA_ADAPTER_URL` 设为上一步的地址。`AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY`、网关的 `KBGW_WEKNORA_ADAPTER_KEY` 和适配器的 `WEKNORA_ADAPTER_KEY` 共用普通适配器密钥。平台知识管理员在 Manager 的「知识权限管理 → WeKnora 模型」测试 Chat 和 Embedding 连通性。
 
 ## 3. 启动与绑定
 

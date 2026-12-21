@@ -1,11 +1,11 @@
-"""Enterprise DA capability, owner and management operations."""
+"""Enterprise capability, owner and management operations."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import knowledge_access as access
 from ..deps import require
 from ..enterprise import audit, require_member
-from ..enterprise_documents import da_library, mutable_ids
+from ..enterprise_documents import managed_library, mutable_ids
 from ..enterprise_store import assigned_actions
 from ..knowledge_data import publish
 from ..knowledge_policy import change_policy
@@ -84,15 +84,18 @@ async def shares(request: Request, body: OwnerQuery, caller=Depends(gateway)) ->
 
 @router.post("/management/policy-preview")
 async def preview(request: Request, body: PolicyChange, caller=Depends(manager)) -> Preview:
-    async with request.app.state.service.operation(caller, body, "management.policy-preview") as conn:
-        return await change_policy(conn, caller, body, await authority(conn, body), commit=False)
+    service = request.app.state.service
+    async with service.operation(caller, body, "management.policy-preview") as conn:
+        return await change_policy(conn, caller, body, await authority(conn, body),
+                                   enabled_backends=service.enabled_backends, commit=False)
 
 
 @router.post("/management/policy")
 async def policy(request: Request, body: PolicyChange, caller=Depends(manager)) -> Recorded:
     service = request.app.state.service
     async with service.operation(caller, body, "management.policy", write=True, sync_edges=True) as conn:
-        await change_policy(conn, caller, body, await authority(conn, body), commit=True)
+        await change_policy(conn, caller, body, await authority(conn, body),
+                            enabled_backends=service.enabled_backends, commit=True)
     return Recorded()
 
 
@@ -100,7 +103,7 @@ async def policy(request: Request, body: PolicyChange, caller=Depends(manager)) 
 async def lookup(request: Request, body: Lookup, caller=Depends(manager)) -> Effective:
     service = request.app.state.service
     async with service.operation(caller, body, "management.lookup") as conn:
-        answer = await access.lookup(conn, body, await authority(conn, body))
+        answer = await access.lookup(conn, body, await authority(conn, body), enabled_backends=service.enabled_backends)
     if service.membership:
         try:
             if not await service.membership.active(body.tenant_id, body.user_id):
@@ -114,7 +117,7 @@ async def lookup(request: Request, body: Lookup, caller=Depends(manager)) -> Eff
 async def mutable(request: Request, body: Mutable, caller=Depends(gateway)) -> MutableResult:
     async with request.app.state.service.operation(caller, body, "documents.mutable") as conn:
         await require_member(conn, body.tenant_id, body.user_id)
-        kb = await da_library(conn, body)
+        kb = await managed_library(conn, body)
         ids = await mutable_ids(conn, body, kb["owner"] == body.user_id, body.doc_ids, body.action)
         await audit(conn, caller, body, "documents.mutable", space_id=kb["space_id"],
                     result="success" if set(body.doc_ids) <= set(ids) else "denied")
@@ -126,7 +129,7 @@ async def rename(request: Request, body: Rename, caller=Depends(gateway)) -> Rec
     service = request.app.state.service
     async with service.operation(caller, body, "kb.rename", write=True) as conn:
         await require_member(conn, body.tenant_id, body.user_id)
-        kb = await da_library(conn, body)
+        kb = await managed_library(conn, body)
         if kb["owner"] != body.user_id and "config" not in await assigned_actions(conn, body):
             raise HTTPException(403, "需要知识库配置权限")
         await conn.execute("UPDATE enterprise_kbs SET name=$3 WHERE tenant_id=$1 AND kb_id=$2",

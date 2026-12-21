@@ -112,7 +112,7 @@ export default function PolicyEditor({ data, names, change, busy, denied, close,
       disabled={invalid} danger={!!preview?.impacts.length} saveText={preview ? '确认保存' : '预览影响'}>
       <p className="muted policy-editor-scope">
         <ResourceLabel type={parent ? 'space' : 'tenant'} iconSize={13}>{scopeName}</ResourceLabel>
-        <span>{parent ? ' · 只能在组织允许的范围内选择' : ' · 适用于本组织全部 DA 空间'}</span>
+        <span>{parent ? ' · 只能在组织允许的范围内选择' : ' · 适用于本组织全部受管知识空间'}</span>
       </p>
       {preview ? <Impacts {...{ preview, names, data }} /> : <>
         {parent && <Choice title="继承组织共享上限" detail="移除空间单独设置，今后跟随组织策略"

@@ -5,7 +5,7 @@ import { DeleteKbSection } from './DeleteKbModal';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import { ADJUSTED_NOTICE, SettingsNav, saveKb } from './SettingsTab';
 import { has, offers, type BackendInfo, type JsonSchema } from './backend';
-import { daOwner } from './permissions';
+import { libraryConfigSchema, managedOwner } from './permissions';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { KnowledgeBase } from './types';
@@ -31,7 +31,7 @@ export default function GenericSettings({
   onDeleted: () => void;
 }) {
   const notify = useToast();
-  const schema = rpc.enterprise ? null : backend?.config_schema ?? null;
+  const schema = libraryConfigSchema(backend, rpc.enterprise);
   // what the server holds: the list's copy, or what was read back right after saving
   const [base, setBase] = useState<KnowledgeBase>(kb);
   useEffect(() => setBase(kb), [kb]);
@@ -45,7 +45,7 @@ export default function GenericSettings({
   const dirty = name !== base.name || description !== base.description || JSON.stringify(config) !== JSON.stringify(initial);
   const invalid = schemaProblems(schema, config).length > 0;
   const backendSchema = !rpc.enterprise && offers(kb, 'settings') ? backend?.settings_schema ?? null : null;
-  const canDelete = writable && (!rpc.enterprise || daOwner(kb, rpc.enterprise));
+  const canDelete = writable && (!rpc.enterprise || managedOwner(kb, rpc.enterprise));
   const nav: { key: Section; label: string; group: string }[] = [
     { key: 'basic', label: '基本信息', group: '基础' },
     ...(backend && backendSchema ? [{ key: 'backend' as const, label: backend.label, group: '知识后端' }] : []),
@@ -81,8 +81,9 @@ export default function GenericSettings({
           <>
             {backendSchema ? null : (
               <div className="field-hint" style={{ marginBottom: 12 }}>
-                {rpc.enterprise ? '此库支持修改名称和说明。解析、分块和检索参数由知识后端统一管理。'
-                  : <>这个知识库在「{kb.backend?.label ?? '外部知识后端'}」上，解析、分块和检索参数由该后端管理。</>}
+                {!rpc.enterprise ? <>这个知识库在「{kb.backend?.label ?? '外部知识后端'}」上，解析、分块和检索参数由该后端管理。</>
+                  : schema ? '可修改名称、说明、分块大小、分块重叠和 Wiki 开关。全局模型由管理后台统一配置。'
+                  : '此库支持修改名称和说明。解析、分块和检索参数由知识后端统一管理。'}
               </div>
             )}
             <Field label="名称">

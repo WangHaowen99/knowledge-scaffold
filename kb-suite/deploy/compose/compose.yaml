@@ -315,10 +315,11 @@ services:
       LANGFUSE_PUBLIC_KEY: ""
       LANGFUSE_SECRET_KEY: ""
       NEO4J_ENABLE: ""
-      # WeKnora refuses internal addresses (SSRF check) unless listed: the MinerU hosts it may reach.
+      # WeKnora refuses internal addresses (SSRF check) unless listed: the MinerU hosts it may reach,
+      # plus the configured model endpoint hosts (the launcher adds them to KBS_WEKNORA_SSRF_ALLOW).
       # host.docker.internal covers a MinerU on this machine; another internal MinerU goes into
       # KBS_MINERU_SSRF_ALLOW (names, "*.name" or CIDR, comma separated) and needs ./kbsuite.sh up
-      SSRF_WHITELIST_EXTRA: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
+      SSRF_WHITELIST_EXTRA: ${KBS_WEKNORA_SSRF_ALLOW:-${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}}
     volumes:
       - weknora-files:/data/files
       - weknora-docreader-tmp:/tmp/docreader:ro

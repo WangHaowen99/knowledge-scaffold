@@ -4,9 +4,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import HTTPException
 
+from .config import BACKEND_PREFIX, DEFAULT_ENABLED_BACKENDS
+from .directory import apply_members
 from .engine import EngineError
-from .enterprise_documents import da_library, document_access, sync_metadata
-from .enterprise_schemas import CreatableSpaces, DocumentCheck, Event, Management, MemberChange, Session
+from .enterprise_documents import document_access, managed_library, sync_metadata
+from .enterprise_schemas import (
+    DEFAULT_SPACE, MANAGED_BACKENDS, CreatableSpaces, DocumentCheck, Event, Management, MemberChange, Session,
+)
 from .enterprise_store import creatable_spaces
 from .membership import MembershipUnavailable, MembershipVerifier
 from .schemas import NO_GROUP, verified_tenant
@@ -47,17 +51,43 @@ async def audit(connection, caller, body, operation, *, space_id=None, kb_id=Non
 
 
 class Enterprise:
-    def __init__(self, store, membership: MembershipVerifier | None = None):
+    def __init__(self, store, membership: MembershipVerifier | None = None,
+                 enabled_backends=DEFAULT_ENABLED_BACKENDS):
         self.store = store
         self.membership = membership
+        self.enabled_backends = tuple(enabled_backends)
 
-    @staticmethod
-    def validate_context(body, operation):
+    async def missing_defaults(self, conn, tenant):
+        ids = [DEFAULT_SPACE[b][0] for b in self.enabled_backends if b in MANAGED_BACKENDS]
+        if not ids:
+            return False
+        return bool(await conn.fetchval(
+            """SELECT 1 FROM enterprise_tenants WHERE tenant_id=$1 AND (
+                   SELECT count(*) FROM enterprise_spaces WHERE tenant_id=$1 AND space_id=ANY(CAST($2 AS text[]))
+               ) < $3""", tenant, ids, len(ids),
+        ))
+
+    async def ensure_defaults(self, conn, tenant):
+        for backend in self.enabled_backends:
+            if backend in MANAGED_BACKENDS:
+                space, name = DEFAULT_SPACE[backend]
+                await conn.execute(
+                    """INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id, name)
+                       VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING""", tenant, space, backend, name,
+                )
+
+    def validate_context(self, body, operation):
         if isinstance(body, Management):
             if body.tenant_id == NO_GROUP or (not body.tenant_id and operation != "management.overview"):
                 raise HTTPException(403, "target tenant required")
         elif not verified_tenant(body.tenant_id, body.group_id):
             raise HTTPException(403, "matching group and tenant required")
+
+        # Events may report a denial after the backend has been disabled.
+        kb_id = getattr(body, "kb_id", None)
+        if kb_id and not isinstance(body, Event):
+            if not any(kb_id.startswith(BACKEND_PREFIX[b]) for b in self.enabled_backends):
+                raise HTTPException(403, "enabled backend required")
 
     @asynccontextmanager
     async def operation(self, caller, body, operation, *, write=False, sync_edges=False, verify_member=False,
@@ -105,53 +135,38 @@ class Enterprise:
             if await conn.fetchval(
                 "SELECT 1 FROM enterprise_active_members WHERE tenant_id=$1 AND user_id=$2",
                 body.tenant_id, body.user_id,
-            ):
+            ) and not await self.missing_defaults(conn, body.tenant_id):
                 await audit(conn, caller, body, "session")
                 return
         async with self.operation(caller, body, "session", write=True) as conn:
             if await conn.fetchval("SELECT 1 FROM enterprise_disabled_users WHERE user_id=$1", body.user_id):
                 raise HTTPException(403, "account disabled")
-            await conn.execute(
-                "INSERT INTO enterprise_tenants(tenant_id, group_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
-                body.tenant_id, body.group_id,
+            returning = await conn.fetchval(
+                "SELECT 1 FROM enterprise_members WHERE tenant_id=$1 AND user_id=$2", body.tenant_id, body.user_id,
             )
-            # A first visit may acquire dynamic organization-wide assignments. Re-project only
-            # when a new membership actually changes the set of users in the organization.
-            first = not await conn.fetchval(
-                "SELECT 1 FROM enterprise_members WHERE tenant_id=$1 AND user_id=$2", body.tenant_id, body.user_id)
-            if first:
-                dynamic = await conn.fetchval(
-                    "SELECT 1 FROM knowledge_assignments WHERE tenant_id=$1 AND subject_type='all' LIMIT 1",
-                    body.tenant_id,
-                )
-                if dynamic:
-                    before = await self.store.edges(conn, tenant_id=body.tenant_id)
-                await conn.execute(
-                    "INSERT INTO enterprise_members(tenant_id, user_id) VALUES($1,$2)",
-                    body.tenant_id, body.user_id,
-                )
-                if dynamic:
-                    await self.store.stage(conn, before, tenant_id=body.tenant_id)
+            await apply_members(self, conn, body.tenant_id, {body.user_id}, set(), rejoined=bool(returning))
             await require_member(conn, body.tenant_id, body.user_id)
-            await conn.execute(
-                """INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id, name)
-                   VALUES($1,'dap_default','dap','默认空间') ON CONFLICT DO NOTHING""", body.tenant_id,
-            )
             await audit(conn, caller, body, "session")
 
     async def spaces(self, caller, body: Session):
         async with self.operation(caller, body, "spaces") as conn:
             await require_member(conn, body.tenant_id, body.user_id)
-            rows = await creatable_spaces(conn, body)
+            backend = getattr(body, "backend_id", None)
+            rows = await creatable_spaces(conn, body, backend_id=backend, enabled_backends=self.enabled_backends)
             await audit(conn, caller, body, "spaces", extra={"space_ids": [row["space_id"] for row in rows]})
-            return CreatableSpaces(items=[dict(row) for row in rows])
+            items = [dict(row) for row in rows]
+            # Preserve the original wire format for unfiltered calls on legacy deployments.
+            if backend is None and self.enabled_backends == DEFAULT_ENABLED_BACKENDS:
+                for item in items:
+                    item.pop("backend_id")
+            return CreatableSpaces(items=items)
 
     async def sync_documents(self, caller, body):
         async with self.operation(
             caller, body, "documents.sync", write=True, sync_edges=bool(body.remove_ids),
         ) as conn:
             await require_member(conn, body.tenant_id, body.user_id)
-            kb = await da_library(conn, body)
+            kb = await managed_library(conn, body)
             await sync_metadata(conn, body, kb["owner"] == body.user_id)
             await audit(conn, caller, body, "documents.sync", space_id=kb["space_id"],
                         extra={"upserted": len(body.items), "remove_ids": body.remove_ids})
@@ -159,7 +174,7 @@ class Enterprise:
     async def check_documents(self, caller, body):
         async with self.operation(caller, body, "documents.check") as conn:
             await require_member(conn, body.tenant_id, body.user_id)
-            kb = await da_library(conn, body)
+            kb = await managed_library(conn, body)
             access = await document_access(conn, body, kb["owner"] == body.user_id)
             result = "denied" if body.doc_ids and not access.read else "success"
             await audit(conn, caller, body, "documents.check", space_id=kb["space_id"],
@@ -169,13 +184,16 @@ class Enterprise:
     async def register(self, caller, body):
         async with self.operation(caller, body, "kb.register", write=True, sync_edges=True) as conn:
             await require_member(conn, body.tenant_id, body.user_id)
-            if body.backend_id == "dap":
-                options = [row["space_id"] for row in await creatable_spaces(conn, body)]
+            if body.backend_id not in self.enabled_backends:
+                raise HTTPException(403, "enabled backend required")
+            if body.backend_id in MANAGED_BACKENDS:
+                await self.ensure_defaults(conn, body.tenant_id)
+                options = [row["space_id"] for row in await creatable_spaces(conn, body, backend_id=body.backend_id)]
                 if body.space_id is None and len(options) > 1:
-                    raise HTTPException(409, "select a DA space")
+                    raise HTTPException(409, "select a managed space")
                 space = body.space_id or (options[0] if options else None)
                 if space not in options:
-                    raise HTTPException(403, "DA space creation permission required")
+                    raise HTTPException(403, "space creation permission required")
             else:
                 space = "ojw_default"
                 if body.space_id not in (None, space):

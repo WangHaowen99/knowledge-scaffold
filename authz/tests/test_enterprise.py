@@ -36,13 +36,25 @@ class Database:
             CREATE TABLE access_log(id INTEGER PRIMARY KEY, subject_id, action, decision, endpoint, resource_type,
                                     resource_id, request_id, trace, created_at text DEFAULT CURRENT_TIMESTAMP);
         """)
+        # SQLite cannot ALTER CHECK constraints. Apply the actual 010 expressions at table creation.
+        migration = (ROOT / "migrations/010_enterprise_weknora.sql").read_text()
+        checks = dict(re.findall(r"ALTER TABLE (\w+) ADD CONSTRAINT \w+\s+(CHECK [^;]+);", migration))
         schema = (ROOT / "migrations/007_enterprise.sql").read_text()
+        schema = schema.replace("CHECK (backend_id IN ('dap', 'ojw'))", checks["enterprise_spaces"])
+        schema = schema.replace(
+            "CHECK (starts_with(kb_id, backend_id || '_') AND length(kb_id) > length(backend_id) + 1)",
+            checks["enterprise_kbs"],
+        )
         schema = schema.replace("CREATE OR REPLACE VIEW", "CREATE VIEW")
         schema = schema.replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN")
         schema = schema.replace("SELECT FROM", "SELECT 1 FROM")
         self.db.executescript(schema)
         schema = (ROOT / "migrations/008_enterprise_da.sql").read_text()
         schema = schema.replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN")
+        schema = re.sub(r"WHERE NOT EXISTS \(SELECT FROM pg_constraint.*?\)", "WHERE TRUE", schema, flags=re.S)
+        schema = schema.replace("CHECK (starts_with(kb_id, 'dap_'))", "")
+        schema = schema.replace("CHECK (starts_with(doc_id, 'dap_') AND length(doc_id)>4)",
+                                checks["enterprise_documents"])
         # SQLite cannot drop constraints. Recreate the empty grants table with
         # the same constraints as the in-place PostgreSQL upgrade.
         schema = re.sub(r"DO \$upgrade\$.*?\$upgrade\$;", """
@@ -58,8 +70,10 @@ class Database:
                 FOREIGN KEY (tenant_id, kb_id, doc_id) REFERENCES enterprise_documents ON DELETE CASCADE
             );
         """, schema, flags=re.S)
-        self.db.executescript(schema)
-        self.db.executescript((ROOT / "migrations/009_knowledge_roles.sql").read_text())
+        prefix = "CHECK (starts_with(kb_id,'dap_'))"
+        self.db.executescript(schema.replace(prefix, checks["enterprise_grants"]))
+        schema = (ROOT / "migrations/009_knowledge_roles.sql").read_text()
+        self.db.executescript(schema.replace(prefix, checks["knowledge_assignments"]))
         self.db.executemany("INSERT INTO roles VALUES(?,?)", [(r[0], json.dumps(r[3])) for r in roles.seed])
         self.db.commit()
 

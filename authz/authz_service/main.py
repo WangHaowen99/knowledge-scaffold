@@ -14,6 +14,7 @@ from .api import access, admin, enterprise, identity, knowledge, log_query, reso
 from .config import ROOT, Deployment, Settings, load_sources, read_secret
 from .connector import ConnectorError, connector_caller, fetch_users
 from .deps import KeyRing
+from .directory import DirectorySync
 from .engine import Engine, EngineError
 from .enterprise_store import EnterprisePDP, EnterpriseStore
 from .explain import Inspector
@@ -48,6 +49,7 @@ async def lifespan(app):
     settings = Settings()
     if settings.enterprise != app.state.enterprise:
         raise ValueError("deployment mode changed after route configuration")
+    enabled_backends = settings.parsed_enabled_backends() if settings.enterprise else ()
     sources = {} if settings.enterprise else load_sources(settings.sources_file)
     keys = KeyRing(settings.keys, sources, enterprise=settings.enterprise)
     roles = Roles(ROOT / "model/roles.yaml", enterprise=settings.enterprise)
@@ -67,12 +69,16 @@ async def lifespan(app):
         app.state.keys = keys
         app.state.store = store
         if settings.enterprise:
-            app.state.pdp = EnterprisePDP(store, engine, roles)
+            app.state.pdp = EnterprisePDP(store, engine, roles, enabled_backends=enabled_backends)
             identity_client = await stack.enter_async_context(httpx.AsyncClient(timeout=5, trust_env=False))
             membership = MembershipVerifier(
                 identity_client, settings.identity_url, settings.membership_key.get_secret_value()
             )
-            app.state.service = ManagementService(store, membership)
+            app.state.service = ManagementService(store, membership, enabled_backends=enabled_backends)
+            directory = DirectorySync(app.state.service, membership)
+            app.state.directory = directory
+            task = asyncio.create_task(directory.run(settings.directory_sync_seconds))
+            stack.push_async_callback(cancel_task, task)
         else:
             app.state.sync = sync = Sync(store, roles, sources)
             app.state.pdp = PDP(store, engine, roles)
@@ -120,9 +126,20 @@ class ErrorResponse(access.Input):
     detail: str
 
 
+class AuthorizationApp(FastAPI):
+    def openapi(self):
+        schema = super().openapi()
+        # Older FastAPI releases omit these optional fields from the published validation error contract.
+        # The response handler below still strips input and context from every error.
+        properties = schema["components"]["schemas"]["ValidationError"]["properties"]
+        properties.setdefault("input", {"title": "Input"})
+        properties.setdefault("ctx", {"type": "object", "title": "Context"})
+        return schema
+
+
 def create_app():
     enterprise_mode = Deployment().enterprise
-    app = FastAPI(
+    app = AuthorizationApp(
         title="Authorization Service",
         version="1.0",
         lifespan=lifespan,

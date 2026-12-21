@@ -477,6 +477,27 @@ class AdminRuntime:
             session.verified_at = now
         return session
 
+    def weknora_settings_ready(self) -> bool:
+        return bool(
+            self.settings.enterprise and self.settings.weknora_adapter_url.strip()
+            and self.settings.weknora_adapter_key.get_secret_value().strip()
+        )
+
+    async def call_weknora_settings(
+        self, method: str, path: str, json_body: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        if not self.weknora_settings_ready():
+            raise HTTPException(503, "当前部署未启用 WeKnora 模型配置。")
+        url = self.settings.weknora_adapter_url.strip().rstrip("/") + path
+        headers = {"Authorization": f"Bearer {self.settings.weknora_adapter_key.get_secret_value().strip()}"}
+        try:
+            async with self.http(timeout=max(150, self.settings.request_timeout)) as client:
+                return await client.request(method, url, headers=headers, json=json_body)
+        except httpx.TimeoutException:
+            raise HTTPException(504, "WeKnora 模型服务响应超时，请刷新后核对配置。") from None
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            raise HTTPException(502, "无法连接 WeKnora 模型服务。") from None
+
     def adapter_configured(self) -> bool:
         return bool(self.settings.weknora_adapter_url and self.settings.weknora_adapter_admin_key.get_secret_value())
 

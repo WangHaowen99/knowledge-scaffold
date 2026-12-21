@@ -91,7 +91,7 @@ async def _canonical(principal: Principal, refs: list[dict], path: str, *, skip_
         try:
             authorize(principal, kb_id, READ, path)
             backend = registry.route(kb_id)
-            await ops.require_kb(registry, principal, kb_id, RETRIEVE if backend.enterprise_da else META)
+            await ops.require_kb(registry, principal, kb_id, RETRIEVE if backend.enterprise_managed else META)
             require(backend)
             kb = await backend.json("GET", f"/v1/kbs/{kb_id}")
             if backend.enterprise:

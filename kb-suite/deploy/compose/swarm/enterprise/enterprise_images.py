@@ -40,7 +40,8 @@ def digest_files(inputs):
     digest = hashlib.sha256()
     for source in inputs:
         for file in input_files(source):
-            digest.update(file.relative_to(SUITE).as_posix().encode() + b"\0")
+            root = SUITE if file.is_relative_to(SUITE) else SUITE.parent
+            digest.update(file.relative_to(root).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(file.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -51,18 +52,19 @@ def fingerprint(role):
     patches = HERE / "patches"
     if role in ("management", "manager-web"):
         inputs.extend([HERE / "dependencies/control-plane/BASE", HERE / "prepare_manager.py", patches / "manager"])
-        if role == "manager-web":
-            inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
+        inputs.extend([patches / "manager-web", patches / "identity-center", HERE / "federation/oauth_userinfo.py",
+                       HERE / "federation/demo_idp.py", HERE / "federation/demo_login.html"])
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
         inputs.extend([HERE / "knowledge_ui", HERE / "desktop-routes.conf"])
         inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
-        # build_frontend applies only extension hunks from the server series.
+        # build_frontend applies extension and User Web nginx hunks from the server series.
         extensions = []
         for patch in sorted((patches / "swarm").glob("*.patch")):
-            extensions.extend(hunk for hunk in patch.read_bytes().split(b"diff --git ")
-                              if hunk.startswith(b"a/jiuwenswarm/extensions/"))
+            for hunk in patch.read_bytes().split(b"diff --git "):
+                if hunk.startswith((b"a/jiuwenswarm/extensions/", b"a/docker/jiuwenswarm-ee/web")):
+                    extensions.append(hunk)
         return hashlib.sha256(digest_files(inputs).encode() + b"\0".join(extensions)).hexdigest()
     elif role == "execution":
         inputs.extend(patches / name for name in ("swarm", "agent-core", "agent-gateway", "plugins"))

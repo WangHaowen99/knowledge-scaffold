@@ -12,9 +12,8 @@ from urllib.parse import urlsplit
 from kb_provider_kit import ProviderError, segment
 
 from .client import WeKnora, get_settings
-from .mapping import scrub_network
+from .mapping import MASK, sanitize_model_error
 
-MASK = "******"
 MODEL_TYPES = {"chat": "KnowledgeQA", "embedding": "Embedding"}
 PROVIDERS = ["generic", "volcengine", "dashscope", "openai", "deepseek", "zhipu", "aliyun",
              "siliconflow", "openrouter", "google"]
@@ -41,12 +40,6 @@ SETTINGS_SCHEMA = {
         },
     },
 }
-_SECRET_FIELD = re.compile(
-    r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|token|password|secret|authorization)[\"']?\s*[:=]\s*)"
-    r"(?:[\"'][^\"']*[\"']|[^\s,;}]+)"
-)
-_BEARER = re.compile(r"(?i)\bBearer\s+[^\s,;\"']+")
-_SECRET_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]+|[a-fA-F0-9]{32,})\b")
 
 
 class ModelSettingsError(ProviderError):
@@ -55,13 +48,14 @@ class ModelSettingsError(ProviderError):
         self.details = details
 
 
-def sanitize_model_error(raw: object, api_key: str = "") -> str:
-    text = str(raw or "模型连通性验证失败")
-    if api_key and api_key != MASK:
-        text = text.replace(api_key, MASK)
-    text = _BEARER.sub("Bearer " + MASK, text)
-    text = _SECRET_FIELD.sub(lambda match: match[1] + MASK, text)
-    return scrub_network(_SECRET_TOKEN.sub(MASK, text))
+def settings_failure(exc: ProviderError, *api_keys: str) -> ProviderError:
+    status = getattr(exc, "upstream_status", exc.status)
+    message = f"{status} {exc.code}: {exc.message}"
+    code = exc.code
+    for key in api_keys or ("",):
+        message = sanitize_model_error(message, key)
+        code = sanitize_model_error(code, key)
+    return ProviderError(exc.status, code, message)
 
 
 def _safe_value(value: object, api_key: str) -> object:
@@ -244,8 +238,7 @@ async def _test(client: WeKnora, kind: str, values: dict) -> dict:
     except ModelSettingsError:
         raise
     except ProviderError as exc:
-        status = getattr(exc, "upstream_status", exc.status)
-        result["error"] = sanitize_model_error(f"{status} {exc.code}: {exc.message}", values["api_key"])
+        result["error"] = settings_failure(exc, values["api_key"]).message
     result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
     return result
 
@@ -285,7 +278,5 @@ async def update_settings(client: WeKnora, body: object) -> dict:
                 await _save(client, kind, payload)
             return {**await get_settings_view(client), "test_results": results}
         except ProviderError as exc:
-            message = f"{getattr(exc, 'upstream_status', exc.status)} {exc.code}: {exc.message}"
-            for payload in values.values():
-                message = sanitize_model_error(message, payload["api_key"])
-            raise ProviderError(exc.status, exc.code, message) from exc
+            keys = [entry["api_key"] for entry in values.values()]
+            raise settings_failure(exc, *keys) from None

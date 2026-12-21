@@ -1,6 +1,6 @@
 import { Alert, Button, Select, Spin } from 'antd';
 import { useEffect, useState } from 'react';
-import { candidates, errorText, requestManagement } from './management.js';
+import { candidates, errorText, isManagedBackend, requestManagement, spaceLabel } from './management.js';
 import {
   ROLE_SCOPE, SOURCES, actionLabels, assignmentBody, assignmentTargets, libraryAssignments, otherActions, revokeShareBody,
 } from './access.js';
@@ -13,7 +13,7 @@ function Location({ names, space, library }) {
     <div className="location">
       <ResourceLabel type="tenant" className="location-item" iconSize={13}>{names.tenant}</ResourceLabel>
       <Icon name="ChevronRight" size={14} />
-      <ResourceLabel type="space" className="location-item" iconSize={13}>{names.space(space.space_id)}</ResourceLabel>
+      <ResourceLabel type="space" className="location-item" iconSize={13}>{spaceLabel(space, names)}</ResourceLabel>
       <Icon name="ChevronRight" size={14} />
       <ResourceLabel type="library" className="location-item location-current" iconSize={13}>{names.kb(library.kb_id)}</ResourceLabel>
     </div>
@@ -100,7 +100,7 @@ function Paths({ paths, names, ownership }) {
 
 function LookupResult({ result, data, names }) {
   const spaces = result.creatable_spaces.filter((item) =>
-    data.spaces.some((s) => s.space_id === item.space_id && s.backend_id === 'dap'));
+    data.spaces.some((s) => s.space_id === item.space_id && isManagedBackend(s.backend_id)));
   return (
     <>
       <div className={'hint ' + (result.owner || result.actions.length ? 'ok' : '')}>
@@ -122,7 +122,7 @@ function LookupResult({ result, data, names }) {
         <b>可建库空间</b>
         {spaces.length ? spaces.map((s) => (
           <div key={s.space_id} className="detail-line">
-            <div><ResourceLabel type="space" iconSize={13}>{names.space(s.space_id)}</ResourceLabel><Paths paths={s.paths} names={names} /></div>
+            <div><ResourceLabel type="space" iconSize={13}>{spaceLabel(s, names)}</ResourceLabel><Paths paths={s.paths} names={names} /></div>
             <span className="badge green">可建库</span>
           </div>
         )) : <p className="muted">在当前管理范围内未获得建库授权。</p>}

@@ -1,13 +1,17 @@
 """Resolve management scope independently of content permissions."""
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import HTTPException
 
+from .config import DEFAULT_ENABLED_BACKENDS
 from .enterprise import Enterprise, audit
-from .enterprise_documents import da_library
+from .enterprise_documents import managed_library
 from .enterprise_groups import groups, recipients, save_group, save_space, spaces
-from .enterprise_schemas import GrantChange, GroupChange, Overview, ScopeChange, SpaceChange
+from .enterprise_schemas import (
+    DEFAULT_SPACE, MANAGED_BACKENDS, GrantChange, GroupChange, Overview, ScopeChange, SpaceChange,
+)
 from .knowledge_data import assignments, policies, roles
 from .knowledge_schemas import KnowledgeOverview
 from .schemas import NO_GROUP
@@ -50,25 +54,25 @@ async def authority(conn, body):
     return Authority(listed, "space", [row["space_id"] for row in selected])
 
 
-async def managed_library(conn, actor, body):
-    kb = await da_library(conn, body)
+async def scoped_library(conn, actor, body):
+    kb = await managed_library(conn, body)
     actor.check_space(kb["space_id"])
     if body.doc_id and not await conn.fetchval(
         "SELECT 1 FROM enterprise_documents WHERE tenant_id=$1 AND kb_id=$2 AND doc_id=$3",
         body.tenant_id, body.kb_id, body.doc_id,
     ):
-        raise HTTPException(403, "registered DA document required")
+        raise HTTPException(403, "registered managed document required")
     return kb
 
 
-async def authorized_recipients(conn, body):
+async def authorized_recipients(conn, body, *, enabled_backends=DEFAULT_ENABLED_BACKENDS):
     """Check scope before the directory call and again inside the write transaction."""
     actor = await authority(conn, body)
     if isinstance(body, GroupChange):
         if actor.role == "space":
             raise HTTPException(403, "tenant administration required")
     elif isinstance(body, GrantChange):
-        kb = await managed_library(conn, actor, body)
+        kb = await scoped_library(conn, actor, body)
         if kb["owner"] == body.user_id:
             raise HTTPException(409, "owner access cannot be changed by an assignment")
     elif isinstance(body, (SpaceChange, ScopeChange)):
@@ -90,8 +94,15 @@ async def authorized_recipients(conn, body):
                 body.tenant_id, body.space_id,
             )
             new = backend is None and isinstance(body, SpaceChange) and actor.role != "space"
-            if body.space_id == "ojw_default" or (not new and backend != "dap"):
-                raise HTTPException(403, "managed DA space required")
+            if new:
+                backend = body.backend_id
+            if backend not in MANAGED_BACKENDS or backend not in enabled_backends or body.space_id == "ojw_default":
+                raise HTTPException(403, "enabled managed space required")
+            if isinstance(body, SpaceChange):
+                if backend != body.backend_id:
+                    raise HTTPException(409, "space backend cannot be changed")
+                if any(body.space_id == default and backend != key for key, (default, _) in DEFAULT_SPACE.items()):
+                    raise HTTPException(403, "reserved default space")
     return await recipients(conn, body)
 
 
@@ -100,9 +111,26 @@ class FullOverview(Overview, KnowledgeOverview):
 
 
 class ManagementService(Enterprise):
-    async def overview(self, caller, body):
-        async with self.operation(caller, body, "management.overview") as conn:
+    async def recipients(self, conn, body):
+        return await authorized_recipients(conn, body, enabled_backends=self.enabled_backends)
+
+    @asynccontextmanager
+    async def overview_context(self, caller, body):
+        operation = "management.overview"
+        async with self.operation(caller, body, operation) as conn:
             actor = await authority(conn, body)
+            if not body.tenant_id or not await self.missing_defaults(conn, body.tenant_id):
+                yield conn, actor
+                return
+        # Release the shared lock before acquiring a write lock. Recheck scope after each transition.
+        async with self.operation(caller, body, operation, write=True) as conn:
+            await authority(conn, body)
+            await self.ensure_defaults(conn, body.tenant_id)
+        async with self.operation(caller, body, operation) as conn:
+            yield conn, await authority(conn, body)
+
+    async def overview(self, caller, body):
+        async with self.overview_context(caller, body) as (conn, actor):
             tenant = body.tenant_id
             scope = (tenant, actor.spaces)
             result = dict(tenants=actor.tenants, tenant_id=tenant, scope=actor.role)
@@ -110,32 +138,33 @@ class ManagementService(Enterprise):
                 result["users"] = await conn.fetch(
                     "SELECT user_id FROM enterprise_active_members WHERE tenant_id=$1 ORDER BY user_id", tenant
                 )
-                result["spaces"] = await spaces(conn, *scope)
+                result["spaces"] = [s for s in await spaces(conn, *scope) if s["backend_id"] in self.enabled_backends]
+                visible = (tenant, [s["space_id"] for s in result["spaces"]])
                 result["groups"] = await groups(conn, tenant)
                 result["kbs"] = await conn.fetch(
                     """SELECT kb_id, name, space_id, backend_id, owner FROM enterprise_kbs
-                       WHERE tenant_id=$1 AND NOT removed AND (CAST($2 AS text[]) IS NULL OR space_id=ANY($2))
-                       ORDER BY kb_id""", *scope,
+                       WHERE tenant_id=$1 AND NOT removed AND space_id=ANY(CAST($2 AS text[]))
+                       ORDER BY kb_id""", *visible,
                 )
                 result["scopes"] = await conn.fetch(
                     """SELECT user_id, role, space_id FROM enterprise_scopes
                        JOIN enterprise_active_members USING (tenant_id, user_id)
-                       WHERE tenant_id=$1 AND (CAST($2 AS text[]) IS NULL OR space_id=ANY($2))
-                       ORDER BY user_id, space_id""", *scope,
+                       WHERE tenant_id=$1 AND (space_id=ANY(CAST($2 AS text[])) OR (space_id IS NULL AND $3))
+                       ORDER BY user_id, space_id""", *visible, actor.spaces is None,
                 )
                 result["documents"] = await conn.fetch(
                     """SELECT d.doc_id, d.kb_id, d.name, d.inherit FROM enterprise_documents d
                        JOIN enterprise_kbs USING (tenant_id, kb_id)
-                       WHERE tenant_id=$1 AND NOT removed AND (CAST($2 AS text[]) IS NULL OR space_id=ANY($2))
-                       ORDER BY kb_id, doc_id""", *scope,
+                       WHERE tenant_id=$1 AND NOT removed AND space_id=ANY(CAST($2 AS text[]))
+                       ORDER BY kb_id, doc_id""", *visible,
                 )
                 result["grants"] = await conn.fetch(
                     """SELECT g.user_id, g.group_id, g.doc_id, kb_id, role FROM enterprise_grants g
                        JOIN enterprise_kbs USING (tenant_id, kb_id)
                        LEFT JOIN enterprise_active_members m USING (tenant_id, user_id)
-                       WHERE tenant_id=$1 AND NOT removed AND (CAST($2 AS text[]) IS NULL OR space_id=ANY($2))
+                       WHERE tenant_id=$1 AND NOT removed AND space_id=ANY(CAST($2 AS text[]))
                          AND (g.group_id IS NOT NULL OR m.user_id IS NOT NULL)
-                       ORDER BY kb_id, doc_id, g.user_id, g.group_id""", *scope,
+                       ORDER BY kb_id, doc_id, g.user_id, g.group_id""", *visible,
                 )
                 result["events"] = await activity(conn, *scope)
                 for key, rows in result.items():
@@ -143,14 +172,14 @@ class ManagementService(Enterprise):
                         result[key] = [dict(row) for row in rows]
                 result["roles"] = list((await roles(conn, tenant, global_counts=body.platform_admin,
                                                     spaces=actor.spaces)).values())
-                result["assignments"] = await assignments(conn, *scope)
-                result["policies"] = list((await policies(conn, *scope)).values())
+                result["assignments"] = await assignments(conn, *visible)
+                result["policies"] = list((await policies(conn, *visible)).values())
             await audit(conn, caller, body, "management.overview")
-            return FullOverview(**result)
+            return FullOverview(**result, enabled_backends=list(self.enabled_backends))
 
     async def scope(self, caller, body):
         async with self.operation(
-            caller, body, "management.scope", write=True, recipients=authorized_recipients,
+            caller, body, "management.scope", write=True, recipients=self.recipients,
         ) as conn:
             if body.remove:
                 await conn.execute(
@@ -168,9 +197,9 @@ class ManagementService(Enterprise):
 
     async def grant(self, caller, body):
         async with self.operation(
-            caller, body, "management.grant", write=True, sync_edges=True, recipients=authorized_recipients,
+            caller, body, "management.grant", write=True, sync_edges=True, recipients=self.recipients,
         ) as conn:
-            kb = await da_library(conn, body)
+            kb = await managed_library(conn, body)
             args = (body.tenant_id, body.kb_id, body.doc_id, body.user_id, body.group_id, body.role)
             if not body.doc_id and not body.remove:
                 # Legacy clients may still write the initial read-only templates. They must
@@ -201,14 +230,14 @@ class ManagementService(Enterprise):
 
     async def space(self, caller, body):
         async with self.operation(
-            caller, body, "management.space", write=True, recipients=authorized_recipients,
+            caller, body, "management.space", write=True, recipients=self.recipients,
         ) as conn:
             await save_space(conn, body)
             await audit(conn, caller, body, "management.space", space_id=body.space_id)
 
     async def group(self, caller, body):
         async with self.operation(
-            caller, body, "management.group", write=True, sync_edges=True, recipients=authorized_recipients,
+            caller, body, "management.group", write=True, sync_edges=True, recipients=self.recipients,
         ) as conn:
             if body.remove:
                 await conn.execute(
@@ -220,7 +249,7 @@ class ManagementService(Enterprise):
     async def document(self, caller, body):
         async with self.operation(caller, body, "management.document", write=True) as conn:
             actor = await authority(conn, body)
-            kb = await managed_library(conn, actor, body)
+            kb = await scoped_library(conn, actor, body)
             await conn.execute(
                 """UPDATE enterprise_documents SET inherit=$4
                    WHERE tenant_id=$1 AND kb_id=$2 AND doc_id=$3""",

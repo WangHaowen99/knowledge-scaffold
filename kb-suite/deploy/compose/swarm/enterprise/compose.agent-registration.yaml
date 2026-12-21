@@ -1,0 +1,13 @@
+# Only Manager needs the administrator credentials for Agent registration.
+services:
+  manager:
+    environment:
+      MANAGER_AGENT_CLIENT_REGISTRATION_ENABLED: "true"
+      MANAGER_AGENT_CLIENT_REGISTRATION_CONFIG_FILE: /run/agent-registration/registration.json
+    volumes:
+      - type: bind
+        source: ${KBS_SECRETS_DIR:?missing settings directory}/agent-registration
+        target: /run/agent-registration
+        read_only: true
+        bind:
+          create_host_path: false

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_serializer, model_validator
 
+
+Backend = Literal["dap", "weknora", "ojw"]
+ManagedBackend = Literal["dap", "weknora"]
+MANAGED_BACKENDS = frozenset({"dap", "weknora"})
+BACKEND_PREFIX = {"dap": "dap_", "weknora": "wk_", "ojw": "ojw_"}
 
 Identifier = Annotated[str, Field(min_length=1, max_length=220, pattern=r"^[A-Za-z0-9_./:@%~+-]+$")]
-DocumentId = Annotated[str, Field(max_length=220, pattern=r"^dap_[A-Za-z0-9_./:@%~+-]+$")]
+DocumentId = Annotated[str, Field(max_length=220, pattern=r"^(?:dap|wk)_[A-Za-z0-9_./:@%~+-]+$")]
 Name = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")]
 AccessRole = Literal["viewer", "reader"]
 Action = Literal["read", "download", "upload", "update", "delete", "config"]
@@ -71,6 +77,7 @@ class NamedChange(Change):
 
 
 class SpaceChange(NamedChange):
+    backend_id: ManagedBackend = "dap"
     space_id: Identifier
     create_all: bool
     create_users: list[Identifier]
@@ -185,6 +192,14 @@ class Member(BaseModel):
     user_id: Identifier
 
 
+class Candidate(Member):
+    name: str | None = None
+
+    @model_serializer
+    def compact(self) -> dict[str, str]:
+        return {"user_id": self.user_id, **({"name": self.name} if self.name else {})}
+
+
 class SpaceRef(BaseModel):
     space_id: Identifier
     backend_id: Identifier
@@ -276,6 +291,7 @@ class PreviewResult(BaseModel):
 
 
 class CreatableSpace(BaseModel):
+    backend_id: Backend = "dap"
     space_id: Identifier
     name: str
     paths: list[list[str]]
@@ -294,3 +310,105 @@ class LookupResult(BaseModel):
     owner: bool
     creatable_spaces: list[CreatableSpace]
     sources: list[Source]
+
+
+ModelKind = Literal["chat", "embedding"]
+Dimension = Annotated[int, Field(ge=1, le=65536)]
+
+
+class WeKnoraModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    name: str = Field(min_length=1, max_length=200)
+    base_url: str = Field(min_length=1, max_length=512)
+    provider: str = Field(default="generic", min_length=1, max_length=64)
+    api_key: SecretStr = Field(max_length=1024, repr=False)
+    model_id: str = Field(default="", max_length=200)
+
+    @field_validator("name", "provider")
+    @classmethod
+    def nonempty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("模型名称和协议不能为空。")
+        return value.strip()
+
+    @field_validator("base_url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        value = value.strip()
+        url = urlsplit(value)
+        bad_origin = url.scheme not in ("http", "https") or not url.hostname or url.port == 0
+        bad_chars = any(c.isspace() or c in "?#\\" or ord(c) < 32 for c in value)
+        if bad_origin or url.username is not None or bad_chars:
+            raise ValueError("请填写不含认证信息、查询参数或片段的 HTTP(S) 地址。")
+        return value
+
+    def payload(self) -> dict:
+        return {**self.model_dump(exclude_unset=True), "api_key": self.api_key.get_secret_value()}
+
+
+class WeKnoraEmbedding(WeKnoraModel):
+    dimension: Dimension
+
+
+class WeKnoraModelTestRequest(WeKnoraModel):
+    kind: ModelKind
+    dimension: Dimension | None = None
+
+    @model_validator(mode="after")
+    def check_dimension(self) -> WeKnoraModelTestRequest:
+        if self.kind == "embedding" and self.dimension is None:
+            raise ValueError("请填写向量维度。")
+        if self.kind == "chat" and "dimension" in self.model_fields_set:
+            raise ValueError("对话模型不支持向量维度。")
+        return self
+
+
+class WeKnoraModelPutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    chat: WeKnoraModel | None = None
+    embedding: WeKnoraEmbedding | None = None
+
+    @model_validator(mode="after")
+    def check_entries(self) -> WeKnoraModelPutRequest:
+        if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("请至少提供一种模型配置。")
+        return self
+
+    def payload(self) -> dict:
+        return {key: model.payload() for key, model in self if model is not None}
+
+
+class ModelView(BaseModel):
+    configured: bool
+    name: str
+    model_id: str
+    base_url: str
+    provider: str
+    api_key: str
+
+    @field_validator("api_key")
+    @classmethod
+    def mask_key(cls, value: str) -> str:
+        return "******" if value else ""
+
+
+class EmbeddingView(ModelView):
+    dimension: int
+
+
+class ProbeResult(BaseModel):
+    kind: ModelKind
+    ok: bool
+    error: str | None = None
+    dimension: int | None = None
+    observations: dict = Field(default_factory=dict)
+    elapsed_ms: int
+
+
+class ModelSettingsView(BaseModel):
+    chat: ModelView
+    embedding: EmbeddingView
+    providers: list[str]
+    test_results: dict[ModelKind, ProbeResult] = Field(default_factory=dict)

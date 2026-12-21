@@ -1,10 +1,14 @@
 import gzip
 import hashlib
+import importlib.util
+import json
 from io import BytesIO
+import re
 import sys
 import tarfile
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -70,6 +74,7 @@ def test_up_applies_gallery_defaults_only_to_new_installations(tmp_path, monkeyp
     monkeypatch.setattr(releases.first_install, 'prepare', Mock())
     monkeypatch.setattr(releases, 'run', Mock(return_value=Mock(stdout=b'')))
     api = Mock(skillhub=skillhub)
+    api.managed_groups.return_value = ((), ())
     app = ['compose', '-f', 'compose.https.json']
     api.projects.return_value = (app, ['knowledge'])
     api.read_project.side_effect = RuntimeError('stop before building images')
@@ -152,10 +157,12 @@ def test_managed_trust_volume_not_treated_as_a_core_data_migration():
 @pytest.mark.parametrize('https', [False, True])
 def test_activation_uses_target_release_and_stops_only_after_verification(tmp_path, monkeypatch, port, https):
     api = Mock(PLATFORM=(), KNOWLEDGE=(), STORES=(), ENGINES=())
-    api.read_project.side_effect = [{'name': 'demo'}, {}]
+    api.read_project.side_effect = [{'name': 'demo', 'services': {'identity': {}}}, {}]
+    api.stores_for.return_value = ()
+    api.check_http.return_value = ('http://localhost', 'http://localhost')
     monkeypatch.setattr(releases, 'release_commands', lambda *_: ([], []))
     monkeypatch.setattr(releases, 'verify', lambda *_: api.verified())
-    release = {'images': {'desktop-https': 'nginx'} if https else {}, 'skillhub_port': port}
+    release = {'images': {'desktop-https': 'nginx'} if https else {}, 'skillhub_port': port, 'ids': {}}
     monkeypatch.setenv('KBS_PRIVATE_SKILLHUB', 'off' if port else 'on')
     releases.activate(api, tmp_path / 'releases', release, set())
     order = [call[0] for call in api.mock_calls]
@@ -163,10 +170,12 @@ def test_activation_uses_target_release_and_stops_only_after_verification(tmp_pa
     assert len(gateway_starts) == int(https)
     if port:
         assert order.index('skillhub.prepare') < order.index('run_up')
+        assert order.index('verified') < order.index('provision.connect_hub_sources')
         api.skillhub.stop.assert_not_called()
     else:
         assert order.index('verified') < order.index('skillhub.stop')
         api.skillhub.prepare.assert_not_called()
+        api.provision.connect_hub_sources.assert_not_called()
 
 
 @pytest.mark.parametrize('action', ['status', 'logs', 'restart', 'stop'])
@@ -189,3 +198,148 @@ def test_manage_gallery_and_desktop_gateway_together(tmp_path, monkeypatch, acti
     assert gallery.kwargs['env'] == {'HUB_PORT': '9100'}
     assert 'desktop-https' not in gallery.args
     assert ('stop' if action == 'stop' else 'hub-edge') in gallery.args
+
+
+STACK = Path(skillhub.HERE / 'stack.yaml').read_text(encoding='utf-8')
+seed_spec = importlib.util.spec_from_file_location('enterprise_seed', Path(start.HERE / 'native/seed.py'))
+seed = importlib.util.module_from_spec(seed_spec)
+seed_spec.loader.exec_module(seed)
+
+
+def test_object_store_leaves_volume_slots_for_the_bucket():
+    # SeaweedFS fills up to seven slots for its internal _meta collection before the first upload.
+    assert int(re.search(r'-volume\.max=(\d+)', STACK).group(1)) >= 12
+
+
+def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
+    assert 'kbs.adapter-revision: ${HUB_ADAPTER_REVISION:' in STACK
+    for name in skillhub.ADAPTER:
+        (tmp_path / name).write_bytes((skillhub.HERE / name).read_bytes())
+    monkeypatch.setattr(skillhub, 'HERE', tmp_path)
+    api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
+
+    def settings():
+        return skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+
+    before = settings()['HUB_ADAPTER_REVISION']
+    market = tmp_path / 'enterprise_market.py'
+    market.write_bytes(market.read_bytes().replace(b'\n', b'\r\n'))
+    assert settings()['HUB_ADAPTER_REVISION'] == before
+    market.write_bytes(market.read_bytes() + b'# changed\n')
+    assert settings()['HUB_ADAPTER_REVISION'] != before
+
+
+ALIASES = re.search(r'aliases: \[([^\]]*)\]', STACK).group(1).split(', ')
+
+
+@pytest.mark.parametrize('kind', ['skill', 'connector'])
+def test_hub_sources_target_the_managed_edge_alias(kind):
+    template = seed.HUB_SOURCES[kind]
+    entry = template['source_entry']
+    host = urlsplit(entry['endpoint_ref']).hostname
+    assert template['kind'] == kind
+    assert host in ALIASES and entry['download_policy']['allowed_hosts'] == [host]
+    assert 'get_artifact' in entry['capabilities']
+
+
+def test_sources_keep_the_skill_id_and_replace_the_public_connector_catalog():
+    assert seed.SKILL_SOURCE['source_entry']['source_id'] == seed.SKILL_SOURCE_ID == 'corp-skills'
+    connector = seed.CONNECTOR_SOURCE['source_entry']
+    # The AgentServer drops its built-in default when a configured source reuses this ID.
+    assert connector['source_id'] == connector['provider_type'] == 'openjiuwen-hub'
+    assert set(connector['capabilities']) == {'search', 'get_detail', 'get_artifact', 'check_updates'}
+
+
+def test_market_clients_use_the_managed_edge_for_every_hub_catalog():
+    connect = (skillhub.HERE / 'connect.yaml').read_text(encoding='utf-8')
+    client = connect.split('\nservices:')[0]
+    assert client.startswith('x-market-client: &market-client')
+    assert urlsplit(re.search(r'TEAM_SKILLS_HUB_BASE_URL: (\S+)', client).group(1)).hostname in ALIASES
+    for service in ('agentserver', 'gateway', 'web-server'):
+        assert f'  {service}: *market-client\n' in connect
+    assert re.search(r'^\s+TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS: (\S+)$', client, re.M).group(1) in ALIASES
+    # Manager lists expert packages with trust_env disabled, so it uses the edge's in-network listener.
+    manager = connect.split('\n  manager:\n', 1)[1].split('\n  manager-web:')[0]
+    catalog = urlsplit(re.search(r'TEAM_SKILLS_HUB_BASE_URL: (\S+)', manager).group(1))
+    assert (catalog.hostname, catalog.port) in {(alias, 8080) for alias in ALIASES}
+
+
+@pytest.mark.parametrize('overlay, extension', [('connector-hub.yaml', 'swarm_connector_hub'),
+                                                ('skill-hub.yaml', 'swarm_skill_hub')])
+def test_built_in_hub_sources_point_at_the_managed_edge(overlay, extension):
+    # Built-in sources come from the extension's config.yaml, not source_config: connector list, detail and
+    # install always use it, and the default skill source is listed beside the configured one.
+    target = f'/src/jiuwenswarm/jiuwenswarm/extensions/{extension}/config.yaml'
+    connect = (skillhub.HERE / 'connect.yaml').read_text(encoding='utf-8')
+    assert f'${{KBS_HUB_ADAPTER}}/{overlay}:{target}:ro' in connect.split('\nservices:')[0]
+    config = (skillhub.HERE / overlay).read_text(encoding='utf-8')
+    host = urlsplit(re.search(r'^endpoint: "([^"]+)"', config, re.M).group(1)).hostname
+    assert host in ALIASES
+    assert re.findall(r'^  - "([^"]+)"', config, re.M) == [host]
+
+
+class FakeManager:
+    def __init__(self, sources, refs):
+        self.sources, self.refs, self.writes = sources, refs, []
+
+    def wait_for(self, path):
+        assert path == '/instances/'
+
+    def call(self, path, body=None, method=None):
+        if body is not None:
+            self.writes.append((method or 'POST', path))
+        if path.startswith('/source-config-templates?'):
+            query = parse_qs(urlsplit(path).query)
+            # Manager search is fuzzy; the seed must still check the exact kind and source ID.
+            return {'items': [item for item in self.sources if query['search'][0] in json.dumps(item)]}
+        if path == '/source-config-templates':
+            created = dict(body, template_id=f"source-{body['kind']}")
+            self.sources.append(created)
+            return created
+        if path.startswith('/agent-templates/?'):
+            return {'items': [{'template_id': 'other', 'template_name': 'Example'},
+                              {'template_id': 'agent', 'template_name': seed.AGENT_TEMPLATE}]}
+        assert path == '/agent-templates/agent'
+        if method == 'PATCH':
+            self.refs = body['template_ref']
+            return {}
+        return {'template_ref': self.refs}
+
+
+def test_new_deployment_creates_and_binds_the_enterprise_sources():
+    manager = FakeManager([], {'default_model': ['model']})
+    seed.connect_hub_sources(manager)
+    assert manager.refs == {'default_model': ['model'], 'source_config': ['source-skill', 'source-connector']}
+    assert manager.writes == [('POST', '/source-config-templates')] * 2 + [('PATCH', '/agent-templates/agent')]
+    seed.connect_hub_sources(manager)
+    assert len(manager.writes) == 3
+
+
+def test_existing_source_is_reused_and_other_references_are_kept():
+    source = {'template_id': 'source-old', 'kind': 'skill', 'source_entry': {'source_id': 'corp-skills'}}
+    other = {'template_id': 'source-other', 'kind': 'skill', 'source_entry': {'source_id': 'corp-skills-archive'}}
+    manager = FakeManager([other, source], {'default_model': ['model'], 'source_config': ['source-other']})
+    seed.connect_hub_sources(manager, ['skill'])
+    assert manager.refs['source_config'] == ['source-other', 'source-old']
+    assert manager.writes == [('PATCH', '/agent-templates/agent')]
+
+
+def test_source_with_the_same_id_but_another_kind_is_not_reused():
+    skill = {'template_id': 'source-skill-hub', 'kind': 'skill', 'source_entry': {'source_id': 'openjiuwen-hub'}}
+    manager = FakeManager([skill], {})
+    seed.connect_hub_sources(manager, ['connector'])
+    assert manager.refs['source_config'] == ['source-connector']
+
+
+def test_missing_default_template_is_reported():
+    manager = FakeManager([], {})
+    manager.call = Mock(side_effect=lambda path, *a, **k: {'items': []})
+    with pytest.raises(ValueError, match='template'):
+        seed.connect_hub_sources(manager)
+
+
+def test_apt_mirror_passes_hostname_without_scheme(tmp_path, monkeypatch):
+    monkeypatch.setenv('KBS_APT_MIRROR', 'http://mirrors.huaweicloud.com')  # NOSONAR(S5332) Debian mirror default
+    api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
+    settings = skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+    assert settings['HUB_APT_MIRROR'] == 'mirrors.huaweicloud.com'

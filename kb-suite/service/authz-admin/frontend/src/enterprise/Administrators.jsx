@@ -1,6 +1,6 @@
 import { Button, Popconfirm, Select } from 'antd';
 import { useState } from 'react';
-import { ROLE, candidates, scopeRoles } from './management.js';
+import { ROLE, candidates, isManagedBackend, scopeRoles, spaceLabel } from './management.js';
 import { Editor, Field, Heading, Panel } from './Controls.jsx';
 import Icon from './Icon.jsx';
 import ManagementTable from './ManagementTable.jsx';
@@ -21,14 +21,15 @@ export function ManageScope({ data, names, busy, change, spaceId, close }) {
       remove ? '已移除管理角色' : '已指派管理角色');
     if (saved) setMember(undefined);
   };
+  const space = data.spaces.find((s) => s.space_id === spaceId);
   const authorized = scopeRoles(data.scope, data.spaces).includes(role) &&
-    (!spaceId || data.spaces.some((s) => s.space_id === spaceId && s.backend_id === 'dap'));
+    (!spaceId || isManagedBackend(space?.backend_id));
   if (!authorized) return null;
   return (
     <Editor title="设置管理员" width={546} busy={busy} onClose={close}>
       <div className="scope-editor-head">
         <ResourceLabel type={spaceId ? 'space' : 'tenant'} iconSize={14}>
-          {spaceId ? names.space(spaceId) : names.tenant}
+          {spaceId ? spaceLabel(space, names) : names.tenant}
         </ResourceLabel>
         <span className="muted">·</span>
         <b>{ROLE[role]}</b>
@@ -64,8 +65,8 @@ export default function Administrators(props) {
   if (data.scope === 'platform') rows.push({ role: 'platform', label: '所有组织' });
   if (data.scope !== 'space') rows.push({ role: 'tenant', label: names.tenant });
   for (const space of data.spaces) {
-    if (space.backend_id === 'dap') {
-      rows.push({ role: 'space', spaceId: space.space_id, label: names.space(space.space_id) });
+    if (isManagedBackend(space.backend_id)) {
+      rows.push({ role: 'space', spaceId: space.space_id, label: spaceLabel(space, names) });
     }
   }
   const columns = [

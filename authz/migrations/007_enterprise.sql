@@ -16,9 +16,12 @@ CREATE TABLE IF NOT EXISTS enterprise_members (
 -- A disabled account must also be blocked in organizations it has not visited yet.
 CREATE TABLE IF NOT EXISTS enterprise_disabled_users (user_id text PRIMARY KEY);
 
+-- Replayed on upgrade. Directory changes must never undo an administrator's explicit removal.
+ALTER TABLE enterprise_members ADD COLUMN IF NOT EXISTS directory_active boolean NOT NULL DEFAULT TRUE;
+
 CREATE OR REPLACE VIEW enterprise_active_members AS
     SELECT tenant_id, user_id FROM enterprise_members m
-    WHERE NOT m.removed AND NOT EXISTS (
+    WHERE m.directory_active AND NOT m.removed AND NOT EXISTS (
         SELECT FROM enterprise_disabled_users d WHERE d.user_id = m.user_id
     );
 

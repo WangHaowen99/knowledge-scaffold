@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tarfile
 import tempfile
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from enterprise_cli import run
@@ -19,6 +20,7 @@ SHA256 = '5ee5f305bc67d7230a04c87d9dea90eaa0347592b20556ac71315c0279db3081'
 SERVICES = ('hub-init', 'hub-credentials', 'hub-mysql', 'hub-redis', 'hub-objects',
             'hub-backend', 'hub-edge', 'hub-frontend')
 VOLUMES = ('database', 'objects', 'signing', 'bundle', 'tls', 'trust')
+ADAPTER = ('combined.py', 'enterprise_market.py')
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 MAX_TAR_BYTES = 32 * 1024 * 1024
 
@@ -82,12 +84,30 @@ def connect(command, directory, port, preview):
     return command + ['-f', str(HERE / 'connect.yaml')]
 
 
+def adapter_revision():
+    """The backend loads its bind-mounted adapter once, so a code change must recreate it."""
+    digest = hashlib.sha256()
+    for name in ADAPTER:
+        digest.update(name.encode() + b'\0' + (HERE / name).read_bytes().replace(b'\r\n', b'\n'))
+    return digest.hexdigest()[:16]
+
+
 def stack(api, directory, project, port, origin):
     command = api.compose_command() + ['-p', project, '-f', str(HERE / 'stack.yaml')]
     settings = dict(os.environ, HUB_PORT=str(port), HUB_SOURCE=(directory / ('skillhub-' + REVISION)).as_posix(),
-                    HUB_MANAGER_ORIGIN=origin,
+                    HUB_MANAGER_ORIGIN=origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
+    index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    if index:
+        host = urlparse(index).hostname or ''
+        settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
+        settings.setdefault('HUB_PIP_INDEX_URL', index)
+        settings.setdefault('HUB_PIP_TRUSTED_HOST', host)
+        apt = os.getenv('KBS_APT_MIRROR', '').strip()
+        if apt:
+            # SkillHub 的 Dockerfile 只替换 deb.debian.org 主机名，不能带协议头
+            settings.setdefault('HUB_APT_MIRROR', urlparse(apt).hostname or apt)
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
     if storage:
         settings['HUB_STORAGE_IMAGE'] = storage
@@ -126,7 +146,9 @@ def prepare(api, directory, platform, port):
     if platform['networks']['skillhub']['name'] != project + '_link' or project == os.getenv('KBS_PROJECT', 'kb-suite'):
         raise ValueError('SkillHub project does not match the enterprise project')
     origin = api.frontend_url(platform, 'manager-web')
-    if f'http://127.0.0.1:{port}' in (origin, api.frontend_url(platform, 'user-web')):
+    idp_ports = platform['services'].get('identity', {}).get('ports', [])
+    if (f'http://127.0.0.1:{port}' in (origin, api.frontend_url(platform, 'user-web'))
+            or any(str(p['published']) == str(port) for p in idp_ports)):
         raise ValueError('Choose a separate KBS_SKILLHUB_PORT')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = directory / 'installation.json'
