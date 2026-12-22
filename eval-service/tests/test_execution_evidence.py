@@ -5,8 +5,9 @@ import pytest
 
 from evaluation import execution_evidence as evidence
 from evaluation import artifacts, carryover, suggestions
+from evaluation.core import Failure
 from test_evaluation import environment, preparation
-from test_run_artifacts import settled, start
+from test_run_artifacts import settled, start, until
 
 
 def replay(name='business_data_search', status='completed', count=1):
@@ -317,6 +318,168 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
         assert done['summary']['execution_unverified'] == 1
         report = client.get(f'/evaluation/api/runs/{rid}/artifacts/report.md').text
         assert '无法核实' in report
+
+
+@pytest.mark.parametrize('kind,complete_receipts,fenced', [
+    ('invalid_response_json', False, False),
+    ('invalid_json', False, True),
+    ('tool_call_missing', False, False),
+    ('field_invalid', True, True),
+    ('trailing_comma', False, False),
+    ('trailing_comma', True, False),
+    ('bom_and_trailing_commas', True, False),
+    ('fenced_arguments', True, True),
+    ('decoded_arguments', True, False),
+    ('encoded_arguments', True, False),
+    ('content_only', True, False),
+    ('content_with_empty_tool_calls', False, False),
+    ('content_with_explanation', True, False),
+    ('ambiguous_tool_calls', True, False),
+    ('missing_execution_then_invalid_review', False, True),
+])
+def test_judge_recovers_format_errors_with_same_answer_and_evidence(
+        environment, kind, complete_receipts, fenced):
+    client, _, deps, _ = environment
+    events = replay(count=2)
+    output = json.loads(events[2]['payload']['output_preview'])
+    output['truncated'] = not complete_receipts
+    events[2]['payload']['output_preview'] = json.dumps(output)
+    deps.events = stream(events)
+    original = deps.json
+    calls = []
+
+    def score(method, base, path, **kwargs):
+        request = kwargs.get('json') or {}
+        if path != '/chat/completions' or 'execution_evidence' not in request['messages'][1]['content']:
+            return original(method, base, path, **kwargs)
+        calls.append(request)
+        result = {'verdict': 'pass', 'reason': 'Synthetic matching answer', 'execution': {
+            'status': 'supported' if complete_receipts else 'unverifiable',
+            'reason': 'Two complete query results' if complete_receipts else 'Missing the first query result',
+            'receipt_ids': ['synthetic-call-0', 'synthetic-call-1'] if complete_receipts else []}}
+        arguments = json.dumps(result)
+        if kind == 'missing_execution_then_invalid_review':
+            if len(calls) == 1:
+                arguments = json.dumps({k: v for k, v in result.items() if k != 'execution'})
+            elif len(calls) == 2:
+                arguments = '{"execution":'
+            else:
+                content = '```json\n' + json.dumps({'execution': result['execution']}) + '\n```'
+                return {'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]}
+        elif len(calls) == 1:
+            if kind == 'invalid_response_json':
+                raise Failure('invalid_response', '依赖响应格式错误', 502, 'dependency')
+            if kind == 'tool_call_missing':
+                return {'choices': [{'message': {'content': 'Synthetic plain text'}}]}
+            if kind == 'trailing_comma':
+                arguments = arguments[:-1] + ', }'
+            elif kind == 'bom_and_trailing_commas':
+                arguments = '\ufeff' + arguments[:-2] + ', }, }'
+            elif kind == 'fenced_arguments':
+                arguments = '```JSON\r\n' + arguments + '\r\n```'
+            elif kind == 'decoded_arguments':
+                arguments = result
+            elif kind == 'encoded_arguments':
+                arguments = json.dumps(arguments)
+            elif kind in ('content_only', 'content_with_empty_tool_calls', 'content_with_explanation'):
+                message = {'content': arguments}
+                if kind == 'content_with_empty_tool_calls':
+                    message['tool_calls'] = []
+                elif kind == 'content_with_explanation':
+                    message['content'] = 'Synthetic explanation\n' + arguments
+                return {'choices': [{'message': message}]}
+            elif kind == 'ambiguous_tool_calls':
+                tool_calls = [{'function': {'name': 'submit_verdict',
+                                            'arguments': json.dumps({**result, 'verdict': verdict})}}
+                              for verdict in ('fail', 'pass')]
+                return {'choices': [{'message': {'tool_calls': tool_calls, 'content': arguments}}]}
+            elif kind == 'invalid_json':
+                arguments = arguments[:-1]
+            else:
+                arguments = json.dumps({**result, 'verdict': None})
+        else:
+            content = '```json\n' + arguments + '\n```' if fenced else arguments
+            return {'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]}
+        return {'choices': [{'message': {'tool_calls': [{
+            'function': {'name': 'submit_verdict', 'arguments': arguments}}]}}]}
+
+    deps.json = score
+    run = start(client, preparation(client), [('请查询业务数据，核对合成记录。', '2')], 'synthetic_judge_recovery')
+    settled(client, run['id'])
+    case = client.get(f"/evaluation/api/runs/{run['id']}/results/0/answer").json()
+    assert case['status'] == ('settled' if complete_receipts else 'manual')
+    assert case['answer_judgement']['verdict'] == 'pass'
+    assert case['execution_verification']['status'] == ('verified' if complete_receipts else 'unverifiable')
+    assert len(deps.submissions) == 1
+    if kind in ('trailing_comma', 'bom_and_trailing_commas', 'fenced_arguments', 'decoded_arguments',
+                'encoded_arguments', 'content_only', 'content_with_empty_tool_calls'):
+        assert len(calls) == 1
+    elif kind == 'missing_execution_then_invalid_review':
+        assert len(calls) == 3
+        assert calls[1]['messages'][1] == calls[2]['messages'][1]
+        assert 'ground_truth' not in json.loads(calls[2]['messages'][1]['content'])
+        assert set(calls[2]) == {'model', 'messages'}
+    else:
+        assert len(calls) == 2
+        assert calls[0]['messages'][1] == calls[1]['messages'][1]
+        assert set(calls[1]) == {'model', 'messages'}
+        assert '直接返回一个 JSON 对象' in calls[1]['messages'][0]['content']
+    sent = json.loads(calls[0]['messages'][1]['content'])['execution_evidence']
+    assert [r['id'] for r in sent['receipts']] == (
+        ['synthetic-call-0', 'synthetic-call-1'] if complete_receipts else ['synthetic-call-1'])
+
+
+def test_protocol_failure_diagnostics_and_resume_keep_the_original_answer(environment, caplog):
+    client, _, deps, _ = environment
+    original = deps.json
+    requests = []
+    invalid = True
+
+    def score(method, base, path, **kwargs):
+        request = kwargs.get('json') or {}
+        if path != '/chat/completions':
+            return original(method, base, path, **kwargs)
+        user = json.loads(request['messages'][1]['content'])
+        if user.get('question') != '仅依据题干，计算 1+1。':
+            return original(method, base, path, **kwargs)
+        requests.append(request['messages'][1])
+        if not invalid:
+            return original(method, base, path, **kwargs)
+        if 'tool_choice' not in request:
+            return {'choices': [{'finish_reason': 'length',
+                                 'message': {'content': '{"reason": "synthetic-diagnostic",'}}]}
+        return {'choices': [{'message': {'tool_calls': [{'function': {
+            'name': 'submit_verdict', 'arguments': '{"reason": "synthetic-diagnostic" "verdict": "pass"}',
+        }}]}}]}
+
+    deps.json = score
+    run = start(client, preparation(client), [('仅依据题干，计算 1+1。', '2')], 'synthetic_judge_resume')
+    path = f"/evaluation/api/runs/{run['id']}"
+    def status():
+        return client.get(path).json()['status']
+
+    until(lambda: status() == 'interrupted')
+    failed = client.get(f'{path}/results/0/answer').json()
+    assert failed['status'] == 'judge_error'
+    assert failed['error']['code'] == 'judge_protocol'
+    assert failed['error']['details']['kind'] == 'invalid_json'
+    assert failed['error']['details']['first_failure']['kind'] == 'invalid_json'
+    assert failed['error']['details']['first_failure']['field'] == 'arguments'
+    assert failed['error']['details']['field'] == 'content'
+    assert failed['error']['details']['finish_reason'] == 'length'
+    assert failed['error']['details']['position'] > 0
+    assert run['id'] in caplog.text
+    assert 'synthetic-diagnostic' not in caplog.text
+    assert len(requests) == 2
+
+    invalid = False
+    assert client.post(f'{path}/resume', json={}).status_code == 200
+    until(lambda: status() == 'completed')
+    result = client.get(f'{path}/results/0/answer').json()
+    assert result['judgement']['verdict'] == 'pass'
+    assert result['answer'] == failed['answer']
+    assert len(deps.submissions) == 1
+    assert len(requests) == 3 and requests[0] == requests[2]
 
 
 def test_explicit_mode_validation_and_frozen_snapshot(environment):

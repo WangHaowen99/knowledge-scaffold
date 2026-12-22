@@ -1,6 +1,7 @@
 """Durable attempts, remote reconciliation and separate Judge retries."""
 import base64
 import json
+import logging
 import posixpath
 import random
 import re
@@ -19,6 +20,8 @@ from .judge_settings import connection_test_failure
 from .case_scheduler import CaseScheduler
 from .run_resources import configured_workspace, connection_config, run_resources
 from .source_config import check_import_workspace, ontology_filter
+
+logger = logging.getLogger(__name__)
 
 TERMINAL={'completed','failed','cancelled','awaiting_input'}
 SETTLED={'settled','execution_error','cancelled','manual'}
@@ -44,6 +47,8 @@ RUN_FAILURES={'configuration_changed','identity_changed','login_expired','draini
 SELECTABLE_MODEL_SCOPES=('global','user')
 # Tool failures kept per case; each message is at most 1 KiB, as in the consumer's own traces.
 TRACE_FAILURES=20
+# Bound repeated JSON parsing when repairing trailing commas in a Judge response.
+MAX_JUDGE_TRAILING_COMMAS = 8
 # Tool calls kept per case as evidence for optimization suggestions: at most 12 calls, each preview
 # 200 characters after redaction, so one case stays near 10k characters.
 EVIDENCE_CALLS=12
@@ -110,7 +115,7 @@ class Judge:
         return self.profile(current, owner, rule_version=version)
 
     def score(self, question, reference, answer, expected=None, current=None, owner=None, evidence=None,
-              answer_truncated=False, execution_only=False):
+              answer_truncated=False, execution_only=False, *, protocol_retry_budget=None):
         # owner selects that user's personal configuration, falling back to the shared default.
         current=current or self.settings.effective(owner)
         profile=self.profile_for_run(expected,current)
@@ -185,48 +190,168 @@ class Judge:
                 system += ('先用成功回执和推导核对结论。routing_denied 只记录未执行的查询。'
                            '只有原题所需事实仍缺失，且被拦查询范围与原题一致并且能提供该事实时，'
                            '才返回 routing_blocked，引用被拦回执并指出缺失事实。')
-        response=self.http.json('POST',current['url'],'/chat/completions',token=current['key'],
-            json={'model':profile['model'],'messages':[{'role':'system','content':system},
-                  {'role':'user','content':json.dumps(user,ensure_ascii=False)}],
-                  'tools':[{'type':'function','function':{'name':'submit_verdict','parameters':schema}}],
-                  'tool_choice':{'type':'function','function':{'name':'submit_verdict'}}})
+        request = {
+            'model': profile['model'],
+            'messages': [
+                {'role': 'system', 'content': system},
+                {'role': 'user', 'content': json.dumps(user, ensure_ascii=False)},
+            ],
+            'tools': [{'type': 'function', 'function': {'name': 'submit_verdict', 'parameters': schema}}],
+            'tool_choice': {'type': 'function', 'function': {'name': 'submit_verdict'}},
+        }
         try:
-            call=response['choices'][0]['message']['tool_calls'][0]['function']
-            value=json.loads(call['arguments'])
-            if call['name']!='submit_verdict' or not isinstance(value,dict):
-                raise ValueError()
-            if execution_only:
-                return self.execution_assessment(value)
-            if not isinstance(value.get('reason'),str):
-                raise ValueError()
-            admission = None
-            if check_admission:
-                admission = value.get('answer_admission')
-                if not isinstance(admission, dict) or admission.get('status') not in ANSWER_ADMISSION_STATES:
-                    raise ValueError()
-                reason = admission.get('reason')
-                if not isinstance(reason, str) or not reason.strip():
-                    raise ValueError()
-                admission = {'status': admission['status'], 'reason': redact(reason)[:1000]}
-                if admission['status'] != 'answer' or not reference:
-                    return {'answer_admission': admission}
-            verdict = value.get('verdict')
-            truncated_admission = revised and answer_truncated and verdict == 'incomplete'
-            if not truncated_admission and verdict not in ('pass','partial','fail'):
-                raise ValueError()
-            if truncated_admission:
-                result = {'answer_admission': {'status': 'incomplete', 'code': 'model_output_truncated',
-                                               'reason': redact(value['reason'])[:1000]}}
-            else:
-                result = {'verdict':verdict,'reason':value['reason'][:4000],'source':'judge'}
-            if admission is not None:
-                result['answer_admission'] = admission
-            assessment = self.execution_assessment(value) if evidence is not None else None
-            if assessment:
-                result['execution'] = assessment
-            return result
-        except (KeyError,IndexError,ValueError,TypeError) as exc:
-            raise Failure('judge_protocol','Judge 未返回有效结构化判分',422,'judging') from exc
+            return self._request_verdict(current, request, reference, revised, check_admission,
+                                         answer_truncated, evidence, execution_only)
+        except Failure as exc:
+            if exc.code != 'judge_protocol':
+                raise
+            if protocol_retry_budget is not None:
+                if not protocol_retry_budget['remaining']:
+                    raise
+                protocol_retry_budget['remaining'] -= 1
+            first_failure = exc.details
+        retry_system = system.replace('用 submit_verdict 提交', '用 JSON 对象提交')
+        retry_system += ('\n直接返回一个 JSON 对象，不需要代码围栏。字段定义：'
+                         + json.dumps(schema, ensure_ascii=False))
+        retry_request = {
+            'model': request['model'],
+            'messages': [{'role': 'system', 'content': retry_system}, request['messages'][1]],
+        }
+        try:
+            return self._request_verdict(current, retry_request, reference, revised, check_admission,
+                                         answer_truncated, evidence, execution_only, direct_json=True)
+        except Failure as exc:
+            if first_failure:
+                exc.details = {**(exc.details or {}), 'first_failure': first_failure}
+            raise
+
+    def _request_verdict(self, current, request, reference, revised, check_admission, answer_truncated, evidence,
+                         execution_only, *, direct_json=False):
+        try:
+            response = self.http.json('POST', current['url'], '/chat/completions', token=current['key'], json=request)
+        except Failure as exc:
+            if exc.code != 'invalid_response':
+                raise
+            raise self.protocol_error('invalid_response_json', '判分接口响应无法解析为 JSON') from exc
+        try:
+            return self._parse_verdict(response, reference, revised, check_admission, answer_truncated, evidence,
+                                       execution_only, direct_json=direct_json)
+        except Failure as exc:
+            if exc.code == 'judge_protocol' and isinstance(response, dict):
+                choices = response.get('choices')
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    finish_reason = choices[0].get('finish_reason')
+                    if finish_reason in ('length', 'stop', 'tool_calls', 'content_filter'):
+                        exc.details['finish_reason'] = finish_reason
+            raise
+
+    @staticmethod
+    def protocol_error(kind, reason, **details):
+        return Failure('judge_protocol', f'Judge 未返回有效结构化判分（{reason}）', 422, 'judging',
+                       details={'kind': kind, **details})
+
+    @classmethod
+    def _parse_verdict(cls, response, reference, revised, check_admission, answer_truncated, evidence, execution_only,
+                       *, direct_json=False):
+        try:
+            message = response['choices'][0]['message']
+        except (KeyError, IndexError, TypeError) as exc:
+            raise cls.protocol_error('message_missing', '缺少判分消息') from exc
+        if not isinstance(message, dict):
+            raise cls.protocol_error('message_missing', '判分消息类型无效')
+
+        calls = message.get('tool_calls')
+        if direct_json or calls is None or calls == []:
+            field = 'content'
+            arguments = message.get(field)
+            if not isinstance(arguments, str) or not arguments.strip():
+                kind = 'field_invalid' if direct_json else 'tool_call_missing'
+                raise cls.protocol_error(kind, '判分消息正文缺失或类型无效', field=field)
+        else:
+            field = 'arguments'
+            if not isinstance(calls, list) or len(calls) != 1:
+                raise cls.protocol_error('tool_call_invalid', '应返回一次判分工具调用')
+            try:
+                call = calls[0]['function']
+                name = call['name']
+            except (KeyError, IndexError, TypeError) as exc:
+                raise cls.protocol_error('tool_call_invalid', '工具调用结构无效') from exc
+            if name != 'submit_verdict':
+                raise cls.protocol_error('tool_call_invalid', '工具调用名称无效')
+            arguments = call.get(field)
+        if not isinstance(arguments, (str, dict)):
+            raise cls.protocol_error('field_invalid', '判分参数缺失或类型无效', field=field)
+        value = arguments if isinstance(arguments, dict) else cls._load_verdict(arguments, field)
+        if not isinstance(value, dict):
+            raise cls.protocol_error('field_invalid', '判分结果须为 JSON 对象', field=field)
+
+        if execution_only:
+            assessment = cls.execution_assessment(value)
+            if assessment is None:
+                raise cls.protocol_error('field_invalid', '执行依据结论缺失或格式无效', field='execution')
+            return assessment
+        if not isinstance(value.get('reason'), str):
+            raise cls.protocol_error('field_invalid', '判分理由缺失或类型无效', field='reason')
+
+        admission = None
+        if check_admission:
+            admission = value.get('answer_admission')
+            if not isinstance(admission, dict) or admission.get('status') not in ANSWER_ADMISSION_STATES:
+                raise cls.protocol_error('field_invalid', '回答准入状态缺失或无效', field='answer_admission.status')
+            reason = admission.get('reason')
+            if not isinstance(reason, str) or not reason.strip():
+                raise cls.protocol_error('field_invalid', '回答准入理由缺失或无效', field='answer_admission.reason')
+            admission = {'status': admission['status'], 'reason': redact(reason)[:1000]}
+            if admission['status'] != 'answer' or not reference:
+                return {'answer_admission': admission}
+
+        verdict = value.get('verdict')
+        truncated_admission = revised and answer_truncated and verdict == 'incomplete'
+        if not truncated_admission and verdict not in ('pass', 'partial', 'fail'):
+            raise cls.protocol_error('field_invalid', '判分结论缺失或无效', field='verdict')
+        if truncated_admission:
+            result = {'answer_admission': {'status': 'incomplete', 'code': 'model_output_truncated',
+                                           'reason': redact(value['reason'])[:1000]}}
+        else:
+            result = {'verdict': verdict, 'reason': value['reason'][:4000], 'source': 'judge'}
+        if admission is not None:
+            result['answer_admission'] = admission
+        assessment = cls.execution_assessment(value) if evidence is not None else None
+        if assessment:
+            result['execution'] = assessment
+        return result
+
+    @classmethod
+    def _load_verdict(cls, arguments, field):
+        whitespace = ' \t\r\n'
+        arguments = arguments.strip(whitespace).removeprefix('\ufeff')
+        opening, separator, body = arguments.partition('\n')
+        if separator and opening.rstrip(' \t\r').lower() in ('```', '```json'):
+            content, separator, closing = body.rpartition('\n')
+            if separator and closing.strip(' \t\r') == '```':
+                arguments = content
+        try:
+            for repaired in range(MAX_JUDGE_TRAILING_COMMAS + 1):
+                try:
+                    value = json.loads(arguments)
+                except json.JSONDecodeError as exc:
+                    if repaired == MAX_JUDGE_TRAILING_COMMAS or arguments[exc.pos:exc.pos + 1] not in ('}', ']'):
+                        raise
+                    before = arguments[:exc.pos].rstrip(whitespace)
+                    if not before.endswith(','):
+                        raise
+                    # Only remove a comma following a value at the parser's error position.
+                    comma = len(before) - 1
+                    if before[:comma].rstrip(whitespace)[-1:] in ('', '{', '[', ','):
+                        raise
+                    arguments = arguments[:comma] + arguments[comma + 1:]
+                else:
+                    # Some providers serialize the complete JSON object as a string again.
+                    return json.loads(value) if isinstance(value, str) else value
+        except json.JSONDecodeError as exc:
+            raise cls.protocol_error('invalid_json', '判分 JSON 无法解析', field=field, position=exc.pos) from exc
+        except (ValueError, RecursionError) as exc:
+            raise cls.protocol_error('invalid_json', '判分 JSON 无法解析', field=field) from exc
 
     @staticmethod
     def execution_assessment(value):
@@ -1246,13 +1371,16 @@ class Engine:
                 kwargs = {'evidence': evidence} if verification['status'] == 'review' else {}
                 if revised and case.get('evidence', {}).get('incomplete_reason') == 'model_output_truncated':
                     kwargs['answer_truncated'] = True
+                protocol_retry_budget = {'remaining': 1}
                 answer_judgement=self.judge.score(case['question'],case['reference'],case['answer'],
-                                                  expected=run['judge'],owner=owner,**kwargs)
+                                                  expected=run['judge'],owner=owner,
+                                                  protocol_retry_budget=protocol_retry_budget, **kwargs)
                 admission = answer_judgement.pop('answer_admission', None)
                 assessment = answer_judgement.pop('execution', None)
                 if revised and verification['status'] == 'review' and answer_judgement.get('verdict') in ('pass', 'partial'):
                     case['answer_judgement'] = answer_judgement
-                    assessment = self.verify_scored_execution(owner, run, case, evidence, assessment)
+                    assessment = self.verify_scored_execution(
+                        owner, run, case, evidence, assessment, protocol_retry_budget=protocol_retry_budget)
                 blocked = execution_evidence.blocked_query(evidence, assessment) if revised else None
                 if blocked:
                     case.update(status='execution_error', execution_verification=blocked, error={
@@ -1278,17 +1406,20 @@ class Engine:
                     case['error']={'code':'query_execution_failed','phase':'execution_verification','message':verification['reason']}
 
             except Failure as exc:
+                if exc.code == 'judge_protocol':
+                    logger.warning('Judge protocol failure for run %s case %s: %s', rid, index + 1, exc.details)
                 case['status']='judge_error'
                 case['error']=exc.payload()
         self.save_case(owner,rid,index,case)
 
-    def verify_scored_execution(self, owner, run, case, evidence, assessment):
+    def verify_scored_execution(self, owner, run, case, evidence, assessment, *, protocol_retry_budget=None):
         valid = execution_evidence.valid_assessment(evidence, assessment)
         if valid and not execution_evidence.needs_second_opinion(evidence, assessment):
             return assessment
         try:
             recheck = self.judge.score(case['question'], case['reference'], case['answer'],
-                                       expected=run['judge'], owner=owner, evidence=evidence, execution_only=True)
+                                       expected=run['judge'], owner=owner, evidence=evidence, execution_only=True,
+                                       protocol_retry_budget=protocol_retry_budget)
         except Failure as exc:
             if valid and exc.code == 'judge_protocol':
                 return assessment
@@ -1297,7 +1428,8 @@ class Engine:
             return recheck
         if valid:
             return assessment
-        raise Failure('judge_protocol', 'Judge 复核后仍未返回有效的执行依据结论或回执引用', 422, 'judging')
+        raise self.judge.protocol_error('execution_assessment_invalid', '复核结论或回执引用未通过校验',
+                                        field='execution')
 
     def submit(self,token,rid,run,index,case):
         """Consumer /runs persists the session fingerprint and idempotency key, so reconciliation resubmits the exact same
