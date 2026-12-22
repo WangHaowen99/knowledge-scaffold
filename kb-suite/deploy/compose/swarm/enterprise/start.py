@@ -254,23 +254,29 @@ def projects(settings, options=None, *, action="status"):
     state = settings / "desktop-https"
     active = state / "compose.https.json"
     if action in {"plan", "up"}:
-        target = desktop_tls.read_endpoint(environment / "enterprise.env")
-        if target and action == "up":
-            config = read_project(cli + app, PLATFORM)
-            ports = config["services"]["user-web"].get("ports", [])
-            if len(ports) != 1 or not ports[0].get("published") or not ports[0].get("target"):
-                raise ValueError("Expected one published enterprise Web port")
-            web = ports[0]
-            desktop_tls.prepare(state, target, port=int(web["target"]),
-                                published=int(web["published"]), bind=web.get("host_ip", ""))
-            app.extend(desktop_tls.compose_files(active))
-        elif target and action == "plan" and active.is_file():
-            app.extend(desktop_tls.compose_files(active))
-        elif not target and action == "up":
+        env_path = environment / "enterprise.env"
+        target = desktop_tls.read_endpoint(env_path)
+        if action == "up" and (internal or target):
+            web = _published_web_port(read_project(cli + app, PLATFORM))
+            if not target:
+                target = desktop_tls.read_endpoint(env_path, default_port=int(web["published"]))
+            if target:
+                desktop_tls.prepare(state, target, port=int(web["target"]),
+                                    published=int(web["published"]), bind=web.get("host_ip", ""))
+        if action == "up" and not target:
             desktop_tls.clear(state)
+        elif active.is_file() and (internal or target):
+            app.extend(desktop_tls.compose_files(active))
     elif active.is_file():
         app.extend(desktop_tls.compose_files(active))
     return cli + app, cli + kb
+
+
+def _published_web_port(config):
+    ports = config["services"]["user-web"].get("ports", [])
+    if len(ports) != 1 or not ports[0].get("published") or not ports[0].get("target"):
+        raise ValueError("Expected one published enterprise Web port")
+    return ports[0]
 
 
 def read_project(command, services):

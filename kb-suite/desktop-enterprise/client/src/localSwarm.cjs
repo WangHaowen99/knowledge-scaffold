@@ -200,6 +200,11 @@ function createLocalSwarmManager({ dataDir } = {}) {
     const env = {
       ...process.env,
       JIUWENSWARM_DESKTOP: '1',
+      // Keep the bundled local WorkSwarm runtime strictly offline from public
+      // openjiuwen/HuggingFace endpoints; all remote traffic belongs to the
+      // signed-in enterprise server via the local sidecar.
+      JIUWENSWARM_CONFIG_URL: 'off',
+      HF_HUB_OFFLINE: '1',
       ...(dataDir ? { JIUWENSWARM_DATA_DIR: dataDir } : {}),
       WEB_HOST: '127.0.0.1',
       AGENT_SERVER_HOST: '127.0.0.1',

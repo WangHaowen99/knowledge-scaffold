@@ -176,9 +176,23 @@ DeepAnalyze 等三方引擎通过宿主 MCP 服务 `swarm_skills` 获得与 Jiuw
 
 ## Windows 桌面端接入
 
+内置企业版默认使用 `ENTERPRISE_TLS_MODE=auto`，可以省略 `IDENTITY_DESKTOP_SERVER_ORIGIN`。一键启动时，部署脚本在本机生成 CA 和服务端证书，无需查询公网 IP。HTTPS 默认复用工作台发布端口（`KBS_USER_PORT`，默认 15199），设置了 `ENT_WEB_PORT` 时优先使用该端口。需要 OpenSSL 和支持 `!reset` 的 Docker Compose。
+
+在 Manager 的「身份中心 → 用户」中点击「桌面密钥」，选择有效期并点击「申请密钥」。填写目标用户能访问的用户端服务器 IP 或域名，支持 IPv4、IPv6 和域名。系统自动补齐 HTTPS 和桌面服务端口。管理端和用户端可以共用一个 IP 或域名，请核对用户端端口后点击「确认生成」。
+
+已有密钥时，弹窗显示当前密钥绑定的完整地址。点击「生成新密钥」后需重新填写地址，确认生成成功后原密钥失效。地址格式错误或取消操作时原密钥仍可使用。
+
+内置部署默认只监听本机。跨机器连接前，按访问范围配置 `ENT_WEB_BIND`，并确认防火墙和端口映射允许成员访问签发端口。身份中心只校验地址格式，域名由成员的桌面端在登录时解析。
+
+升级时先更新部署脚本、身份中心、Manager Web 和桌面客户端，再签发新密钥。按成员签发的 v3 密钥需要支持该格式的客户端。客户端连接签发的地址，以密钥内的部署 CA 和固定证书名称校验服务端。现有固定地址的密钥仍按原地址和证书校验。切换端口或移除旧地址后请重新签发。身份中心启动时自动创建 `desktop_login_target` 表。
+
+Windows 桌面端 1.0.30 的安装包、主程序、快捷方式、已安装应用列表、窗口和托盘统一使用企业版图标。升级时选择原安装目录。安装程序分批解压，点击「取消」后会在当前批次结束时清理临时文件并保留原版本。最后替换程序目录和登记卸载信息时，取消按钮会短暂禁用。
+
+桌面端 1.0.28 首次启动或退出登录后，只加载本地登录页，不自动访问外部地址，也不启动本地代理。提交登录信息时，客户端连接指定的企业服务器，验证成功后再启动本地代理。如果本机保留了登录状态，启动时会自动重连上次的企业服务器。
+
 桌面端 1.0.25 支持本机任务选用企业知识库。升级时先重建并更新 `execution` 镜像，再更新客户端。本机任务选库使用 `POST /desktop/v1/knowledge-context`，由服务端按已授权的实例、组织、助手、用户和会话隔离存储。云端专家任务仍调用原有的用户工作台接口。
 
-参见[桌面企业版架构](../../../../desktop-enterprise/web-to-desktop.md)。在仓库外的内置部署配置 `enterprise/enterprise.env` 或外部包 `enterprise/deploy/enterprise.env` 设置 `IDENTITY_DESKTOP_SERVER_ORIGIN`。使用 HTTPS 根地址和 `ENTERPRISE_TLS_MODE=auto` 时，`ENT_WEB_PORT` 统一指定 HTTP、HTTPS 及签发地址的端口，`ENT_WEB_BIND` 控制监听范围。共用端口需要 OpenSSL 和支持 `!reset` 的 Compose。HTTP 会明文传输凭据，公网请使用 HTTPS。
+使用外部 HTTPS 网关或已有 HTTP 入口时，可在仓库外的 `enterprise/enterprise.env` 或外部包的 `enterprise/deploy/enterprise.env` 指定固定地址 `IDENTITY_DESKTOP_SERVER_ORIGIN`。外部网关使用 `ENTERPRISE_TLS_MODE=gateway`，沿用网关证书和固定地址。HTTP 会明文传输凭据，公网请使用 HTTPS。参见[桌面企业版架构](../../../../desktop-enterprise/web-to-desktop.md)。
 
 ## 从干净的原生版本构建
 
