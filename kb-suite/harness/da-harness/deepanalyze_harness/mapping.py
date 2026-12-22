@@ -339,6 +339,9 @@ class DaTurnState:
     approved_calls: set[str] = field(default_factory=set)
     # Workflow members, shared by every turn of the harness session.
     items: DaItemTracker = field(default_factory=DaItemTracker)
+    # Recovery belongs to this task even when it spans multiple HTTP responses.
+    stream_interrupted: bool = field(default=False, init=False)
+    replay_gap: bool = field(default=False, init=False)
 
     def pending_arguments(self, tool_name: str) -> Any:
         """Arguments of the oldest open call of ``tool_name`` no approval has shown yet; ``{}`` if none.
