@@ -149,6 +149,10 @@ def stack(api, directory, project, port, origin, user_origin='', hub_origin='', 
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
     if storage:
         settings['HUB_STORAGE_IMAGE'] = storage
+    if os.getenv('KBS_OFFLINE_BUNDLE'):
+        bundle = Path(os.environ['KBS_OFFLINE_BUNDLE'])
+        settings['HUB_SOURCE'] = (bundle / 'hub').as_posix()
+        command.extend(['-f', api.required(bundle / 'hub-images.json')])
     return command, settings
 
 
@@ -177,13 +181,25 @@ def verify_project(docker, project, state):
         raise ValueError('Missing SkillHub data volumes. Restore matching volumes and configuration.')
 
 
+def browser_origin(api, platform, service):
+    url = urlsplit(api.frontend_url(platform, service))
+    host = os.getenv('KBS_PUBLIC_HOST', '')
+    if not host:
+        return url.geturl()
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', host):
+        raise ValueError('KBS_PUBLIC_HOST must be a host name or IPv4 address without a port')
+    default_port = 443 if url.scheme == 'https' else 80
+    port = f':{url.port}' if url.port and url.port != default_port else ''
+    return url._replace(netloc=host.lower() + port).geturl()
+
+
 def prepare(api, directory, platform, port):
     if not port:
         return
     project = platform['name'] + '-skills'
     if platform['networks']['skillhub']['name'] != project + '_link' or project == os.getenv('KBS_PROJECT', 'kb-suite'):
         raise ValueError('SkillHub project does not match the enterprise project')
-    origin = api.frontend_url(platform, 'manager-web')
+    origin = browser_origin(api, platform, 'manager-web')
     marker = directory / 'installation.json'
     state = releases.load(marker)
     hub = site(port, (state or {}).get('site', ''), (state or {}).get('bind', ''))
@@ -201,6 +217,18 @@ def prepare(api, directory, platform, port):
     if not state:
         releases.save(marker, {'project': project, 'ready': False, 'port': port, 'origin': origin,
                                'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
+    if os.getenv('KBS_OFFLINE_BUNDLE'):
+        command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
+        run(*command, 'up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout',
+            str(api.start_timeout(True)), env=env)
+    else:
+        start_online(api, directory, project, port, origin, user_origin, hub)
+    releases.save(marker, {'project': project, 'ready': True, 'port': port, 'origin': origin,
+                           'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
+    api.LOG.info('Private SkillHub ready: %s (listening on %s:%s)', hub['origin'], hub['bind'], port)
+
+
+def start_online(api, directory, project, port, origin, user_origin, hub):
     source(directory)
     command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
     for role, image in (('hub-init', 'HUB_BACKEND_IMAGE'), ('hub-frontend', 'HUB_FRONTEND_IMAGE')):
@@ -208,9 +236,6 @@ def prepare(api, directory, platform, port):
                capture=True, check=False).returncode:
             run(*command, 'build', role, env=env)
     run(*command, 'up', '-d', '--no-build', '--wait', '--wait-timeout', str(api.start_timeout(True)), env=env)
-    releases.save(marker, {'project': project, 'ready': True, 'port': port, 'origin': origin,
-                           'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
-    api.LOG.info('Private SkillHub ready: %s (listening on %s:%s)', hub['origin'], hub['bind'], port)
 
 
 def _loopback(origin):
@@ -232,7 +257,7 @@ def user_web_origin(api, directory, platform):
             if endpoint:
                 return endpoint.origin
             break
-    return api.frontend_url(platform, 'user-web')
+    return browser_origin(api, platform, 'user-web')
 
 
 def stop(api, directory, platform_name):

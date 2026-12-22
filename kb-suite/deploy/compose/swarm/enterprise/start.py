@@ -408,9 +408,19 @@ def ensure_default(command, config, service, timeout):
 def run_up(project, services, timeout, *, reconcile=False):
     LOG.info("Starting %s", ", ".join(services))
     flags = ["--no-build"] if reconcile else ["--no-recreate"]
+    if os.getenv('KBS_OFFLINE_BUNDLE'):
+        flags.extend(['--pull', 'never'])
     run(  # NOSONAR(S4721) Compose argv with predefined services and an integer timeout
         *project, "up", "-d", *flags, "--wait", "--wait-timeout", str(timeout), *services,
     )
+
+
+def seed_plugins(app):
+    script = ('set -eu; base=/home/app/.jiuwenswarm/profile/application_plugins; '
+              'if [ ! -e "$base/kb-manager" ]; then python /opt/enterprise-migrate-plugins.py; fi; '
+              'python /opt/enterprise-migrate-plugins.py --check-only --source "$base"')
+    for service in ('agentserver', 'gateway'):
+        run(*app, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', 'sh', service, '-c', script)
 
 
 def stores_for(selected):
@@ -576,6 +586,8 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         provision.initialize_knowledge(kb, settings, model, run_up, timeout)
     run_up(kb, stores, timeout, reconcile=bool(backends))
     run_up(kb, ENGINES, timeout, reconcile=bool(backends))
+    if settings is not None:
+        seed_plugins(app)
     if (desktop or desktop_cleared) and "desktop-https" not in services:
         desktop_tls.stop_gateway(docker_path(), app, project=platform["name"], runner=run)
     run_up(app, PLATFORM[6:], timeout, reconcile=bool(backends))
