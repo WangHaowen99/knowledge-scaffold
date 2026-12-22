@@ -595,7 +595,13 @@ class ClaudeEngine(ObservableEngine):
 
     def _create_client(self, options: Any) -> Any:
         """测试替换点：单测注入假客户端，避免拉起真实 CLI 子进程。"""
-        options.cli_path = _model_policy_cli_path()
+        from ...governance import agent_exec, agent_identity
+
+        verified_cli = _model_policy_cli_path()
+        if options.cli_path == str(agent_identity.CLI_SHIM):
+            options.env[agent_exec.REAL_CLI_ENV] = verified_cli
+        else:
+            options.cli_path = verified_cli
         return ClaudeSDKClient(options=options)
 
     async def connect(self) -> bool:

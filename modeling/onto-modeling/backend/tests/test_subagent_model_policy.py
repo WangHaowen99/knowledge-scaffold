@@ -1,3 +1,4 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 """Synthetic session-model policy regression tests; no external gateway."""
 
 import asyncio
@@ -135,3 +136,29 @@ def test_alternative_cli_is_the_executable_checked(isolated, monkeypatch):
     monkeypatch.setattr(claude, "_check_cli_model_policy", lambda *args: checked.append(args))
     assert claude._model_policy_cli_path() == str(executable)
     assert checked[0][0] == str(executable)
+
+
+def test_client_keeps_isolation_wrapper_and_uses_verified_cli(isolated, monkeypatch):
+    from app.governance import agent_exec, agent_identity
+
+    monkeypatch.setattr(agent_identity, "real_cli_path", lambda: "/synthetic/configured-cli")
+    monkeypatch.setattr(claude, "_model_policy_cli_path", lambda: "/synthetic/verified-cli")
+    monkeypatch.setattr(claude, "ClaudeSDKClient", lambda options: options)
+    engine = claude.ClaudeEngine(context(isolated))
+    options = engine._build_options(None)
+    assert options.cli_path == str(agent_identity.CLI_SHIM)
+
+    client_options = engine._create_client(options)
+
+    assert client_options.cli_path == str(agent_identity.CLI_SHIM)
+    assert client_options.env[agent_exec.REAL_CLI_ENV] == "/synthetic/verified-cli"
+    assert client_options.env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
+
+
+def test_client_without_wrapper_uses_verified_cli(isolated, monkeypatch):
+    monkeypatch.setattr(claude, "_model_policy_cli_path", lambda: "/synthetic/verified-cli")
+    monkeypatch.setattr(claude, "ClaudeSDKClient", lambda options: options)
+    engine = claude.ClaudeEngine(context(isolated))
+    options = SimpleNamespace(cli_path=None, env={})
+
+    assert engine._create_client(options).cli_path == "/synthetic/verified-cli"
