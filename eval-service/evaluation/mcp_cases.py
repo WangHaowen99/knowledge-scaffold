@@ -1,106 +1,38 @@
-"""Deterministic, receipt-bound evaluation of relational MCP tools."""
-import json
-import re
+"""Freeze Mapping inputs and verify the receipts of business QA runs."""
 import time
 import uuid
 
 from . import workspace_sources
 from .core import Failure, digest
 from .mapping_extension import effective_digest
-
-
-def valid_order(checks):
-    if 'unordered_by' not in checks:
-        return True
-    fields = checks['unordered_by']
-    return (isinstance(fields, list) and bool(fields) and 'rows' in checks and 'result' not in checks
-            and all(isinstance(field, str) and field for field in fields) and len(set(fields)) == len(fields)
-            and isinstance(checks['rows'], list) and all(isinstance(row, dict) and all(
-                row.get(field) is not None for field in fields) for row in checks['rows']))
-
-
-def matches(actual, checks, key):
-    if key == 'unordered_by':
-        return True
-    if key not in actual:
-        return False
-    if key != 'rows' or 'unordered_by' not in checks:
-        return digest(actual[key]) == digest(checks[key])
-    fields = checks['unordered_by']
-    if not all(isinstance(row, dict) and all(row.get(field) is not None for field in fields) for row in actual[key]):
-        return False
-    def normalized(rows):
-        return sorted((digest([row[field] for field in fields]), digest(row)) for row in rows)
-    return normalized(actual[key]) == normalized(checks[key])
-
-
-def definition(body):
-    cases = body.get('cases')
-    if (set(body) - {'name', 'execution_kind', 'revision', 'cases'} or not isinstance(cases, list)
-            or not 1 <= len(cases) <= 500):
-        raise Failure('definition_invalid', '请提供 1–500 条 MCP 用例', 422)
-    rows, seen = [], set()
-    for index, case in enumerate(cases):
-        if isinstance(case, dict) and set(case) == {'case_id', 'steps', 'assertions'}:
-            key, steps, checks = case['case_id'], case['steps'], case['assertions']
-            if (not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', key) or key in seen
-                    or not isinstance(steps, list) or not 2 <= len(steps) <= 10 or not isinstance(checks, dict)
-                    or not checks or set(checks) - {'rows', 'row_count', 'unique_by', 'unordered_by'} or not valid_order(checks)
-                    or ('rows' in checks and not isinstance(checks['rows'], list))
-                    or ('row_count' in checks and (type(checks['row_count']) is not int or checks['row_count'] < 0))
-                    or ('unique_by' in checks and (not isinstance(checks['unique_by'], list) or not checks['unique_by']
-                        or any(not isinstance(field, str) or not field for field in checks['unique_by'])))
-                    or any(not isinstance(step, dict) or set(step) != {'tool','arguments','assertions'} for step in steps)):
-                raise Failure('case_invalid', '多步工具题需要 2–10 步及跨页断言', 422)
-            definition(dict(name=body['name'], cases=[dict(step, case_id=str(number)) for number, step in enumerate(steps)]))
-            if any('error_code' in step['assertions'] for step in steps):
-                raise Failure('case_invalid', '预期错误请使用独立工具题', 422)
-            if 'unordered_by' in checks and any(step['tool'] == 'sorted_search' for step in steps):
-                raise Failure('case_invalid', '排序查询的跨页结果必须按顺序比较', 422)
-            seen.add(key)
-            rows.append(dict(case, id=str(index), tool='steps', question=f'{key} · {len(steps)} 步',
-                             reference=json.dumps(checks, ensure_ascii=False)))
-            continue
-        if not isinstance(case, dict) or set(case) != {'case_id', 'tool', 'arguments', 'assertions'}:
-            raise Failure('case_invalid', 'MCP 工具题与问答题不能混用', 422)
-        key, tool, arguments, checks = (case[name] for name in ('case_id', 'tool', 'arguments', 'assertions'))
-        if (not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', key) or key in seen
-                or tool not in ('property_filter', 'sorted_search', 'count_search', 'aggregate_search', 'get_edges_schema', 'get_relation_types')
-                or not isinstance(arguments, dict) or 'ontology_id' in arguments or not isinstance(checks, dict)
-                or not checks or set(checks) - {'rows', 'row_count', 'result', 'mapping_used', 'unordered_by', 'error_code'}
-                or not valid_order(checks) or ('unordered_by' in checks and tool == 'sorted_search')
-                or ('error_code' in checks and (len(checks) != 1 or not isinstance(checks['error_code'], str)
-                    or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,99}', checks['error_code'])))
-                or not checks.keys() & {'rows', 'row_count', 'result', 'error_code'} or checks.get('mapping_used', True) is not True
-                or ('rows' in checks and not isinstance(checks['rows'], list))
-                or ('row_count' in checks and (type(checks['row_count']) is not int or checks['row_count'] < 0))):
-            raise Failure('case_invalid', '请检查工具名称、题目标识和结果断言', 422)
-        seen.add(key)
-        rows.append(dict(case, id=str(index), question=f'{key} · {tool}', reference=json.dumps(checks, ensure_ascii=False)))
-    if sum(len(row.get('steps', [None])) for row in rows) > 500:
-        raise Failure('case_invalid', '一次运行最多 500 个工具步骤', 422)
-    return dict(name=body['name'], execution_kind='mcp', cases=rows)
+from .source_config import check_graph_access, ontology_filter
 
 
 def freeze(store, owner, body, source, base, packages, token, raw):
     from .mapping_drafts import definitions, definition_hashes
     target = source['target']
     if (body.execution_kind not in target['execution_kinds'] or body.workspace_id or base['kind'] != 'release'
-            or (body.execution_kind == 'mcp') != (source['workspace_ref']['purpose'] == 'search')):
+            or source['workspace_ref']['purpose'] != 'business'):
         raise Failure('capability_missing', '运行方式与生效目标不一致', 422)
     if body.mapping_id:
         if body.draft_id or body.draft_revision is not None:
             raise Failure('invalid_mapping', '只能指定一个映射版本', 422)
         path = f"/api/packages/{base['ontology_id']}/mappings/{workspace_sources.identifier(body.mapping_id)}"
         version = packages.call('GET', path, token)
-        if (version['status'] not in ('tested', 'verified') or version['mode'] not in target['mapping_modes']
-                or (version.get('family_id') and (version['base_release_id'] != base['release_id']
-                    or version['base_digest'].removeprefix('sha256:') != base['package_digest']))
-                or any(version.get(key) != value for key, value in definition_hashes(definitions(raw)).items())):
-            raise Failure('mapping_required', '当前发布版本不兼容，等待确认 mapping', 409)
+        if version['status'] not in ('tested', 'verified') or version['mode'] not in target['mapping_modes']:
+            raise Failure('mapping_required', '请重新选择已发布且支持当前数据源的 Mapping。', 409)
+        if version.get('family_id') and (version['base_release_id'] != base['release_id']
+                or version['base_digest'].removeprefix('sha256:') != base['package_digest']):
+            raise Failure('mapping_required', 'Mapping 与所选知识包版本不一致，请到「配置 → Mapping 管理」为该版本发布映射。', 409)
+        objects = definitions(raw)
         mapping = packages.call('GET', path + '/content', token)
         if version['content_digest'] != 'sha256:' + digest(mapping):
             raise Failure('content_corrupt', '映射校验失败', 409)
+        if any(version.get(key) != value for key, value in definition_hashes(objects).items()):
+            changed = [name for name, obj in mapping['objects'].items() if name not in objects
+                       or set(obj['fields']) - set(objects[name]['fields'])]
+            detail = '涉及对象：' + '、'.join(changed[:20]) + '。' if changed else ''
+            raise Failure('mapping_required', '知识包对象或关系已变化。' + detail + '请到「配置 → Mapping 管理」核对后重新发布。', 409)
         effective = effective_digest(version['mode'], version['content_digest'], version.get('binding_extension'), mapping)
         if effective != version.get('effective_digest', version['content_digest']):
             raise Failure('content_corrupt', '操作绑定校验失败', 409)
@@ -129,13 +61,25 @@ def freeze(store, owner, body, source, base, packages, token, raw):
                 object_digest=draft['object_digest'], draft_id=draft['id'], draft_revision=draft['revision']), draft['mapping']
 
 
+def empty_import_fields(store, source, run):
+    from .graph_import import GraphImports, graph_scope, nullable_empty_fields
+    connection = GraphImports.connection(store, source, run['package_ref']['ontology_id'])
+    rows = GraphImports.converted_rows(store.decrypt(source['tables_snapshot']), run['mapping'],
+                                       run.get('relations') or {}, graph_scope(connection))
+    return nullable_empty_fields(run['mapping'], rows)
+
+
 def prepare(engine, owner, run, token):
+    if run.get('execution_kind') != 'qa':
+        raise Failure('execution_mismatch', '请重新准备问答评测', 422)
     source = run['source']
     if engine.store.get(owner, source['id'], 'data-sources')['revision'] != source['revision']:
         raise Failure('target_changed', '评测数据源定义已改变', 409)
     ref = source.get('workspace_ref')
     if ref:
         workspace_sources.resolve(engine.consumer, token, ref)
+    elif source.get('provider') in ('neo4j', 'hugegraph'):
+        check_graph_access(engine.consumer, token, engine.store.decrypt(source['connection']), source.get('import_data'))
     raw, release = engine.packages.fetch(run['package_ref'], token)
     if source.get('mapping_id'):
         path = f"/api/packages/{release['ontology_id']}/mappings/{source['mapping_id']}"
@@ -143,24 +87,22 @@ def prepare(engine, owner, run, token):
         if version['status'] not in ('tested', 'verified') or version.get('effective_digest', version['content_digest']) != source['effective_digest']:
             raise Failure('mapping_unavailable', '指定的映射已不可用', 409)
     private = engine.consumer.ensure(token, run['id'])
-    if run['execution_kind'] == 'qa':
-        if run.get('judge') and run['judge'] != engine.judge.profile_for_run(run['judge'], owner=owner):
-            raise Failure('configuration_changed', 'Judge 配置已变化', 409)
-        profile = engine.consumer.profile(token, private, run.get('model_profile_id', ''))
-        if run.get('model') and profile != run['model']:
-            raise Failure('configuration_changed', '问答模型配置已变化', 409)
-        engine.consumer.install(token, private, raw, release)
-        engine.update(owner, run['id'], model=profile, installed=True, workspace=private, managed_workspace=True)
-    else:
-        engine.consumer.install_hub_release(token, private, release)
-        engine.consumer.activate_release(token, private, release)
-        engine.update(owner, run['id'], installed=True, workspace=private, managed_workspace=True)
+    if run.get('judge') and run['judge'] != engine.judge.profile_for_run(run['judge'], owner=owner):
+        raise Failure('configuration_changed', 'Judge 配置已变化', 409)
+    profile = engine.consumer.profile(token, private, run.get('model_profile_id', ''))
+    if run.get('model') and profile != run['model']:
+        raise Failure('configuration_changed', '问答模型配置已变化', 409)
+    engine.consumer.install(token, private, raw, release)
+    engine.update(owner, run['id'], model=profile, installed=True, workspace=private, managed_workspace=True)
     local = None
+    empty_fields = {}
     if not ref:
-        if source.get('provider') == 'neo4j':
+        if source.get('provider') == 'neo4j' and source.get('import_data'):
+            empty_fields = empty_import_fields(engine.store, source, run)
+        if source.get('provider') in ('neo4j', 'hugegraph'):
             config = engine.store.decrypt(source['connection'])
             if config.get('ontology_property'):
-                config['ontology_value'] = release['ontology_id']
+                config['ontology_value'] = ontology_filter(config, release['ontology_id'], source.get('import_data'))
             source = dict(source, connection=engine.store.encrypt(config))
         if run.get('data_ready') and source.get('provider') == 'neo4j' and source.get('import_data'):
             engine.data.graph.ensure_current(run['id'], source, release['ontology_id'])
@@ -173,6 +115,8 @@ def prepare(engine, owner, run, token):
                 object_digest=source.get('object_digest'), relation_digest=source.get('relation_digest'),
                 workspace_ref=ref, package_ref={key: release[key] for key in ('ontology_id', 'release_id', 'package_digest', 'version')},
                 execution_kind=run['execution_kind'], mapping=run['mapping'], effective_digest=source['effective_digest'], check_id=source['check_id'])
+    if empty_fields:
+        body['empty_import_fields'] = empty_fields
     try:
         result = engine.consumer.call('POST', '/evaluation-contexts', token, ref['workspace_id'],
                                       headers=engine.consumer.traffic(), json=body)
@@ -187,75 +131,6 @@ def prepare(engine, owner, run, token):
         raise Failure('context_changed', '评测上下文与冻结目标不匹配', 409)
     return engine.update(owner, run['id'], workspace=private, managed_workspace=True, snapshot_id=snapshot,
                          context_workspace=ref['workspace_id'], data_ready=True)
-
-
-def execute(consumer, token, run, case):
-    if case.get('steps'):
-        results, fields, rows, failures, receipts = [], [], [], [], []
-        for index, step in enumerate(case['steps'], 1):
-            child = execute(consumer, token, run, dict(step, case_id=case['case_id'], step=index, last_step=index == len(case['steps']),
-                                                      attempt=case.get('attempt', 0)))
-            if child['judgement']['verdict'] != 'pass':
-                failures.append(f'第 {index} 步')
-            results.append(json.loads(child['answer']))
-            rows.extend(child['actual_rows'])
-            evidence = child['evidence']
-            receipts.append(evidence.get('receipt_ref'))
-            if evidence['positive']:
-                fields.extend(item for item in evidence['observed_fields'] if item not in fields)
-        actual = dict(rows=rows, row_count=len(rows))
-        for key, expected in case['assertions'].items():
-            if key == 'unique_by':
-                if (not rows or any(not isinstance(row, dict) or any(row.get(field) is None for field in expected) for row in rows)
-                        or len({digest([row[field] for field in expected]) for row in rows}) != len(rows)):
-                    failures.append(key)
-            elif not matches(actual, case['assertions'], key):
-                failures.append(key)
-        if not all(receipts) or len(set(receipts)) != len(receipts):
-            failures.append('步骤回执')
-        evidence.update(observed_fields=fields, receipt_ref='ev_' + digest(receipts), positive=bool(rows), steps=receipts)
-        return dict(case, status='settled', answer=json.dumps(results, ensure_ascii=False), evidence=evidence,
-                    judgement=dict(verdict='fail' if failures else 'pass', reason='未满足：' + '、'.join(failures) if failures else '跨页断言通过'))
-    source, snapshot = run['source'], run['snapshot_id']
-    ref = source.get('workspace_ref') or dict(workspace_id=run['context_workspace'], ontology_id=run['package_ref']['ontology_id'],
-                                             purpose=source['purpose'], target_ref=source['id'], source_revision=source['revision'])
-    body = dict(run_id=run['id'], case_id=case['case_id'], attempt=case.get('attempt', 0) + 1, step=case.get('step', 1), snapshot_id=snapshot,
-                tool=case['tool'], arguments=case['arguments'])
-    output = consumer.call('POST', f'/evaluation-contexts/{snapshot}/mcp-calls', token, ref['workspace_id'],
-                           headers=consumer.traffic(), json=body)
-    expected = dict(ref, snapshot_id=snapshot, execution_kind='mcp', release_id=run['package_ref']['release_id'],
-                    provider_id=source['provider'], effective_digest=source['effective_digest'],
-                    adapter_revision=source['target']['adapter_revision'])
-    receipt = output.get('receipt', {})
-    if run['package_ref'].get('package_digest'):
-        expected['package_digest'] = run['package_ref']['package_digest']
-    if (not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items())
-            or not receipt.get('receipt_ref')):
-        raise Failure('execution_unverified', '回执与固定目标不一致', 422, 'cases')
-    if 'error_code' in case['assertions']:
-        code = output.get('error_code') if output.get('is_error') is True else None
-        matched = code == case['assertions']['error_code'] and output.get('error_type') in ('tool_input_error', 'unsupported_tool')
-        evidence = dict(expected, mapping_used=False, positive=False, observed_fields=[], error_code=code,
-                        receipt_ref=receipt['receipt_ref'])
-        return dict(case, status='settled', answer=json.dumps({'error_code': code}), evidence=evidence,
-                    judgement=dict(verdict='pass' if matched else 'fail', reason='符合预期业务错误' if matched else '业务错误不匹配'))
-    if receipt.get('mapping_used') is not True or output.get('is_error') is not False:
-        raise Failure('execution_unverified', '工具执行失败或回执与固定目标不一致', 422, 'cases')
-    result = output.get('result')
-    rows = result if isinstance(result, list) else result.get('items') if isinstance(result, dict) else None
-    if isinstance(result, dict) and isinstance(result.get('results'), list):
-        rows = [row for group in result['results'] for row in group.get('items', [])]
-    actual = dict(mapping_used=True, result=result)
-    if isinstance(rows, list):
-        actual.update(rows=[row.get('properties', row) if isinstance(row, dict) else row for row in rows], row_count=len(rows))
-    failures = [key for key in case['assertions'] if not matches(actual, case['assertions'], key)]
-    if output.get('truncated') and case.get('last_step', True):
-        failures.append('truncated')
-    evidence = dict(expected, mapping_used=True, observed_fields=receipt.get('observed_fields', []),
-                    receipt_ref=receipt.get('receipt_ref'), positive=bool(rows))
-    return dict(case, status='settled', answer=json.dumps(result, ensure_ascii=False), evidence=evidence,
-                **({'actual_rows': actual.get('rows', [])} if case.get('step') else {}),
-                judgement=dict(verdict='fail' if failures else 'pass', reason='未满足：' + '、'.join(failures) if failures else '工具断言通过'))
 
 
 def receipt_target(run):
@@ -286,14 +161,9 @@ def verification(run, version):
             or 'sha256:' + digest(run['mapping']) != version['content_digest']):
         invalid()
     expected = receipt_target(run)
-    if run['execution_kind'] == 'qa':
-        required = qa_receipt_target(run)
-    else:
-        required = dict(expected, **source.get('workspace_ref', {}), provider_id=source['provider'])
-        if source.get('direct_runtime'):
-            required.update(workspace_id=run['context_workspace'], ontology_id=package['ontology_id'])
-        if package.get('package_digest'):
-            required['package_digest'] = package['package_digest']
+    if run['execution_kind'] != 'qa':
+        invalid()
+    required = qa_receipt_target(run)
     covered, receipts = set(), []
     objects = run['mapping']['objects']
     for case in run['cases']:
@@ -304,10 +174,6 @@ def verification(run, version):
                 or any(evidence.get(key) != value for key, value in required.items())):
             invalid()
         receipts.append(evidence['receipt_ref'])
-        if run['execution_kind'] == 'mcp' and 'error_code' in case.get('assertions', {}):
-            if evidence.get('error_code') != case['assertions']['error_code'] or evidence.get('positive') is not False:
-                invalid()
-            continue
         if evidence.get('mapping_used') is not True:
             invalid()
         operations = evidence.get('operations') or []

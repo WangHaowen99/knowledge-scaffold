@@ -2,9 +2,8 @@
 from pathlib import PurePosixPath
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 import json
-import os
 import re
 import time
 import uuid
@@ -20,6 +19,7 @@ from .dataset_settings import dataset
 from .mapping_extension import effective_digest
 from .mapping_types import incompatible
 from .packages import unpack
+from .source_config import check_graph_access, graph_read_filter
 
 
 class Edit(BaseModel):
@@ -179,7 +179,7 @@ def protected_fields(raw):
     return {name: sorted(fields) for name, fields in protected.items()}
 
 
-def generate(objects, tables, edits, protected=None):
+def generate(objects, tables, edits, protected=None, previous=None):
     protected = protected or {}
     if len(objects) > 2000 or len(tables) > 500 or any(len(columns) > 256 for columns in tables.values()):
         raise Failure('schema_limit', '超过 2,000 个对象、500 个资源或每个资源 256 个字段的限制', 413)
@@ -208,6 +208,10 @@ def generate(objects, tables, edits, protected=None):
             issues.append(dict(object=name, code='primary_key_required'))
             continue
         fixed = {item['table'] for item in overrides.values() if item['op'] in ('set_column', 'set_resource')}
+        if not fixed and any(item['op'] == 'exclude_field' for item in overrides.values()):
+            prior = (previous or {}).get(name, {}).get('resource')
+            if prior in tables:
+                fixed = {prior}
         if len(fixed) > 1:
             issues.append(dict(object=name, code='resource_conflict'))
             continue
@@ -305,36 +309,24 @@ def import_relations(raw, mapping, tables):
     return dict(relations=relations, skipped=skipped)
 
 
-def isolated_graph_trial(check_id, tables, mapping, relations, target):
-    from neo4j import GraphDatabase
-    from .graph_import import GraphImports, parameters, predicate
-    uri = os.getenv('EVAL_MAPPING_TRIAL_NEO4J_URI')
-    database = os.getenv('EVAL_MAPPING_TRIAL_NEO4J_DATABASE')
-    username = os.getenv('EVAL_MAPPING_TRIAL_NEO4J_USER')
-    password = os.getenv('EVAL_MAPPING_TRIAL_NEO4J_PASSWORD')
-    if not all((uri, database, username, password)) or uri.rstrip('/') == target['uri'].rstrip('/'):
-        raise Failure('isolated_graph_required', '请配置专用 Neo4j 试查实例，不能使用现有业务图', 422)
-    scope = dict(workspace_property='trial_workspace', workspace_value=check_id,
-                 ontology_property='trial_package', ontology_value='trial_' + check_id)
-    objects, edges = GraphImports.plan(scope, tables, mapping, relations)
-    params = parameters(scope)
-    with GraphDatabase.driver(uri, auth=(username, password), connection_timeout=10) as driver:
-        with driver.session(database=database) as session, session.begin_transaction(timeout=120) as transaction:
-            try:
-                if transaction.run('MATCH (node) WHERE ' + predicate('node', scope) + ' RETURN 1 LIMIT 1', **params).single():
-                    raise Failure('trial_scope_conflict', '临时图范围不为空', 409)
-                for statement, rows in objects:
-                    for offset in range(0, len(rows), 200):
-                        transaction.run(statement, **params, rows=rows[offset:offset + 200]).consume()
-                for statement in edges:
-                    transaction.run(statement, **params).consume()
-                for name, obj in mapping['objects'].items():
-                    projection = ', '.join(f'node.`{key}`' for key in obj['fields'])
-                    query = f'MATCH (node:`{name}`) WHERE ' + predicate('node', scope) + f' RETURN {projection} LIMIT 1'
-                    if not transaction.run(query, **params).single():
-                        raise Failure('graph_empty', '未读取到目标对象，请检查上传数据', 422)
-            finally:
-                transaction.rollback()
+def graph_import_trial(connection, tables, mapping, relations):
+    from neo4j import GraphDatabase, READ_ACCESS
+    from neo4j.exceptions import DriverError, Neo4jError
+    from .graph_import import GraphImports, graph_scope
+    objects = GraphImports.converted_rows(tables, mapping, relations, graph_scope(connection))
+    for label, rows in objects.items():
+        if not rows:
+            raise Failure('empty_data', f'对象「{label}」没有可导入的数据，请检查上传文件', 422)
+    try:
+        with GraphDatabase.driver(connection['uri'], auth=(connection.get('username', ''), connection.get('password', '')),
+                                  connection_timeout=10, connection_acquisition_timeout=15) as driver:
+            with driver.session(database=connection.get('database', 'neo4j'), default_access_mode=READ_ACCESS) as session:
+                with session.begin_transaction(timeout=10) as transaction:
+                    result = transaction.run('RETURN 1 AS ok').single()
+                    if not result or result.get('ok') != 1:
+                        raise Failure('graph_check_unavailable', '目标图库未返回有效的连接检查结果', 422)
+    except (DriverError, Neo4jError, OSError, ValueError) as exc:
+        raise Failure('graph_check_unavailable', '无法连接目标图库，请检查连接配置和访问权限', 422) from exc
 
 
 def apply_edits(draft, changes):
@@ -379,7 +371,8 @@ def apply_edits(draft, changes):
             identifier(change.column)
         edits[key] = change.model_dump(exclude_defaults=True)
     draft['effective_edits'] = [edits[key] for key in sorted(edits)]
-    draft['mapping'], draft['issues'] = generate(draft['definitions'], draft['tables'], draft['effective_edits'], protected)
+    previous = draft.get('mapping', draft.get('generated', {})).get('objects', {})
+    draft['mapping'], draft['issues'] = generate(draft['definitions'], draft['tables'], draft['effective_edits'], protected, previous)
     for name, obj in draft['mapping']['objects'].items():
         types = draft.get('column_types', {}).get(obj['resource'], {})
         conflicts = [key for key, field in obj['fields'].items() if incompatible(field['type'], types.get(field['source']))]
@@ -448,19 +441,11 @@ def recover_trials(store, sources, startup=False):
         store.put_setting(key, None)
 
 
-def direct_graph(connection, ontology_id, mapping=None):
+def direct_graph(connection, ontology_id, mapping=None, *, catalog=None):
     from neo4j import GraphDatabase, READ_ACCESS
-    workspace_key = identifier(connection.get('workspace_property') or 'd2o_workspace_id')
-    if not connection.get('workspace_value'):
-        raise Failure('scope_required', '请先配置图工作空间隔离范围', 422)
-    predicate = f'node.`{workspace_key}` = $workspace'
-    hidden = {workspace_key, '_d2o_record_key', 'd2o_workspace_id', 'd2o_ontology_id', 'logic_blocks'}
-    params = dict(workspace=connection['workspace_value'])
-    if connection.get('ontology_property'):
-        ontology_key = identifier(connection['ontology_property'])
-        hidden.add(ontology_key)
-        predicate += f' AND node.`{ontology_key}` = $ontology'
-        params['ontology'] = ontology_id
+    predicate, params = graph_read_filter(connection, ontology_id)
+    hidden = {connection.get('workspace_property'), connection.get('ontology_property'),
+              '_d2o_record_key', 'd2o_workspace_id', 'd2o_ontology_id', 'logic_blocks'}
     try:
         with GraphDatabase.driver(connection['uri'], auth=(connection['username'], connection['password']),
                                   connection_timeout=10) as driver:
@@ -469,11 +454,23 @@ def direct_graph(connection, ontology_id, mapping=None):
                     if mapping is None:
                         query = ('MATCH (node) WHERE ' + predicate + ' UNWIND labels(node) AS label '
                                  'UNWIND keys(node) AS property RETURN label, collect(DISTINCT property) AS fields LIMIT 501')
-                        tables = {identifier(row['label']): sorted(identifier(field) for field in row['fields'] if field not in hidden)
-                                  for row in tx.run(query, **params) if row['label'] != 'D2O_NODE'}
+                        tables = {}
+                        for row in tx.run(query, **params):
+                            label = row['label']
+                            if catalog is not None and label != 'D2O_NODE':
+                                unsupported = ([label] if not IDENTIFIER.fullmatch(label) else
+                                               [f'{label}.{field}' for field in row['fields'] if not IDENTIFIER.fullmatch(field)])
+                                if unsupported:
+                                    catalog['skipped_names'] = (catalog.get('skipped_names', []) + [name[:100] for name in unsupported])[:10]
+                            if label == 'D2O_NODE' or not IDENTIFIER.fullmatch(label):
+                                continue
+                            columns = sorted(field for field in row['fields'] if field not in hidden and IDENTIFIER.fullmatch(field))
+                            if columns:
+                                tables[label] = columns
                         if not tables:
-                            raise Failure('schema_required', '隔离范围内无可用图结构', 422)
+                            raise Failure('schema_required', '当前范围未找到可用图结构，请核对 Workspace 和 Ontology 条件。图中没有 Ontology 属性时，请清空该隔离字段。', 422)
                         return tables
+                    matched = False
                     for obj in mapping['objects'].values():
                         label = identifier(obj['resource'])
                         keys = [identifier(obj['fields'][key]['source']) for key in obj['primary_key']]
@@ -482,7 +479,10 @@ def direct_graph(connection, ontology_id, mapping=None):
                         if tx.run(quality, keys=keys, **params).single():
                             raise Failure('invalid_primary_key', '图中存在空主键或重复的复合主键', 422)
                         projection = ', '.join(f"node.`{identifier(rule['source'])}`" for rule in obj['fields'].values())
-                        tx.run(f'MATCH (node:`{label}`) WHERE {predicate} RETURN {projection} LIMIT 1', **params).consume()
+                        row = tx.run(f'MATCH (node:`{label}`) WHERE {predicate} RETURN {projection} LIMIT 1', **params).single()
+                        matched = matched or row is not None
+                    if not matched:
+                        raise Failure('graph_empty', '当前隔离范围未匹配图数据，请核对隔离字段和值', 422)
     except Failure:
         raise
     except Exception as exc:
@@ -494,15 +494,36 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
     workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='mapping-check')
     capacity = BoundedSemaphore(16)
     app.state.mapping_workers = workers
+    publication_locks = [Lock() for _ in range(64)]
+
+    def reconcile(owner, token, family_id):
+        if not family_id:
+            return
+        with store.lock:
+            pending = store.db.execute("SELECT id FROM records WHERE owner=? AND kind='mapping-publications' "
+                                       "AND json_extract(body,'$.payload.family_id')=?", (owner, family_id)).fetchall()
+        for row in pending:
+            task = store.get(owner, row['id'], 'mapping-publications')
+            payload = task['payload']
+            endpoint = f"/api/packages/{task['package_ref']['ontology_id']}/mappings/publications/{payload['request_id']}"
+            result = packages.call('GET', endpoint, token)
+            if 'receipt' not in result:
+                raise Failure('publication_pending', '无法核实上次发布结果，请稍后重试。', 409)
+            if result['receipt'] is None:
+                store.reject_publication(owner, task)
+            else:
+                store.finish_publication(owner, task, result['receipt'])
 
     def schema(owner, source, token, ontology_id, catalog=None):
+        if source['mode'] == 'connection' and source.get('provider') in ('neo4j', 'hugegraph'):
+            check_graph_access(consumer, token, store.decrypt(source['connection']), source.get('import_data'))
         if source.get('provider') == 'neo4j' and source.get('import_data'):
             _, tables = sources.freeze(owner, source)
             if catalog is not None:
                 catalog['graph_import'] = True
             return {name: sorted(table['columns']) for name, table in tables.items()}
         if source.get('provider') == 'neo4j' and source['mode'] == 'connection' and not source.get('import_data') and not source.get('direct_runtime'):
-            return direct_graph(store.decrypt(source['connection']), ontology_id)
+            return direct_graph(store.decrypt(source['connection']), ontology_id, catalog=catalog)
         if source['mode'] == 'dataset':
             if not dataset(source):
                 raise Failure('capability_missing', '图导入需要隔离实例，不能使用 SQL 试查', 422)
@@ -612,6 +633,8 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
     @app.patch(prefix + '/mapping-families/{family_id}')
     def edit_family(family_id: str, body: FamilyPatch, request: Request):
         owner, token = actor(request)
+        with publication_locks[hash(owner) % len(publication_locks)]:
+            reconcile(owner, token, family_id)
         name, description = body.name.strip(), body.description.strip()
         if not name:
             raise Failure('name_required', '请填写 Mapping 名称', 422)
@@ -633,36 +656,72 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             return store.save(owner, family_id, dict(family, name=name, normalized_name=name.casefold(),
                                                      description=description), body.revision)
 
-    @app.delete(prefix + '/mapping-families/{family_id}')
-    def remove_empty_family(family_id: str, request: Request):
-        owner, token = actor(request)
+    def removal_state(owner, family_id):
         family = store.get(owner, family_id, 'mapping-families')
+        rows = store.db.execute("SELECT id,kind FROM records WHERE owner=? AND ((kind='mapping-drafts' AND "
+                                "json_extract(body,'$.family_id')=?) OR (kind='mapping-publications' AND "
+                                "(json_extract(body,'$.receipt.family_id')=? OR json_extract(body,'$.payload.family_id')=?))) "
+                                "ORDER BY id", (owner, family_id, family_id, family_id)).fetchall()
+        drafts, versions = {}, {}
+        for row in rows:
+            record = store.get(owner, row['id'], row['kind'])
+            if row['kind'] == 'mapping-drafts':
+                trial = record['checks']['trial']
+                if trial.get('check_id') and trial['state'] == 'pending':
+                    raise Failure('check_running', '试查进行中，请等待结束或取消试查后再删除。', 409)
+                drafts[record['id']] = record['revision']
+            elif 'receipt' in record:
+                receipt = record['receipt']
+                versions[receipt['mapping_id']] = receipt.get('version_label', '')
+            else:
+                raise Failure('publication_pending', '正在确认发布结果，请稍后再删除。', 409)
+        return family, drafts, versions
 
-        def published_ids():
-            published = set()
-            for kind in ('mapping-drafts', 'mapping-publications'):
-                offset = 0
-                while offset is not None:
-                    records = store.list(owner, kind, offset)
-                    for record in records['items']:
-                        reference = record.get('payload') or record.get('receipt') or record
-                        if reference.get('family_id') != family_id:
-                            continue
-                        if not record.get('receipt'):
-                            raise Failure('family_in_use', '存在草稿或进行中的发布，不能删除', 409)
-                        published.add(reference['mapping_id'])
-                    offset = records['next_offset']
-            return published
+    def removal_impact(token, family, drafts, versions, confirm=False):
+        result = dict(name=family['name'], drafts=len(drafts), versions=len(versions), active=0,
+                      workspaces=[], fingerprint=digest([family, drafts, versions]))
+        if not versions:
+            return result
+        endpoint = f"/evaluation-mappings/{family['ontology_id']}/{family['id']}/removal"
+        try:
+            reply = consumer.call('POST', endpoint, token, headers=consumer.traffic(),
+                                  json=dict(mapping_ids=sorted(versions), confirm=confirm))
+        except Failure as exc:
+            raise Failure('removal_unavailable', '无法核实版本和工作空间选用情况，请刷新后重试。',
+                          exc.status, 'dependency') from exc
+        if (not isinstance(reply, dict) or reply.get('mapping_ids') != sorted(versions)
+                or type(reply.get('active')) is not int or not isinstance(reply.get('workspaces'), list)
+                or (confirm and not reply['workspaces'] and reply.get('removed') is not True)):
+            raise Failure('removal_unavailable', '无法确认删除结果，请刷新后重试。', 502)
+        result['active'] = reply['active']
+        result['workspaces'] = [dict(name=item['name'], version=versions[item['mapping_id']])
+                                for item in reply['workspaces']]
+        return result
 
-        versions = published_ids()
-        for version in versions:
-            row = packages.call('GET', f"/api/packages/{family['ontology_id']}/mappings/{version}", token)
-            if row.get('family_id') != family_id or row.get('status') != 'withdrawn':
-                raise Failure('family_in_use', '请先撤回已发布版本', 409)
-        with store.lock:
-            if published_ids() != versions:
-                raise Failure('family_in_use', '发布记录发生变化，请刷新', 409)
-            store.delete(owner, family_id, expected=family['revision'])
+    @app.get(prefix + '/mapping-families/{family_id}/removal')
+    def preview_removal(family_id: str, request: Request):
+        owner, token = actor(request)
+        with publication_locks[hash(owner) % len(publication_locks)]:
+            reconcile(owner, token, family_id)
+            with store.lock:
+                state = removal_state(owner, family_id)
+        return removal_impact(token, *state)
+
+    @app.delete(prefix + '/mapping-families/{family_id}')
+    def remove_family(family_id: str, request: Request, fingerprint: str = ''):
+        owner, token = actor(request)
+        with publication_locks[hash(owner) % len(publication_locks)]:
+            reconcile(owner, token, family_id)
+            with store.transaction():
+                family, drafts, versions = removal_state(owner, family_id)
+                if (fingerprint or drafts or versions) and fingerprint != digest([family, drafts, versions]):
+                    raise Failure('revision_conflict', 'Mapping 已变更，请重新确认删除范围。', 409)
+                impact = removal_impact(token, family, drafts, versions, confirm=True)
+                if impact['workspaces']:
+                    raise Failure('family_in_use', '仍有工作空间选用此 Mapping，不能删除。', 409, details=impact)
+                for rid in [*drafts, family_id]:
+                    store.db.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)', (rid, time.time()))
+                    store.db.execute('DELETE FROM records WHERE owner=? AND id=?', (owner, rid))
         return {'deleted': True}
 
     @app.post(path, status_code=201)
@@ -786,7 +845,12 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
 
     @app.delete(path + '/{rid}')
     def discard(rid: str, request: Request, revision: int | None = None):
-        owner, _ = actor(request)
+        owner, token = actor(request)
+        with publication_locks[hash(owner) % len(publication_locks)]:
+            reconcile(owner, token, store.get(owner, rid, 'mapping-drafts').get('family_id'))
+            return discard_checked(owner, rid, revision)
+
+    def discard_checked(owner, rid, revision):
         draft = store.get(owner, rid, 'mapping-drafts')
         trial = draft['checks']['trial']
         if trial.get('check_id') and trial['state'] == 'pending':
@@ -804,8 +868,6 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             raise Failure('invalid_mapping', '请先处理未匹配字段或主键', 422, details={'issues': draft['issues']})
         source = store.get(owner, draft['data_source_id'], 'data-sources')
         check_id = uuid.uuid4().hex
-        if draft.get('graph_import') and body.get('confirm_isolated_graph') is not True:
-            raise Failure('graph_check_required', '请确认仅在专用隔离图中执行临时试查', 422)
         if not dataset(source) and source['mode'] != 'workspace' and not source.get('direct_runtime') and (source['mode'] != 'connection' or source['provider'] not in ('nl2sql_http', 'nl2sql_template', 'neo4j')):
             raise Failure('capability_missing', '当前来源尚不支持独立只读试查', 422)
         if not capacity.acquire(blocking=False):
@@ -848,8 +910,18 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             execute_trial(owner, token, draft, source, body, check_id)
         except Exception as exc:
             draft['checks']['trial'].update(state='failed', code=exc.code if isinstance(exc, Failure) else 'trial_failed')
+            if isinstance(exc, Failure) and exc.code in {
+                    'trial_failed', 'invalid_primary_key', 'incomplete_primary_key', 'scope_required', 'scope_mismatch',
+                    'dependency_timeout', 'schema_unavailable', 'dependency_rejected', 'invalid_import_field',
+                    'import_receipt_mismatch', 'connection_unavailable', 'schema_limit', 'schema_required'}:
+                draft['checks']['trial']['message'] = exc.message
             if isinstance(exc, Failure) and exc.code == 'schema_mismatch' and exc.details:
                 draft['checks']['trial']['problems'] = exc.details
+            if draft.get('graph_import') and isinstance(exc, Failure) and exc.code in {
+                    'graph_field_value_invalid', 'graph_field_type_unsupported', 'graph_key_missing', 'graph_key_collision',
+                    'graph_scope_conflict', 'graph_join_type_conflict', 'graph_join_required', 'graph_mapping_invalid',
+                    'empty_data', 'invalid_graph_name', 'invalid_relation_type', 'mapping_table_missing'}:
+                draft['checks']['trial']['message'] = exc.message
         else:
             draft['checks']['trial'] = dict(state='passed', check_id=check_id, checked_at=time.time(),
                                             content_digest=draft['content_digest'], effective_digest=draft['effective_digest'])
@@ -884,10 +956,12 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
                     or {item.get('object') for item in checks if item.get('ok') is True} != set(draft['mapping']['objects'])):
                 raise Failure('trial_failed', '连接试查回执与草稿不一致', 422)
         elif draft.get('graph_import'):
+            from .graph_import import GraphImports
             raw, _ = packages.fetch(draft['package_ref'], token)
             _, tables = sources.freeze(owner, source)
             preview = import_relations(raw, draft['mapping'], tables)
-            isolated_graph_trial(check_id, tables, draft['mapping'], preview['relations'], store.decrypt(source['connection']))
+            connection = GraphImports.connection(store, source, draft['package_ref']['ontology_id'])
+            graph_import_trial(connection, tables, draft['mapping'], preview['relations'])
         elif draft['mode'] == 'graph':
             direct_graph(store.decrypt(source['connection']), draft['package_ref']['ontology_id'], draft['mapping'])
         else:
@@ -907,11 +981,21 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
     @app.post(path + '/{rid}/publications', status_code=201)
     def publish(rid: str, request: Request, body: Publish):
         owner, token = actor(request)
+        with publication_locks[hash(owner) % len(publication_locks)]:
+            return publish_checked(owner, token, rid, request, body)
+
+    def publish_checked(owner, token, rid, request, body):
         intent = dict(draft_id=rid, **body.model_dump())
         task = store.lookup_request(owner, 'mapping-publications', body.request_id, intent)
         if task:
-            return submit_publication(owner, token, task)
+            if 'receipt' in task or not task.get('draft_id'):
+                return submit_publication(owner, token, task)
+            reconcile(owner, token, task['payload']['family_id'])
+            task = store.lookup_request(owner, 'mapping-publications', body.request_id, intent)
+            if task:
+                return task['receipt']
         draft = read(rid, request)
+        reconcile(owner, token, draft.get('family_id'))
         trial = draft['checks']['trial']
         if (trial['state'] != 'passed' or trial.get('check_id') != body.check_id
                 or body.revision != draft['revision'] or body.effective_digest != draft.get('effective_digest')
@@ -959,7 +1043,12 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         if 'receipt' in task:
             packages.fetch(package, token)
             return task['receipt']
-        receipt = packages.call('POST', f"/api/packages/{package['ontology_id']}/mappings", token, json=task['payload'])
+        try:
+            receipt = packages.call('POST', f"/api/packages/{package['ontology_id']}/mappings", token, json=task['payload'])
+        except Failure as exc:
+            if exc.upstream_status in (400, 401, 403, 404, 409, 410, 413, 422, 429):
+                store.reject_publication(owner, task)
+            raise
         return store.finish_publication(owner, task, receipt)
 
     @app.get(prefix + '/mappings')

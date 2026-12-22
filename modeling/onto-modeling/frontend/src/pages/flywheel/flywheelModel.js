@@ -146,7 +146,7 @@ export function earlierChangesNote(run, state) {
 }
 
 export function statusOf(run) {
-  if (run.mapping_hold) return ['等待确认 mapping', 'amber'];
+  if (run.mapping_hold) return ['等待确认评测配置', 'amber'];
   if (run.status === 'ignored' && run.reason === 'already_resolved') return ['最新版本已解决', 'green'];
   if (run.status === 'waiting_optimize' && run.human_hold === false) return ['等待自动执行', 'blue'];
   if (run.status === 'waiting_evaluation' && run.human_hold === false) return ['等待自动评测', 'blue'];
@@ -240,7 +240,7 @@ export function sourceLine(run) {
 }
 
 export function mode(run) {
-  if (run.mapping_hold) return '等待确认 mapping';
+  if (run.mapping_hold) return '等待确认评测配置';
   if (run.kind === 'rollback') return '人工回退';
   if (run.status === 'waiting_evaluation') return run.human_hold === false ? '等待自动评测' : '待人工确认';
   if (run.status === 'passed') return '无需优化';
@@ -312,7 +312,6 @@ export function publishBlock(state, run) {
 // 「确认并评测」的置灰原因；与后端 evaluation.blocker 同口径
 export function evaluateBlock(state, run) {
   if (!state?.can_write) return '只读评审角色不能发起评测';
-  if (run.mapping_hold) return evaluationHint(run, state);
   if (!canEvaluate(run)) return '该运行没有待评测的版本';
   if (state.active_id && state.active_id !== run.id) return '项目正在执行任务，请等待本次任务完成';
   return '';

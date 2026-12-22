@@ -22,25 +22,6 @@ export function CaseEditor({
     file = useRef(null),
     rows = useRef(new Map());
   const [discard, setDiscard] = useState(false);
-  const [toolCases, setToolCases] = useState(() => record?.execution_kind === 'mcp'
-    ? JSON.stringify(record.cases.map(({ case_id, tool, arguments: args, assertions, steps }) =>
-      steps ? { case_id, steps, assertions } : { case_id, tool, arguments: args, assertions }), null, 2) : '');
-  if (record?.execution_kind === 'mcp') return <section className="panel">
-    <Heading title="编辑 MCP 工具评测集" />
-    <p className="muted">无序行可用 unordered_by 指定完整业务键，保留重复行；排序题按顺序比较。负向题单独填写 error_code，仅匹配工具输入或不支持的操作，不计入正向覆盖。</p>
-    {error && <Alert tone="red">{error}</Alert>}
-    <Field label="评测集名称"><input value={form.name} onChange={(event) => change({ ...form, name: event.target.value })} /></Field>
-    <Field label="工具用例 JSON"><textarea rows={22} value={toolCases} onChange={(event) => {
-      setToolCases(event.target.value); onDirty(true);
-    }} /></Field>
-    {!embedded && <Button disabled={busy} onClick={onClose}>返回</Button>}
-    <Button busy={busy} onClick={() => act(async () => {
-      const cases = JSON.parse(toolCases);
-      const saved = await api(record.id ? `/eval-sets/${record.id}` : '/eval-sets', { execution_kind: 'mcp', name: form.name.trim(),
-        cases, revision: record.revision }, record.id ? 'PUT' : 'POST');
-      onDirty(false); await onSaved({ ...saved, cases });
-    })}>保存工具评测集</Button>
-  </section>;
   function change(next) {
     setForm(next);
     setDirty(true);

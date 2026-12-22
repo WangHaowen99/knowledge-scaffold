@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { allPages, api, requestId } from './api.js';
 import { Alert, Button, Empty, Field, Heading, Modal } from './ui.jsx';
-import { draftProgress, mappingReleaseRow, unchangedCopy } from './domain.js';
+import { draftProgress, graphScopeProblem, mappingReleaseRow, unchangedCopy } from './domain.js';
 import { DraftProgress, MappingEditor } from './MappingEditor.jsx';
 import { SourceEditor } from './SourceEditor.jsx';
+import { ScopeSummary } from './SourceScope.jsx';
 
 function CatalogSkeleton() {
   return <div className="catalog-skeleton" role="status" aria-label="正在加载 Mapping 列表">
@@ -13,10 +14,52 @@ function CatalogSkeleton() {
   </div>;
 }
 
+function RemoveMapping({ family, onClose, onDeleted }) {
+  const [impact, setImpact] = useState(null), [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0), [busy, setBusy] = useState(false);
+  const path = `/mapping-families/${family.id}`;
+  useEffect(() => {
+    let live = true;
+    setImpact(null); setError('');
+    api(`${path}/removal`).then((data) => { if (live) setImpact(data); })
+      .catch((reason) => { if (live) setError(reason.message); });
+    return () => { live = false; };
+  }, [path, attempt]);
+  async function confirm() {
+    setBusy(true);
+    try {
+      await api(`${path}?fingerprint=${encodeURIComponent(impact.fingerprint)}`, undefined, 'DELETE');
+      onDeleted();
+    } catch (reason) {
+      if (reason.code === 'family_in_use' && reason.details) setImpact(reason.details);
+      else { setImpact(null); setError(reason.message); }
+    } finally { setBusy(false); }
+  }
+  const used = impact?.workspaces.length > 0;
+  return <Modal title={used ? '此 Mapping 正在使用' : '删除 Mapping？'} onClose={() => !busy && onClose()} footer={<>
+    <Button disabled={busy} onClick={onClose}>{used || error ? '关闭' : '取消'}</Button>
+    {used || error ? <Button onClick={() => setAttempt(attempt + 1)}>重新检查</Button>
+      : <Button variant="danger-fill" disabled={!impact} busy={busy} onClick={confirm}>确认删除</Button>}
+  </>}>
+    <div className="mapping-removal">
+      <strong>{impact?.name || family.name}</strong>
+      {error ? <Alert tone="red">{error}</Alert> : !impact ? <p role="status">正在检查版本和工作空间…</p> : used ? <>
+        <p>请先在以下工作空间的「Mapping 管理」中取消选用或改选其他 Mapping。</p>
+        <ul>{impact.workspaces.map((item, index) => <li key={index}><span>{item.name || '无查看权限的工作空间'}</span><b>{item.version}</b></li>)}</ul>
+      </> : <>
+        <p>{impact.versions ? `共 ${impact.versions} 个版本，${impact.active ? `将自动撤回其中 ${impact.active} 个已发布版本` : '均已撤回'}。` : '尚未发布。'}
+          {impact.drafts > 0 && `将同时删除 ${impact.drafts} 份草稿。`}</p>
+        <p>删除后名称可重新使用，操作不可撤销。知识包、数据源和历史评测记录不受影响。</p>
+      </>}
+    </div>
+  </Modal>;
+}
+
 export function MappingLibrary({ navigate, refreshSources, registerDirty }) {
   const [creatingSource, setCreatingSource] = useState(false);
   const [draftChoice, setDraftChoice] = useState(null);
   const [more, setMore] = useState(null);
+  const [removing, setRemoving] = useState(null);
   const [discard, setDiscard] = useState(null);
   const [release, setRelease] = useState('');
   const [metadata, setMetadata] = useState(null);
@@ -86,7 +129,7 @@ export function MappingLibrary({ navigate, refreshSources, registerDirty }) {
     const options = { ontology, release: packageOf(ontology)?.releases.some((row) => row.release_id === preferred) ? preferred : '',
       source: reference && eligible(reference) ? reference.id : '',
       name: family?.name || '', description: family?.description || '', family, parent, manual: '' };
-    if (immediate && options.source && options.release && reference.provider !== 'nl2sql_template') generate(options, true);
+    if (immediate && options.source && options.release && reference.provider !== 'nl2sql_template' && !graphScopeProblem(reference)) generate(options, true);
     else setForm(options);
   };
   function edit(family, pending, parent, immediate = true) {
@@ -134,10 +177,21 @@ export function MappingLibrary({ navigate, refreshSources, registerDirty }) {
     .filter(Boolean)
     .sort((first, second) => first.family.name.localeCompare(second.family.name, 'zh-CN') * (ascending ? 1 : -1));
   const current = Math.min(page, Math.max(0, Math.ceil(rows.length / 10) - 1));
+  const scopeProblem = form && graphScopeProblem(sourceOf(form.source));
   const mismatch = form && sourceOf(form.source)?.workspace_ref?.ontology_id && form.ontology &&
     sourceOf(form.source).workspace_ref.ontology_id !== form.ontology;
+  const formAlert = useRef(null);
+  useEffect(() => {
+    formAlert.current?.scrollIntoView({ block: 'nearest' });
+  }, [error, scopeProblem, mismatch, creatingSource]);
   const eligible = (item) => item.mode !== 'none' && item.target?.mapping_requirement !== 'not_applicable' && item.provider !== 'dataagent';
-  if (creatingSource) return <SourceEditor parentLabel="新建 Mapping" onDirty={registerDirty}
+  async function editSource() {
+    setBusy(true); setError('');
+    try { setCreatingSource(await api(`/data-sources/${form.source}`)); }
+    catch (reason) { setError(reason.message); }
+    finally { setBusy(false); }
+  }
+  if (creatingSource) return <SourceEditor record={creatingSource === true ? undefined : creatingSource} parentLabel="新建 Mapping" onDirty={registerDirty}
     onClose={() => setCreatingSource(false)} onSaved={async (item) => {
       setCatalog((previous) => ({ ...previous, sources: [...previous.sources.filter((row) => row.id !== item.id), item] }));
       refreshSources().catch(() => setLoadError('数据源已保存，其他页面的列表未同步，请刷新。'));
@@ -188,8 +242,11 @@ export function MappingLibrary({ navigate, refreshSources, registerDirty }) {
         <button className="option-row" onClick={() => { setMetadata(more.family); setMore(null); }}>编辑名称和描述</button>
         {!more.pending.length && <button className="option-row" onClick={() => { start(more.family, more.parent); setMore(null); }}>更换知识包版本或参考数据源</button>}
         {more.pending.length === 1 && <button className="option-row" onClick={() => { setDiscard({ family: more.family, draft: more.pending[0] }); setMore(null); }}>放弃未发布修改</button>}
+        <button className="option-row remove-mapping" onClick={() => { setRemoving(more.family); setMore(null); }}>删除 Mapping</button>
       </div>
     </Modal>}
+    {removing && <RemoveMapping family={removing} onClose={() => setRemoving(null)}
+      onDeleted={() => { setRemoving(null); refresh(); }} />}
     {discard && <Modal title="放弃未发布修改？" onClose={() => !busy && setDiscard(null)} footer={<>
       <Button disabled={busy} onClick={() => setDiscard(null)}>取消</Button><Button busy={busy} onClick={async () => {
         setBusy(true);
@@ -215,21 +272,22 @@ export function MappingLibrary({ navigate, refreshSources, registerDirty }) {
       <Field label="描述（可选）"><textarea maxLength={100} disabled={busy} value={metadata.description} onChange={(event) => setMetadata({ ...metadata, description: event.target.value })} /></Field>
       {error && <Alert tone="red">{error}</Alert>}
     </Modal>}
-    {form && <Modal title={form.family ? '编辑 Mapping' : '新建 Mapping'} onClose={() => { if (!busy) { setForm(null); setError(''); } }} footer={<><Button disabled={busy} onClick={() => { setForm(null); setError(''); }}>取消</Button><Button variant="primary" busy={busy} disabled={!form.name.trim() || !form.release || !form.source || !!mismatch || busy} onClick={() => generate(form)}>{form.family ? '开始编辑' : '生成草稿'}</Button></>}>
+    {form && <Modal title={form.family ? '编辑 Mapping' : '新建 Mapping'} onClose={() => { if (!busy) { setForm(null); setError(''); } }} footer={<><Button disabled={busy} onClick={() => { setForm(null); setError(''); }}>取消</Button><Button variant="primary" busy={busy} disabled={!form.name.trim() || !form.release || !form.source || !!mismatch || !!scopeProblem || busy} onClick={() => generate(form)}>{form.family ? '开始编辑' : '生成草稿'}</Button></>}>
       {form.parent && <p>基于 {form.parent.version_label} 编辑，保留人工修改。发布前不影响消费端。</p>}
       <div className="mapping-editor"><Field label="Mapping 名称"><input disabled={busy || !!form.family} maxLength={48} value={form.name} onChange={(event) => change({name: event.target.value})} /></Field>
         <Field label="描述（可选）"><textarea disabled={busy || !!form.family} maxLength={100} value={form.description} onChange={(event) => change({description: event.target.value})} /></Field>
         <Field label="关联知识包"><select disabled={busy || !!form.family} value={form.ontology} onChange={(event) => change({ontology: event.target.value, release: ''})}><option value="">请选择知识包</option>{packages.map((item) => <option key={item.ontology_id} value={item.ontology_id}>{item.name}</option>)}</select></Field>
         <Field label="知识包版本"><select disabled={busy || !form.ontology} value={form.release} onChange={(event) => change({release: event.target.value})}><option value="">请选择正式版本</option>{packageOf(form.ontology)?.releases.map((item) => <option key={item.release_id} value={item.release_id}>{item.version}</option>)}</select></Field>
         <Field label="参考数据源" hint="系统根据该数据源的结构生成 Mapping 草稿，并在此试查。评测和消费时可另选兼容的数据源。"><select disabled={busy} value={form.source} onChange={(event) => change({source: event.target.value})}><option value="">请选择参考数据源</option>{sources.filter(eligible).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
+        <ScopeSummary source={sourceOf(form.source)} ontologyId={form.ontology} onEdit={busy ? undefined : editSource} />
         {sourceOf(form.source)?.provider === 'nl2sql_template' && <Field label="手工表结构（可选）" hint="没有结构接口时，可填写表名和列名，试查仍会访问实际数据源。">
           <textarea rows={3} disabled={busy} placeholder={'{"items":["id","value"]}'} value={form.manual} onChange={(event) => change({ manual: event.target.value })} />
         </Field>}
         <Button disabled={busy} onClick={() => setCreatingSource(true)}>新建数据源</Button>
-        {(error || mismatch) && <Alert tone="red">{error || '工作空间连接与关联知识包不一致，请更换参考数据源。'}</Alert>}</div>
+        {(error || scopeProblem || mismatch) && <div ref={formAlert}><Alert tone="red">{error || scopeProblem || '工作空间连接与关联知识包不一致，请更换参考数据源。'}</Alert></div>}</div>
     </Modal>}
     {editor && <MappingEditor {...editor} registerDirty={registerDirty} navigate={navigate} onEditVersion={(version) => {
       setEditor(null); refresh(); start(editor.family, version);
-    }} onClose={() => { setEditor(null); refresh(); }} onRun={(id) => navigate(`/runs/${id}`)} />}
+    }} onClose={() => { setEditor(null); refresh(); }} />}
   </>;
 }

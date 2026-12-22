@@ -129,7 +129,7 @@ export default function App() {
     const epoch = authEpoch.current;
     const [s, d, v] = await Promise.all([allPages('/eval-sets'), allPages('/data-sources'), allPages('/solver-sets')]);
     if (epoch === authEpoch.current) {
-      setSets(s);
+      setSets(s.filter((item) => item.execution_kind !== 'mcp'));
       setSources(d);
       setSolverSets(v);
     }
@@ -603,7 +603,9 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
     else if (id)
       api(`${path}/${id}`)
         .then((item) => {
-          if (live) setEditing({ routeId: id, record: item });
+          if (!live) return;
+          if (sets && item.execution_kind === 'mcp') navigate(path);
+          else setEditing({ routeId: id, record: item });
         })
         .catch((e) => {
           if (live) setLoadError(e.message);
@@ -792,6 +794,7 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
           <p>
             删除“{deleting.name}”的已保存定义{cases ? '' : '与连接凭据'}
             。已有任务仍使用原配置快照，历史报告不会被删除。
+            {path === '/data-sources' && '如有 Mapping 草稿引用此数据源，请先发布或放弃草稿。'}
           </p>
         </Confirm>
       )}

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DatasetSettings } from './DatasetSettings.jsx';
 import { api, randomId } from './api.js';
-import { GRAPH_SCOPE_DEFAULTS, emptySource, packageReference, sourceFromRecord, sourcePayload,
-  connectionTypes, directProviders, evaluationUse, providerName, workspaceSelection } from './domain.js';
+import { ScopeSummary, SourceScope } from './SourceScope.jsx';
+import { scopeErrors, emptySource, graphProvider, graphScopeKeys, scopeOf, packageReference, sourceFromRecord, sourcePayload,
+  connectionTypes, directProviders, isSearchSource, providerName, sourcePurpose, workspaceSelection } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Field, Heading, Icon, useAction } from './ui.jsx';
 
 export function GraphScopeStatus({ check }) {
@@ -14,7 +15,7 @@ export function GraphScopeStatus({ check }) {
       tone={blocked ? 'red' : check.node_count && !reused ? 'amber' : 'green'}
       title={reused ? '图数据与数据源一致' : blocked ? '发现跨范围关系，暂不能替换' : check.node_count ? '检测到旧图数据' : '当前范围没有旧图数据'}
     >
-      工作空间范围按 {check.scope.workspace_property} 匹配，
+      {check.scope.workspace_property} = {check.scope.workspace_value}，
       {check.scope.ontology_property} = {check.scope.ontology_value}（同时匹配）。
       共 {check.node_count} 个节点、{check.relationship_count} 条范围内关系。
       {reused
@@ -191,29 +192,6 @@ export function MappingPreview({ preview }) {
   );
 }
 
-// 隔离范围在新建评测时配置，随数据源保存。
-function ScopeNote({ connection, graph = false }) {
-  const saved = graph ? connection.workspace_value : connection.evaluation_workspace_id;
-  return (
-    <div className="scope-note">
-      <Icon name="info" />
-      <div>
-        <strong>评测隔离范围</strong>
-        {graph && saved && (
-          <span>已保存 <code>{connection.workspace_property || GRAPH_SCOPE_DEFAULTS.workspace_property} = {saved}</code></span>
-        )}
-        <span>
-          {graph
-            ? '在「新建评测 → 选择数据源」中选中此数据源，再确认工作空间和图隔离字段。工作空间 ID 用作图查询的隔离值。'
-            : '选中本数据源后选择或创建工作空间，绑定随数据源保存。'}
-          {!saved && ' 尚未绑定工作空间。'}
-          {!graph && saved && ' 已绑定工作空间。'}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 function useWorkspaceConnections(enabled) {
   const [result, setResult] = useState({});
   const [revision, reload] = useState(0);
@@ -253,13 +231,14 @@ function WorkspaceSource({selected, changed, change, targets}) {
     {!targets.items && !targets.error && <p role="status">正在读取授权连接…</p>}
     {targets.items && !rows.length && <p>{items.length ? '没有匹配的连接' : '暂无可引用连接，请先在消费工作空间中配置数据源。'}</p>}
     {!!rows.length && <div className="table-scroll"><table className="plain-table"><thead><tr>
-      <th>工作空间</th><th>连接名称</th><th>数据源类型</th><th>支持的评测</th><th>选择</th>
+      <th>工作空间</th><th>连接名称</th><th>数据源类型</th><th>用途</th><th>选择</th>
     </tr></thead><tbody>{rows.map((item, index) => <tr key={`${item.workspace_id}:${item.ontology_id}:${item.target_ref}`}>
       {rows[index - 1]?.workspace_id !== item.workspace_id && <td rowSpan={rows.filter((row) => row.workspace_id === item.workspace_id).length}>{item.workspace_name}</td>}
-      <td>{item.connection_name}</td><td>{providerName(item.provider_id)}</td><td>{evaluationUse(item.purpose)}</td>
+      <td>{item.connection_name}</td><td>{providerName(item.provider_id)}</td><td>{sourcePurpose(item.purpose)}</td>
       <td><input type="radio" name="workspace-connection" aria-label={`选择 ${item.workspace_name} ${item.connection_name}`} checked={selected === item} onChange={() => change(item)} /></td>
     </tr>)}</tbody></table></div>}
     {selected && <p>已选：{selected.workspace_name} · {selected.connection_name} · {providerName(selected.provider_id)}</p>}
+    {selected && <ScopeSummary source={{mode: 'workspace', provider: selected.provider_id, workspace_ref: workspaceSelection(selected, [selected], '')}} />}
   </div>;
 }
 
@@ -273,7 +252,9 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     [testing, setTesting] = useState(false),
     [testResult, setTestResult] = useState(null),
     [testError, setTestError] = useState('');
-  const { busy, error, details, act } = useAction(),
+  const [scopeSubmitted, setScopeSubmitted] = useState(false);
+  const editor = useRef(null);
+  const { busy, error, setError, details, act } = useAction(),
     file = useRef(null),
     revision = useRef(0),
     mounted = useRef(true),
@@ -281,6 +262,9 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     testController = useRef(null),
     onDirtyRef = useRef(onDirty);
   onDirtyRef.current = onDirty;
+  useEffect(() => {
+    if (error) editor.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'center' });
+  }, [error]);
   useEffect(() => {
     onDirtyRef.current?.(dirty);
     return () => onDirtyRef.current?.(false);
@@ -302,9 +286,17 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
   const schema = schemas.find((item) => item.name === form.provider);
   const dynamic = form.purpose === 'search' || !['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(form.provider);
   const graph = form.provider === 'neo4j' && !dynamic;
+  const graphConnection = graphProvider(form.provider);
+  const readScope = useRef(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState('missing');
   const suggested = useRef('');
   const ref = form.workspace_ref || {};
-  const targets = useWorkspaceConnections(form.mode === 'workspace');
+  const connections = useWorkspaceConnections(form.mode === 'workspace');
+  const targets = packageRef ? { ...connections, items: connections.items?.filter((item) => !isSearchSource(item)) } : connections;
+  const providers = directProviders.filter((key) => {
+    const entry = schemas.find((item) => item.name === key);
+    return entry ? !packageRef || entry.purposes.includes('business') : ['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(key);
+  });
   const selected = targets.items?.find((item) => item.workspace_id === ref.workspace_id && item.ontology_id === ref.ontology_id
     && item.purpose === ref.purpose && item.target_ref === ref.target_ref && item.source_revision === ref.source_revision);
   const selection = selected && workspaceSelection(ref, [selected], '');
@@ -314,6 +306,8 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     suggested.current = name;
   }
   function change(patch) {
+    setError('');
+    if (patch.mode || 'import_data' in patch) setScopeSubmitted(false);
     testController.current?.abort();
     revision.current += 1;
     setDirty(true);
@@ -324,16 +318,26 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     setForm((f) => ({ ...f, ...patch }));
   }
   function connection(key, value) {
-    change({ connection: { ...form.connection, [key]: value } });
+    change({ connection: { ...form.connection, [key]: value,
+      ...(key === 'ontology_property' && !value.trim() ? { ontology_value: '' } : {}) } });
   }
-  function provider(value, purpose = value === 'postgres' ? 'search' : 'business') {
+  function toggleImport(enabled) {
+    if (enabled) readScope.current = Object.fromEntries(graphScopeKeys.map((key) => [key, form.connection[key] || '']));
+    setWorkspaceStatus('missing');
+    const next = enabled ? { workspace_value: '', ontology_value: '', ontology_property: form.connection.ontology_property?.trim() || 'd2o_ontology_id' } : readScope.current;
+    change({ import_data: enabled, connection: { ...form.connection, ...next } });
+  }
+  function provider(value, requestedPurpose) {
+    readScope.current = null;
+    const purposes = schemas.find((item) => item.name === value)?.purposes;
+    const purpose = requestedPurpose || (purposes?.length === 1 ? purposes[0] : 'business');
     change(
       {
         mode: 'connection', provider: value, purpose, configured_secrets: [],
         import_data: false,
         secret_configured: false,
         connection: purpose === 'business' && ['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(value)
-          ? emptySource().connection : {},
+          ? emptySource().connection : graphProvider(value) ? scopeOf({provider: value}) : {},
       },
     );
   }
@@ -414,6 +418,20 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
   }
   async function save(makePreview = false) {
     if (!form.name.trim()) throw new Error('请填写数据源名称');
+    if (form.mode === 'connection' && graphConnection) {
+      const problem = Object.values(scopeErrors(form, form.connection))[0];
+      if (form.import_data && workspaceStatus === 'creating') throw new Error('请先完成或取消新建工作空间');
+      if (problem) {
+        setScopeSubmitted(true);
+        requestAnimationFrame(() => {
+          const invalid = editor.current?.querySelector('.connection-scope [aria-invalid="true"]');
+          invalid?.focus({ preventScroll: true });
+          invalid?.scrollIntoView({ block: 'center' });
+        });
+        return;
+      }
+      if (form.import_data && workspaceStatus !== 'ready') throw new Error('请确认导入工作空间可用后再保存');
+    }
     if (
       (form.mode === 'dataset' || (form.mode === 'connection' && graph && form.import_data)) &&
       !form.input_ids.length
@@ -470,11 +488,11 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
         disabled={busy || uploadLock.current}
       />
       <Heading title={form.id ? '编辑数据源配置' : '新建数据源配置'}>
-        配置连接与数据文件，保存后可在新建评测中复用。
+        配置连接与数据文件，问答评测仅使用业务数据源。
       </Heading>
-      <section className="panel definition-editor">
+      <section ref={editor} className="panel definition-editor">
         {error && <Alert tone="red">{error}</Alert>}
-        <MappingConflicts details={details} />
+        {error && <MappingConflicts details={details} />}
         <div className="segmented modes">
           {[
             ['connection', 'link', '独立连接'],
@@ -490,7 +508,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
               disabled={uploadLock.current}
               onClick={() => {
                 if (mode === form.mode) return;
-                if (mode === 'connection' && !directProviders.includes(form.provider)) provider('nl2sql_http');
+                if (mode === 'connection' && !providers.includes(form.provider)) provider('nl2sql_http');
                 else change({ mode });
               }}
             >
@@ -506,7 +524,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
           </Field>
           {form.mode === 'connection' && <Field label="数据源类型 *">
             <select value={form.provider} onChange={(event) => provider(event.target.value)}>
-              {directProviders.map((key) => <option key={key} value={key}>{providerName(key)}</option>)}
+              {providers.map((key) => <option key={key} value={key}>{providerName(key)}</option>)}
             </select>
           </Field>}
           {form.mode === 'workspace' && <WorkspaceSource selected={selected} targets={targets}
@@ -518,12 +536,12 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
         {form.mode === 'connection' && (
           <>
             <div className="form-grid">
-              {schema?.purposes.length > 1 && <Field label="评测方式">
+              {!packageRef && schema?.purposes.length > 1 && <Field label="数据源用途">
                 <select value={form.purpose || 'business'} onChange={(event) => provider(form.provider, event.target.value)}>
-                  {schema.purposes.map((purpose) => <option key={purpose} value={purpose}>{evaluationUse(purpose)}</option>)}
+                  {schema.purposes.map((purpose) => <option key={purpose} value={purpose}>{sourcePurpose(purpose)}</option>)}
                 </select>
               </Field>}
-              {dynamic ? !schema ? <Alert tone={schemaError ? 'red' : 'amber'}>{schemaError || '正在读取连接参数…'}</Alert> : schema.fields.map((field) => {
+              {dynamic ? !schema ? <Alert tone={schemaError ? 'red' : 'amber'}>{schemaError || '正在读取连接参数…'}</Alert> : schema.fields.filter((field) => !graphConnection || !graphScopeKeys.includes(field.name)).map((field) => {
                 const value = form.connection[field.name] ?? field.default ?? '';
                 return <Field key={field.name} label={`${field.label}${field.required ? ' *' : ''}`}>
                   {field.type === 'bool' ? <input type="checkbox" checked={Boolean(value)} onChange={(event) => connection(field.name, event.target.checked)} />
@@ -564,38 +582,16 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
                 </>
               )}
             </div>
-            {!graph && !dynamic && <ScopeNote connection={form.connection} />}
+            {graphConnection && <SourceScope key={form.provider} form={form} change={connection} submitted={scopeSubmitted}
+              busy={busy} onStatus={setWorkspaceStatus} onImport={graph ? toggleImport : undefined} />}
             {graph ? (
               <>
-                <ScopeNote connection={form.connection} graph />
                 <Button icon="link" busy={testing} disabled={busy} onClick={testConnection}>测试连接</Button>
                 {testError && <Alert tone="red">{testError}</Alert>}
                 {testResult && <Alert tone="green">{testResult.message}</Alert>}
-                <div className="section-title">
-                  <h3>评测前导入图数据</h3>
-                </div>
-                <div className="graph-modes">
-                  <button
-                    type="button"
-                    className={!form.import_data ? 'selected' : ''}
-                    onClick={() => change({ import_data: false })}
-                  >
-                    不导入<small>查询图库现有数据</small>
-                  </button>
-                  <button type="button" disabled title="独立服务尚无可用示例数据种子">
-                    示例数据<small>未接入示例数据</small>
-                  </button>
-                  <button
-                    type="button"
-                    className={form.import_data ? 'selected' : ''}
-                    onClick={() => change({ import_data: true })}
-                  >
-                    业务数据表<small>上传文件后预览</small>
-                  </button>
-                </div>
                 {form.import_data && (
                   <Alert title="评测前导入图数据">
-                    导入写入隔离范围内 Workspace 与 Ontology 两个条件同时匹配的数据。发现旧数据时，开始评测前需要确认删除后再导入。
+                    仅替换同时匹配工作空间和知识包的数据。若已有数据，评测开始前需确认删除并重新导入。
                   </Alert>
                 )}
                 {form.import_data && packageRef && (
@@ -612,9 +608,6 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
                 )}
                 {form.import_data && !packageRef && (
                   <p className="help-text">在新建评测中选定知识包后，检查此范围的旧数据并确认替换。</p>
-                )}
-                {!form.import_data && (
-                  <p className="help-text">当前仅查询现有图库，查询限定在隔离范围内。</p>
                 )}
               </>
             ) : (
@@ -713,16 +706,6 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
                   </tbody>
                 </table>
               </div>
-            )}
-            {graph && (
-              <label className="check-label">
-                <input
-                  type="checkbox"
-                  checked={form.import_data}
-                  onChange={(e) => change({ import_data: e.target.checked })}
-                />
-                允许本轮将所选数据写入以上 Workspace 与 Ontology 范围
-              </label>
             )}
             <p className="help-text">
               {graph

@@ -58,7 +58,7 @@ def test_graph_preview_uses_uploaded_rows_and_rejects_missing_primary_keys(envir
     assert changed.status_code==200
     bad_preview = client.post('/evaluation/api/data-source-previews', json=query)
     bad_prepare = client.post('/evaluation/api/package-preparations', json={
-        **query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_graph_bad_key',
+        **query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_graph_bad_key', 'run_type': 'solver',
     })
     assert bad_preview.status_code == bad_prepare.status_code == 422
     assert bad_preview.json() == bad_prepare.json()
@@ -90,7 +90,7 @@ def test_empty_mapping_names_unbound_objects_and_available_tables(environment):
     assert preview.json()['code'] == 'mapping_required' and not deps.requests
 
 
-def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment):
+def test_graph_preview_recovers_but_preparation_still_requires_mapping(environment):
     client, _, deps, _ = environment
     connection = {'uri': 'bolt://service.example.net:7687', 'database': 'neo4j',
                   'username': 'operator_a', 'password': 'synthetic-invalid-password',
@@ -108,7 +108,7 @@ def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment
     preview = client.post('/evaluation/api/data-source-previews', json=query)
     prepare = client.post('/evaluation/api/package-preparations', json=preparation_body)
     assert preview.status_code == prepare.status_code == 422
-    assert preview.json() == prepare.json()
+    assert prepare.json()['code'] == 'mapping_required'
     issue, = preview.json()['details']['issues']
     assert preview.json()['code'] == 'mapping_required'
     assert issue == {'object': 'item', 'code': 'unmatched_resource'}
@@ -120,7 +120,7 @@ def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment
     })
     assert repaired.status_code == 200, repaired.text
     assert client.post('/evaluation/api/data-source-previews', json=query).status_code == 200
-    assert client.post('/evaluation/api/package-preparations', json=preparation_body).status_code == 200
+    assert client.post('/evaluation/api/package-preparations', json=preparation_body).json()['code'] == 'mapping_required'
 
 
 def test_start_rejects_changed_case_revision_before_creating_task(environment):

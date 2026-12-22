@@ -18,6 +18,23 @@ TABLES = {'items': {'columns': ['id', 'value'], 'rows': [['item_0001', '2']]}}
 RELATIONS = {LABEL: [{'target': '目标对象', 'relation': '关联（合成）'}]}
 
 
+@pytest.mark.parametrize('values,required,expected', [
+    (['', '  '], False, {LABEL: ['数值（元）']}),
+    (['', '0'], False, {}),
+    (['', ''], True, {}),
+])
+def test_only_entirely_null_optional_import_fields_are_reported(values, required, expected):
+    from types import SimpleNamespace
+    from evaluation.mcp_cases import empty_import_fields
+    fields = {'编号': {'type': '字符串'}, '数值（元）': {'type': '整数', 'required': required}}
+    item = dict(MAPPING['objects'][LABEL], fields=fields)
+    rows = [[str(index), value] for index, value in enumerate(values)]
+    source = dict(mode='connection', provider='neo4j', import_data=True, connection=SCOPE,
+                  tables_snapshot={'items': dict(columns=['id', 'value'], rows=rows)})
+    run = dict(package_ref=dict(ontology_id=SCOPE['ontology_value']), mapping={'objects': {LABEL: item}})
+    assert empty_import_fields(SimpleNamespace(decrypt=lambda value: value), source, run) == expected
+
+
 def test_business_names_with_full_width_punctuation_are_imported_quoted():
     objects, edges = GraphImports.plan(SCOPE, TABLES, MAPPING, RELATIONS)
     assert objects[0][0].startswith('UNWIND $rows AS row MERGE (n:`合成对象（甲类）` {')
@@ -63,6 +80,6 @@ def test_preparing_a_graph_import_reports_a_bad_name_before_any_run(environment,
                         lambda raw, tables, graph: (bad, {'objects': {}, 'relations': {}}))
     response = client.post('/evaluation/api/package-preparations', json={
         'request_id': 'prepare_bad_name', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
-        'data_source_id': source['id']})
+        'data_source_id': source['id'], 'run_type': 'solver'})
     assert response.status_code == 422 and response.json()['code'] == 'invalid_graph_name'
     assert '对象名' in response.json()['message']

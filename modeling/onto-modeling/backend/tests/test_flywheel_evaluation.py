@@ -113,12 +113,14 @@ def test_incompatible_mapping_waits_for_a_new_evaluation_or_skip(env, automatic)
         view = act(env, 'FW-001', 'evaluate').json()
     held = run_of(view, 'FW-001')
     assert held['status'] == 'waiting_evaluation' and held['mapping_hold'] and held['human_hold']
-    assert held['reason'] == 'mapping_confirmation_required' and '管理映射' in held['error']
-    assert '等待确认 mapping' in history(env, 'FW-001')
+    assert held['reason'] == 'mapping_confirmation_required' and '配置 → Mapping 管理' in held['error']
+    assert '等待确认评测配置' in history(env, 'FW-001')
     env['evaluation'].rerun_failure = None
     sync(env)
-    assert act(env, 'FW-001', 'evaluate').status_code == 409 and not env['evaluation'].reruns
+    assert not env['evaluation'].reruns
     if automatic:
+        retried = act(env, 'FW-001', 'evaluate')
+        assert run_of(retried.json(), 'FW-001')['status'] == 'evaluating'
         env['evaluation'].complete(NEXT_RUN, release='release_2', version='0.1.2', finished=3000.0, cases=ALL_PASS)
         view = sync(env)
     else:

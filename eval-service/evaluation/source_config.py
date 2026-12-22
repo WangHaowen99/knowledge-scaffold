@@ -8,18 +8,86 @@ from .data_sources import identifier
 from .workspace_sources import SECRET_FIELDS
 
 SQL_KEYS = ('url', 'scene', 'evaluation_workspace_id', 'token')
-GRAPH_KEYS = ('uri', 'database', 'username', 'password', 'workspace_property', 'workspace_value', 'ontology_property')
+GRAPH_SCOPE_KEYS = ('workspace_property', 'workspace_value', 'ontology_property', 'ontology_value')
+GRAPH_KEYS = ('uri', 'database', 'username', 'password', *GRAPH_SCOPE_KEYS)
 GRAPH_SCHEMES = ('bolt', 'neo4j', 'bolt+s', 'neo4j+s', 'bolt+ssc', 'neo4j+ssc')
-# 评测隔离范围：在新建评测选中数据源时填写，随数据源保存；保存连接时可以先空着，准备评测时必须已填写
-GRAPH_SCOPE_KEYS = ('workspace_property', 'workspace_value', 'ontology_property')
 SQL_SCOPE_KEYS = ('evaluation_workspace_id',)
 SCOPE_VALUE = re.compile(r'[a-z][a-z0-9_-]{0,63}')
 
 
+def ontology_filter(config, ontology_id, importing=False):
+    if not config.get('ontology_property'):
+        return ''
+    return ontology_id if importing else config.get('ontology_value') or ontology_id
+
+
+def validate_graph_scope(config, importing=False):
+    for key in GRAPH_SCOPE_KEYS:
+        value = config.get(key, '')
+        if not isinstance(value, str) or len(value) > 256 or any(ord(char) < 32 for char in value):
+            raise Failure('connection_invalid', '隔离字段和值应为不超过 256 字符的单行文本', 422)
+    if 'workspace_property' in config and not config['workspace_property'].strip():
+        raise Failure('scope_required', '请填写 Workspace 隔离字段', 422)
+    workspace = identifier(config.get('workspace_property', 'd2o_workspace_id'))
+    ontology = config.get('ontology_property')
+    if ontology and identifier(ontology) == workspace:
+        raise Failure('connection_invalid', 'Workspace 与 Ontology 隔离字段不能相同', 422)
+    if importing:
+        if not ontology or config.get('ontology_value'):
+            raise Failure('graph_scope_required', '图导入必须填写 Ontology 隔离字段，隔离值由当前知识包指定', 422)
+        if config.get('workspace_value') and not SCOPE_VALUE.fullmatch(config['workspace_value']):
+            raise Failure('workspace_invalid', '请选择有效的导入工作空间', 422)
+    if not ontology and config.get('ontology_value'):
+        raise Failure('connection_invalid', '设置 Ontology 隔离值前请先填写隔离字段', 422)
+
+
+def check_import_workspace(consumer, token, config):
+    validate_graph_scope(config, importing=True)
+    if not config.get('workspace_value'):
+        raise Failure('scope_required', '请先选择导入工作空间', 422)
+    consumer.validate_workspace(token, config['workspace_value'])
+
+
+def graph_read_filter(config, ontology_id):
+    validate_graph_scope(config)
+    if not config.get('workspace_value', '').strip():
+        raise Failure('scope_required', '请到「配置 → 数据源」填写 Workspace 隔离值并保存。', 422)
+    workspace = config.get('workspace_property', 'd2o_workspace_id')
+    predicate = f'node.`{workspace}` = $workspace'
+    params = {'workspace': config['workspace_value']}
+    if config.get('ontology_property'):
+        predicate += f" AND node.`{config['ontology_property']}` = $ontology"
+        params['ontology'] = ontology_filter(config, ontology_id)
+        if not params['ontology']:
+            raise Failure('scope_required', '请先选择知识包或填写 Ontology 隔离值', 422)
+    return predicate, params
+
+
+def check_graph_access(consumer, token, config, importing=False):
+    if importing:
+        return check_import_workspace(consumer, token, config)
+    validate_graph_scope(config)
+    value = config.get('workspace_value', '').strip()
+    if not value:
+        raise Failure('scope_required', '请填写 Workspace 隔离值', 422)
+    if (config.get('workspace_property') or 'd2o_workspace_id').strip() != 'd2o_workspace_id' or not SCOPE_VALUE.fullmatch(value):
+        return
+    try:
+        workspace = consumer.call('GET', f'/workspaces/{value}', token)
+    except Failure as error:
+        if error.upstream_status == 404:
+            return
+        if error.upstream_status != 403:
+            raise
+        workspace = {}
+    if workspace.get('id') != value or workspace.get('purpose') == 'evaluation':
+        raise Failure('graph_scope_forbidden', '当前账号无权使用此图数据范围，请填写已授权的隔离值', 403)
+
+
 def scope_missing(provider, connection):
     """Why the connection cannot be evaluated yet, or '' when its isolation scope is filled in."""
-    key = 'workspace_value' if provider == 'neo4j' else 'evaluation_workspace_id'
-    return '' if connection.get(key) else '请在新建评测中选中该数据源，绑定工作空间并保存隔离范围'
+    key = 'workspace_value' if provider in ('neo4j', 'hugegraph') else 'evaluation_workspace_id'
+    return '' if str(connection.get(key) or '').strip() else '请先编辑数据源，补全数据隔离配置并保存。'
 
 
 class SourceConfig:
@@ -61,13 +129,9 @@ class SourceConfig:
             if not value['username'] or not value['password']:
                 raise Failure('connection_invalid', '请填写图库账号与密码', 422)
             value['database'] = identifier(value['database'] or 'neo4j')
-            value['workspace_property'] = identifier(value['workspace_property'] or 'd2o_workspace_id')
-            if value['workspace_value'] and not SCOPE_VALUE.fullmatch(value['workspace_value']):
-                raise Failure('connection_invalid', 'Workspace 值须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线', 422)
-            if value['ontology_property']:
-                identifier(value['ontology_property'])
-                if value['ontology_property'] == value['workspace_property']:
-                    raise Failure('connection_invalid', 'Workspace 与 Ontology 隔离字段不能相同', 422)
+            if not value['workspace_property']:
+                value['workspace_property'] = 'd2o_workspace_id'
+            validate_graph_scope(value)
         else:
             if not re.fullmatch(r'[A-Za-z0-9_]{1,60}', value['scene']):
                 raise Failure('connection_invalid', 'Scene 须为 1-60 个英文字母、数字或下划线', 422)
@@ -86,20 +150,22 @@ class SourceConfig:
         missing = scope_missing(provider, value)
         if missing:
             raise Failure('scope_required', missing, 422)
-        if provider == 'neo4j' and record.get('import_data') and not value['ontology_property']:
-            raise Failure('graph_scope_required', '导入图数据需要 Ontology 隔离字段', 422)
+        if provider == 'neo4j':
+            validate_graph_scope(value, record.get('import_data'))
         return value
 
-    def workspace_id(self, source):
-        """Read the saved Consumer workspace ID without exposing connection details."""
+    def scope_summary(self, source):
         if source.get('mode') != 'connection' or not source.get('connection'):
-            return ''
+            return {'workspace_id': ''}
         connection = self.store.decrypt(source['connection'])
-        key = 'workspace_value' if source.get('provider') == 'neo4j' else 'evaluation_workspace_id'
-        return connection.get(key, '')
+        if source.get('provider') in ('neo4j', 'hugegraph'):
+            return {'workspace_id': connection.get('workspace_value', ''),
+                    'graph_scope': {key: connection.get(key, 'd2o_workspace_id' if key == 'workspace_property' else '')
+                                    for key in GRAPH_SCOPE_KEYS}}
+        return {'workspace_id': connection.get('evaluation_workspace_id', '')}
 
     def require_scope(self, source):
-        """An external connection evaluates in the scope chosen for it in the new-evaluation wizard."""
+        """Check the isolation scope stored with the connection."""
         if source.get('mode') != 'connection' or not source.get('connection'):
             return
         missing = scope_missing(source.get('provider'), self.store.decrypt(source['connection']))

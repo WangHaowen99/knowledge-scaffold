@@ -198,13 +198,13 @@ function PendingEvaluation({ run, state, onAction }) {
   return (
     <div className="fw-pending">
       <div className="row g12">
-        <Chip sm tone={queued ? 'blue' : 'amber'}>{run.mapping_hold ? '等待确认 mapping' : queued ? '等待自动评测' : '待确认评测'}</Chip>
+        <Chip sm tone={queued ? 'blue' : 'amber'}>{run.mapping_hold ? '等待确认评测配置' : queued ? '等待自动评测' : '待确认评测'}</Chip>
         <span className="b">{version(run.target_version)} 已发布</span>
         <span className="sp" />
         {!queued && state.can_write ? <TextLink gray onClick={() => onAction('skip-evaluation', run)}>跳过</TextLink> : null}
         {!queued ? (
           <ActionButton kind="primary" size="sm" reason={evaluateBlock(state, run)} onClick={() => onAction('confirm-evaluate', run)}>
-            确认并评测
+            {run.mapping_hold ? '重新检查并评测' : '确认并评测'}
           </ActionButton>
         ) : null}
       </div>

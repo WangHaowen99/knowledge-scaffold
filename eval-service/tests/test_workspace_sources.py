@@ -124,12 +124,16 @@ def run_check(client, path, revision, **options):
     raise AssertionError('check timed out')
 
 
-def test_graph_import_uses_confirmed_isolated_trial_and_original_source_columns(environment, monkeypatch):
-    from test_graph_replacement import preparation
-    from evaluation import mapping_drafts
+def test_graph_import_checks_upload_and_only_probes_target_read_only(environment, monkeypatch):
+    import neo4j
+    from unittest.mock import MagicMock
+    from test_graph_replacement import graph_source
     client, _, _, _ = environment
-    query, _ = preparation(client)
-    source_id = query['data_source_id']
+    source, ref = graph_source(client)
+    query = dict(package_ref=ref, data_source_id=source['id'])
+    source_id = source['id']
+    rejected = client.post('/evaluation/api/package-preparations', json=dict(query, request_id='missing_mapping'))
+    assert rejected.status_code == 422 and rejected.json()['code'] == 'mapping_required'
     url = '/evaluation/api/mapping-drafts'
     draft = client.post(url, json=dict(package_ref=query['package_ref'],
         schema_source=dict(kind='connection', data_source_id=source_id))).json()
@@ -137,18 +141,43 @@ def test_graph_import_uses_confirmed_isolated_trial_and_original_source_columns(
     obj = draft['mapping']['objects']['item']
     assert obj['resource'] == 'item' and obj['sources'][0]['resource'] == 'items'
     record = url + '/' + draft['id']
-    assert client.post(record + '/checks', json=dict(revision=1)).json()['code'] == 'graph_check_required'
-    monkeypatch.delenv('EVAL_MAPPING_TRIAL_NEO4J_URI', raising=False)
-    failed = run_check(client, record, 1, confirm_isolated_graph=True)
-    assert failed['checks']['trial']['code'] == 'isolated_graph_required'
-    calls = []
-    monkeypatch.setattr(mapping_drafts, 'isolated_graph_trial', lambda *args: calls.append(args[0]))
-    passed = run_check(client, record, failed['revision'], confirm_isolated_graph=True)
-    assert calls == [passed['checks']['trial']['check_id']]
+    driver = MagicMock()
+    monkeypatch.setattr(neo4j.GraphDatabase, 'driver', driver)
+    driver.side_effect = OSError('synthetic-private-detail')
+    failed = run_check(client, record, draft['revision'])
+    assert failed['checks']['trial']['code'] == 'graph_check_unavailable'
+    assert 'synthetic-private-detail' not in str(failed)
+    driver.side_effect = None
+    session = driver.return_value.__enter__.return_value.session
+    transaction = session.return_value.__enter__.return_value.begin_transaction.return_value.__enter__.return_value
+    transaction.run.return_value.single.return_value = {'ok': 1}
+    passed = run_check(client, record, failed['revision'])
+    assert passed['checks']['trial']['state'] == 'passed'
+    assert driver.call_args.args == ('bolt://service.example.net:7687',)
+    session.assert_called_once_with(database='neo4j', default_access_mode=neo4j.READ_ACCESS)
+    transaction.run.assert_called_once_with('RETURN 1 AS ok')
     response = client.post('/evaluation/api/package-preparations', json=dict(request_id='graph_draft',
         package_ref=query['package_ref'], data_source_id=source_id, draft_id=draft['id'], draft_revision=passed['revision']))
     assert response.status_code == 200, response.text
     assert not response.json()['changed']
+
+
+@pytest.mark.parametrize('rows,scope,code', [
+    ([], 'test_scope', 'empty_data'),
+    ([['', '2']], 'test_scope', 'graph_key_missing'),
+    ([['1', '2'], ['1', '3']], 'test_scope', 'graph_key_collision'),
+    ([['1', 'not-a-number']], 'test_scope', 'graph_field_value_invalid'),
+    ([['1', '2']], 'value', 'graph_scope_conflict'),
+])
+def test_graph_import_rejects_invalid_upload_before_connecting(rows, scope, code, monkeypatch):
+    import neo4j
+    from test_field_types import SCOPE, mapping, assert_failure
+    from evaluation.mapping_drafts import graph_import_trial
+    monkeypatch.setattr(neo4j.GraphDatabase, 'driver', lambda *args, **kwargs: pytest.fail('unexpected connection'))
+    tables = {'Items': {'columns': ['id', 'value'], 'rows': rows}}
+    error = assert_failure(code, graph_import_trial, dict(SCOPE, workspace_property=scope), tables,
+                           mapping(fields={'value': '整数'}), {})
+    assert 'not-a-number' not in error.message
 
 
 def test_parent_intent_is_not_silently_dropped(environment):
@@ -264,6 +293,18 @@ def test_uploaded_trial_cleans_isolated_database_after_failure_and_success(envir
     assert not client.get('/evaluation/api/runs').json()['items']
 
 
+def test_excluding_optional_field_keeps_automatically_matched_table():
+    from evaluation.mapping_drafts import Edit, apply_edits
+    fields = {key: dict(stored=True, type='string') for key in ('id', 'note')}
+    draft = dict(definitions={'item': dict(primary_key=['id'], source_intent='unspecified', fields=fields)},
+                 effective_edits=[], tables={'items': list(fields), 'other': ['id']})
+    apply_edits(draft, [])
+    apply_edits(draft, [Edit(op='exclude_field', object='item', field='note', reason='可选字段')])
+    assert not draft['issues']
+    assert draft['mapping']['objects']['item']['resource'] == 'items'
+    assert list(draft['mapping']['objects']['item']['fields']) == ['id']
+
+
 def test_mapping_exclusion_resource_replay_and_relationship_guards():
     from evaluation.core import Failure
     from evaluation.mapping_drafts import Edit, apply_edits
@@ -302,6 +343,8 @@ def test_named_draft_idempotency_and_isolation(environment):
                 schema_source=dict(kind='connection', data_source_id=saved['id']), family_name=' Items ', request_id='initial')
     first = client.post(url, json=body).json()
     assert first['family_name'] == 'Items'
+    blocked = client.delete('/evaluation/api/data-sources/' + saved['id'])
+    assert blocked.status_code == 409 and 'Items' in blocked.json()['message']
     assert client.post(url, json=body).json()['id'] == first['id']
     assert client.post(url, json=dict(body, request_id='again', family_name='items')).status_code == 409
     another = dict(body, request_id='second', family_id=first['family_id'])
@@ -315,11 +358,15 @@ def test_named_draft_idempotency_and_isolation(environment):
     assert client.get(url + '/' + first['id']).json()['family_name'] == 'New name'
     assert {draft['description'] for draft in client.get(url).json()['items']} == {'Updated'}
     assert client.delete(family_url).status_code == 409
+    preview = client.get(family_url + '/removal').json()
+    assert preview['drafts'] == 1 and preview['versions'] == 0
     assert client.delete(url + '/' + first['id']).is_success
     second = client.post(url, json=another).json()
     assert second['id'] != first['id'] and first['family_id'] == second['family_id']
+    assert client.delete(family_url, params={'fingerprint': preview['fingerprint']}).status_code == 409
     assert client.delete(url + '/' + second['id']).is_success
     assert client.delete(family_url).is_success
+    assert client.delete('/evaluation/api/data-sources/' + saved['id']).is_success
     assert client.get('/evaluation/api/mapping-families').json()['total'] == 0
 
 
@@ -335,7 +382,7 @@ def test_independent_draft_edits_and_trial(environment, named):
             assert len(payload['base_digest']) == 64
             assert payload['evidence']['passed'] == 1
             assert 'connection' not in payload and 'example' not in str(payload)
-            return dict(mapping_id='map_demo', status='tested')
+            return dict(mapping_id='map_demo', status='tested', family_id=payload.get('family_id'))
         if path == '/api/v1/schema':
             return {'tables': [{'name': 'items', 'columns': [{'name': key} for key in ['id','value','new_value']]}]}
         if path == '/api/v1/sql':
@@ -369,15 +416,57 @@ def test_independent_draft_edits_and_trial(environment, named):
     assert client.get(url).json()['items'][0]['id'] == draft['id']
     publication = dict(revision=trial['revision'], request_id='request_demo',
                        check_id=trial['checks']['trial']['check_id'], effective_digest=trial['content_digest'])
+    if named:
+        from evaluation.core import Failure
+        def rejected(method, base, path, **kwargs):
+            if method == 'POST' and path.endswith('/mappings'):
+                raise Failure('dependency_rejected', '名称已存在', 409, upstream_status=409)
+            return dependency(method, base, path, **kwargs)
+        deps.json = rejected
+        assert client.post(record + '/publications', json=publication).status_code == 409
+        family_url = '/evaluation/api/mapping-families/' + draft['family_id']
+        assert client.patch(family_url, json=dict(name='Renamed', description='', revision=1)).is_success
+        def timeout(method, base, path, **kwargs):
+            if method == 'POST' and path.endswith('/mappings'):
+                raise Failure('dependency_timeout', 'timeout', 504)
+            if method == 'GET' and '/mappings/publications/' in path:
+                return {'receipt': None}
+            return dependency(method, base, path, **kwargs)
+        deps.json = timeout
+        assert client.post(record + '/publications', json=publication).status_code == 504
+        assert client.patch(family_url, json=dict(name='Recovered', description='', revision=2)).is_success
+        deps.json = dependency
     assert client.post(record + '/publications', json=publication).status_code == 201
     if named:
         assert client.get(url).json()['total'] == 0
+        assert client.delete(family_url).status_code == 409
         assert client.get(record).status_code == 404
         assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
         another = client.post(url, json=dict(creation, family_id=draft['family_id'], request_id='edit_demo')).json()
         assert another['id'] != draft['id']
         assert client.post(record + '/publications', json=publication).is_success
         assert client.get(url).json()['items'][0]['id'] == another['id']
+        occupied = []
+
+        def removal(method, base, path, **kwargs):
+            if path.endswith('/removal'):
+                assert kwargs['json']['mapping_ids'] == ['map_demo']
+                return dict(active=1, mapping_ids=['map_demo'], workspaces=occupied,
+                            removed=kwargs['json']['confirm'] and not occupied)
+            return dependency(method, base, path, **kwargs)
+
+        deps.json = removal
+        preview = client.get(family_url + '/removal').json()
+        assert preview['versions'] == preview['drafts'] == 1
+        params = {'fingerprint': preview['fingerprint']}
+        occupied.append(dict(name='Demo', mapping_id='map_demo'))
+        blocked = client.delete(family_url, params=params)
+        assert blocked.status_code == 409 and blocked.json()['details']['workspaces'][0]['name'] == 'Demo'
+        assert client.get(url).json()['total'] == 1
+        occupied.clear()
+        assert client.delete(family_url, params=params).is_success
+        assert client.get(url).json()['total'] == 0
+        assert client.post(url, json=dict(creation, family_name='Recovered', request_id='recreate')).is_success
         return
     assert client.patch(record, json=dict(patch, revision=trial['revision'])).json()['checks']['trial']['state'] == 'stale'
     assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
@@ -430,6 +519,31 @@ def test_workspace_source_rechecks_target_and_excludes_connection(environment):
     assert client.put(record, json=update).json()['revision'] == saved['revision'] + 1
 
 
+def test_graph_reference_preview_uses_current_slot_without_copying_configuration(environment):
+    client, _, deps, _ = environment
+    original = deps.json
+    ref = dict(workspace_id='demo', ontology_id='orders', purpose='search', target_ref='graph', source_revision=3)
+    slot = dict(config={'hidden': True}, effective_scope=dict(valid=True,
+                workspace=dict(property='region', value='north'), ontology=dict(property='catalog', value='v2')))
+    response = dict(ontology_id='orders', effective_purpose='search', source_revision=3, source={'search': slot})
+
+    def dependency(method, base, path, **kwargs):
+        if path.endswith('/evaluation-targets'):
+            return {'items': [dict(ref, provider_id='hugegraph')]}
+        if path.endswith('/data-source'):
+            assert kwargs['workspace'] == 'demo'
+            return response
+        return original(method, base, path, **kwargs)
+
+    deps.json = dependency
+    path = '/evaluation/api/workspace-graph-scope'
+    assert client.post(path, json=ref).json() == dict(workspace_property='region', workspace_value='north',
+                                                     ontology_property='catalog', ontology_value='v2')
+    response['source_revision'] += 1
+    assert client.post(path, json=ref).status_code == 409
+    assert client.post(path, json=dict(ref, config={})).status_code == 422
+
+
 def test_workspace_projection_requires_matching_trial_receipt(environment):
     client, _, deps, _ = environment
     original = deps.json
@@ -438,21 +552,8 @@ def test_workspace_projection_requires_matching_trial_receipt(environment):
     ref = dict(workspace_id='demo', ontology_id='knowledge_package_demo', purpose='search',
                target_ref='t_demo', source_revision=4)
     mismatch = True
-    contexts = []
 
     def dependency(method, base, path, **kwargs):
-        if path == '/agentic/hub/installs':
-            assert kwargs['workspace'] != 'demo' and kwargs['json']['items'][0]['release_id'] == 'release_demo'
-            return dict(items=[dict(status='already_installed')])
-        if path == '/agentic/hub/bindings':
-            return dict(items=[dict(ontology_id=ref['ontology_id'], installed_releases=[dict(deps.receipt, from_hub=True)])])
-        if path.endswith('/mappings/map_demo'):
-            return dict(status='tested', base_release_id='release_demo', object_digest=checked['object_digest'],
-                        content_digest=checked['content_digest'])
-        if path.endswith('/mappings/map_demo/status'):
-            evidence = kwargs['json']['evidence']
-            assert evidence['covered_objects'] == ['item'] and evidence['target_ref'] == 't_demo'
-            return dict(status='verified', mapping_id='map_demo')
         if path.endswith('/evaluation-targets'):
             return {'items': [target]}
         if path.endswith('/data-source/schema'):
@@ -463,21 +564,6 @@ def test_workspace_projection_requires_matching_trial_receipt(environment):
             assert kwargs['workspace'] == 'demo'
             return dict(target, ok=True, schema_match=True, checks=[dict(object='item', ok=True)],
                         effective_digest='wrong' if mismatch else payload['effective_digest'])
-        if path == '/agentic/evaluation-contexts':
-            contexts.append(kwargs['json'])
-            assert kwargs['workspace'] == 'demo' and kwargs['json']['execution_workspace_id'] != 'demo'
-            assert kwargs['headers'].get('X-Evaluation-Service-Token')
-            return dict(snapshot_id='snap_demo', state='ready', target_ref=ref['target_ref'])
-        if path.endswith('/mcp-calls'):
-            assert kwargs['json']['tool'] == 'property_filter'
-            receipt = dict(ref, snapshot_id='snap_demo', release_id='release_demo', execution_kind='mcp',
-                           package_digest=deps.receipt['package_digest'],
-                           provider_id='postgres', mapping_used=True, adapter_revision='postgres_1',
-                           observed_fields=[dict(object='item', resource='items', field='id', source='id')], receipt_ref='ev_demo',
-                           effective_digest=contexts[0]['effective_digest'])
-            return dict(receipt=receipt, result=dict(items=[dict(properties={'id':'A01'})]), is_error=False)
-        if path == '/agentic/evaluation-contexts/snap_demo' and method == 'DELETE':
-            return {'state':'released'}
         assert not path.endswith('/data-source') and not path.endswith('/data-mapping')
         return original(method, base, path, **kwargs)
 
@@ -495,21 +581,11 @@ def test_workspace_projection_requires_matching_trial_receipt(environment):
     prep = client.post('/evaluation/api/package-preparations', json=dict(request_id='prep_demo',
         package_ref=draft['package_ref'], execution_kind='mcp', data_source_id=source['id'],
         draft_id=draft['id'], draft_revision=checked['revision']))
-    assert prep.status_code == 200, prep.text
-    question = dict(case_id='first', tool='property_filter', arguments=dict(queries=[dict(element_class='item',
-                    return_properties=['id'])]), assertions=dict(rows=[{'id':'A01'}], row_count=1, mapping_used=True))
-    cases = client.post('/evaluation/api/eval-sets', json=dict(name='demo', execution_kind='mcp', cases=[question]))
-    assert cases.status_code == 200, cases.text
-    started = client.post('/evaluation/api/runs', json=dict(request_id='run_demo', preparation_id=prep.json()['id'],
-                                                          eval_set_id=cases.json()['id']))
-    assert started.status_code == 202, started.text
-    from test_evaluation import wait
-    result = wait(client, started.json()['id'])
-    assert result['status'] == 'completed' and result['summary']['counts']['pass'] == 1, result
+    assert prep.status_code == 422
+    rejected = client.post('/evaluation/api/package-preparations', json=dict(request_id='qa_search',
+        package_ref=draft['package_ref'], data_source_id=source['id'], draft_id=draft['id'], draft_revision=checked['revision']))
+    assert rejected.status_code == 422 and rejected.json()['code'] == 'capability_missing'
     assert not deps.submissions and not deps.judge_calls
-    verify = '/evaluation/api/mappings/map_demo/verify'
-    assert client.post(verify, json={'run_id':result['id'], 'score':1}).status_code == 422
-    assert client.post(verify, json={'run_id':result['id']}).json()['status'] == 'verified'
     target['source_revision'] += 1
     assert client.get(url + '/' + draft['id']).status_code == 409
 
@@ -600,67 +676,25 @@ def test_dataset_verification_requires_the_executing_workspace_and_adapter():
             mcp_cases.verification(run, version)
 
 
-def test_multiple_pages_are_checked_for_overlap():
-    from evaluation import mcp_cases
-    from evaluation.core import Failure
-    from types import SimpleNamespace
-    ref = dict(workspace_id='demo', ontology_id='pkg', purpose='search', target_ref='t1', source_revision=3)
-    source = dict(provider='postgres', workspace_ref=ref, target={'adapter_revision':'pg_1'}, effective_digest='digest')
-    run = dict(id='run', source=source, snapshot_id='snap', package_ref={'release_id':'release'})
-    pages = ['A01','A02']
-    truncated = {1}
-    def call(method, path, token, workspace, **kwargs):
-        step = kwargs['json']['step']
-        assert kwargs['json']['arguments']['offset'] == step - 1
-        receipt = dict(ref, snapshot_id='snap', execution_kind='mcp', release_id='release', provider_id='postgres',
-            effective_digest='digest', adapter_revision='pg_1', receipt_ref=f'ev_{step}', mapping_used=True)
-        receipt['observed_fields'] = [dict(object=f'item_{step}')]
-        items = [{'properties':{'id':pages[step-1]}}] if pages[step-1] else []
-        return dict(result=dict(items=items), receipt=receipt, is_error=False, truncated=step in truncated)
-    consumer = SimpleNamespace(call=call, traffic=lambda: {})
-    case = dict(case_id='pages', steps=[dict(tool='sorted_search', arguments=dict(offset=offset),
-                assertions=dict(row_count=1)) for offset in (0,1)], assertions=dict(row_count=2, unique_by=['id']))
-    row = mcp_cases.definition(dict(name='demo',execution_kind='mcp', cases=[case]))['cases'][0]
-    assert mcp_cases.execute(consumer, '', run, row)['judgement']['verdict'] == 'pass'
-    truncated.add(2)
-    assert mcp_cases.execute(consumer, '', run, row)['judgement']['verdict'] == 'fail'
-    truncated.remove(2)
-    pages[1] = 'A01'
-    assert mcp_cases.execute(consumer, '', run, row)['judgement']['verdict'] == 'fail'
-    with pytest.raises(Failure):
-        mcp_cases.definition(dict(name='demo', cases=[dict(case, assertions=dict(rows=[{'id':'A01'}], unordered_by=['id']))]))
-    pages[1] = None
-    row['steps'][1]['assertions'] = dict(row_count=0)
-    row['assertions'] = dict(row_count=1)
-    result = mcp_cases.execute(consumer, '', run, row)
-    assert result['judgement']['verdict'] == 'pass'
-    assert result['evidence']['observed_fields'] == [dict(object='item_1')]
-
-
-def test_mcp_business_error_and_unordered_composite_key():
-    from types import SimpleNamespace
-    from evaluation import mcp_cases
-    from evaluation.core import Failure
-    rows = [dict(id=1, region='A'), dict(id=1, region='B')]
-    checks = dict(rows=rows, unordered_by=['region', 'id'])
-    assert mcp_cases.matches(dict(rows=rows[::-1]), checks, 'rows')
-    assert not mcp_cases.matches(dict(rows=rows + rows), checks, 'rows')
-    assert not mcp_cases.matches(dict(rows=rows[::-1]), dict(rows=rows), 'rows')
-    question = dict(case_id='boundary', tool='property_filter', arguments={}, assertions={'error_code':'INVALID_FIELD'})
-    case = mcp_cases.definition(dict(name='demo', cases=[question]))['cases'][0]
-    with pytest.raises(Failure):
-        mcp_cases.definition(dict(name='demo', cases=[dict(question, tool='sorted_search', assertions=checks)]))
-    ref = dict(workspace_id='demo', ontology_id='pkg', purpose='search', target_ref='t1', source_revision=3)
-    source = dict(provider='postgres', workspace_ref=ref, target={'adapter_revision':'pg_1'}, effective_digest='digest')
-    run = dict(id='run', source=source, snapshot_id='snap', package_ref={'release_id':'release'})
-    receipt = dict(ref, snapshot_id='snap', execution_kind='mcp', release_id='release', provider_id='postgres',
-                   effective_digest='digest', adapter_revision='pg_1', receipt_ref='ev_1', mapping_used=False)
-    output = dict(receipt=receipt, is_error=True, error_type='tool_input_error', error_code='INVALID_FIELD')
-    consumer = SimpleNamespace(call=lambda *args, **kwargs: output, traffic=lambda: {})
-    result = mcp_cases.execute(consumer, '', run, case)
-    assert result['judgement']['verdict'] == 'pass' and not result['evidence']['positive']
-    output['error_type'] = 'configuration_error'
-    assert mcp_cases.execute(consumer, '', run, case)['judgement']['verdict'] == 'fail'
-    receipt['release_id'] = 'wrong'
-    with pytest.raises(Failure):
-        mcp_cases.execute(consumer, '', run, case)
+def test_retired_tool_evaluation_cannot_create_or_reuse_records(environment):
+    client, app, deps, _ = environment
+    store = app.state.store
+    root = '/evaluation/api/'
+    definition = dict(name='demo', execution_kind='mcp', cases=[dict(case_id='first', tool='property_filter',
+        arguments=dict(queries=[dict(element_class='item', return_properties=['id'])]), assertions=dict(row_count=1))])
+    assert client.post(root + 'eval-sets', json=definition).status_code == 422
+    owner = client.get(root + 'session').json()['subject']
+    existing = store.create(owner, 'eval-sets', definition)
+    path = root + 'eval-sets/' + existing['id']
+    assert client.get(path).json()['execution_kind'] == 'mcp'
+    assert client.put(path, json=dict(name='test', cases=[dict(question='test')], revision=existing['revision'])).status_code == 422
+    prep = store.create(owner, 'preparations', dict(status='ready', execution_kind='mcp'))
+    response = client.post(root + 'runs', json=dict(request_id='old_prep', preparation_id=prep['id'], eval_set_id=existing['id']))
+    assert response.status_code == 422 and response.json()['code'] == 'execution_mismatch'
+    package = dict(ontology_id='knowledge_package_demo', release_id='release_demo')
+    run = store.create(owner, 'runs', dict(status='interrupted', execution_kind='mcp', package_ref=package))
+    path = root + 'runs/' + run['id']
+    assert client.post(path + '/resume').status_code == 409
+    assert client.post(path + '/reruns', json=dict(request_id='new_request', package_ref=package)).status_code == 409
+    assert store.get(owner, run['id'], 'runs')['status'] == 'interrupted'
+    assert not deps.submissions and not deps.judge_calls

@@ -164,7 +164,8 @@ def test_mapping_family_numbers_and_conflicts(store):
     assert submit('first', 'one', 'First') == first
     second = submit('second', 'two', 'Second')
     assert first['version_label'] == second['version_label'] == 'V1.0'
-    assert submit('third', 'one', 'First')['version_label'] == 'V1.1'
+    third = submit('third', 'one', 'First')
+    assert third['version_label'] == 'V1.1'
     with pytest.raises(PackageError):
         submit('duplicate', 'three', ' first ')
     with pytest.raises(PackageError):
@@ -178,6 +179,23 @@ def test_mapping_family_numbers_and_conflicts(store):
     assert submit('fourth', 'one', 'Renamed')['version_label'] == 'V1.2'
     with pytest.raises(PackageError):
         rename_family(store, actor, 'ontology_demo', 'one', details.model_copy(update={'name': 'Second'}))
+    from hub.mappings import FamilyRemoval, remove_family
+    consumer = Identity(actor.subject, 'consumer')
+    versions = [first, third, submit('fourth', 'one', 'Renamed')]
+    body = FamilyRemoval(mapping_ids=[version['mapping_id'] for version in versions])
+    with pytest.raises(PackageError):
+        remove_family(store, actor, 'ontology_demo', 'one', body)
+    with pytest.raises(PackageError):
+        remove_family(store, consumer, 'ontology_demo', 'one', FamilyRemoval(mapping_ids=[first['mapping_id']], confirm=True))
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['active'] == 3
+    body.confirm = True
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['removed']
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['active'] == 0
+    assert all(mapping_record(store, actor, 'ontology_demo', key)['status'] == 'withdrawn' for key in body.mapping_ids)
+    assert mapping_record(store, actor, 'ontology_demo', second['mapping_id'])['status'] == 'tested'
+    with pytest.raises(PackageError):
+        submit('stale', 'one', 'Renamed')
+    assert submit('recreated', 'new', 'Renamed')['version_label'] == 'V1.0'
 
 
 def test_mapping_publication_keeps_original_release_and_requires_matching_evidence(store, monkeypatch):
@@ -239,6 +257,8 @@ def test_mapping_publication_keeps_original_release_and_requires_matching_eviden
         source_revision=1, adapter_revision='demo_1', mapping_used=True, covered_objects=['object_demo']))
     assert change_status(*args, event)['status'] == 'verified'
     assert change_status(*args, event)['revision'] == 2
+    with pytest.raises(PackageError, match='Evaluation service required'):
+        change_status(store, Identity('synthetic-owner', 'consumer'), *args[2:], StatusEvent(status='withdrawn', note='test'))
     assert change_status(*args, StatusEvent(status='withdrawn', note='test'))['revision'] == 3
     assert available(result, result['content_digest']) == {'available': False}
     with pytest.raises(PackageError, match='withdrawn'):

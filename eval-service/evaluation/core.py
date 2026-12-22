@@ -199,6 +199,36 @@ class Transport:
                         text = bytes(raw[:16384]).decode('utf-8', 'ignore')
                         overflow = response.status_code == 413 or bool(CONTEXT_OVERFLOW.search(text))
                         code = UPSTREAM_CODE.search(text)
+                        if '/mappings' in path and path.startswith('/api/packages/'):
+                            message = {401: '登录已过期，请重新登录。', 403: '无权管理此知识包的 Mapping。',
+                                       404: '知识包或 Mapping 不存在，或当前账号无权访问。',
+                                       409: '版本状态或发布记录已变化，请刷新后核对。', 410: '知识包已删除，无法继续操作。',
+                                       422: '请核对 Mapping 内容、知识包版本和验证证据。', 429: '请求过于频繁，请稍后重试。'}
+                            if response.status_code == 409:
+                                conflict = re.search(r'"code"\s*:\s*"([a-z_]+)"', text)
+                                message[409] = {
+                                    'name_conflict': 'Mapping 名称已存在，请更换名称。',
+                                    'family_conflict': 'Mapping 名称或查询方式与已发布版本不一致，请刷新后核对。',
+                                    'base_mismatch': '知识包版本与发布记录不一致，请重新选择知识包版本。',
+                                    'request_conflict': '该发布请求已处理，但内容不同，请刷新后核对发布记录。',
+                                }.get(conflict.group(1) if conflict else '', message[409])
+                            if response.status_code in message:
+                                raise Failure('dependency_rejected', message[response.status_code], response.status_code,
+                                              'dependency', upstream_status=response.status_code,
+                                              upstream_code=code.group(1) if code else '')
+                        if response.status_code == 422 and path.startswith('/agentic/'):
+                            reason = re.fullmatch(r'\s*\{\s*"(?:detail|code)"\s*:\s*"([a-z_]+)"\s*\}\s*', text)
+                            hints = {'scope_required': '请补全图数据隔离范围。', 'scope_mismatch': '返回数据与隔离范围不符。',
+                                     'invalid_primary_key': '主键有空值或重复值，请检查数据。',
+                                     'incomplete_primary_key': '请映射完整的图主键。', 'schema_unavailable': '无法读取目标结构，请核对数据源。',
+                                     'invalid_import_field': '导入字段与当前 Mapping 不符。',
+                                     'import_receipt_mismatch': '导入回执与当前字段不符，请核对导入数据。'}
+                            if reason and reason.group(1) in hints:
+                                raise Failure(reason.group(1), hints[reason.group(1)], 422)
+                        if (method == 'POST' and response.status_code == 422 and
+                                re.fullmatch(r'/agentic/(?:evaluation-connections|evaluation-contexts|ontologies/[\w-]+/data-mapping/test)', path)
+                                and re.fullmatch(r'\s*\{\s*"(?:detail|code)"\s*:\s*"graph_empty"\s*\}\s*', text)):
+                            raise Failure('graph_empty', '当前隔离范围未匹配图数据，请核对隔离字段和值', 422)
                         if (path == '/agentic/evaluation-contexts' and response.status_code == 422
                                 and re.search(r'"detail"\s*:\s*"trial_failed"', text)):
                             raise Failure('trial_failed', '实际目标试查失败，请检查映射和连接', 422, 'data_import')

@@ -18,6 +18,7 @@ from .data_sources import consumer_config
 from .judge_settings import connection_test_failure
 from .case_scheduler import CaseScheduler
 from .run_resources import configured_workspace, connection_config, run_resources
+from .source_config import check_import_workspace, ontology_filter
 
 TERMINAL={'completed','failed','cancelled','awaiting_input'}
 SETTLED={'settled','execution_error','cancelled','manual'}
@@ -1065,7 +1066,10 @@ class Engine:
             source_definition=dict(run['source'])
             if source_definition.get('provider')=='neo4j' and source_definition.get('connection'):
                 graph_config=self.store.decrypt(source_definition['connection'])
-                if graph_config.get('ontology_property'): graph_config['ontology_value']=run['package_ref']['ontology_id']
+                if graph_import:
+                    check_import_workspace(self.consumer,token,graph_config)
+                if graph_config.get('ontology_property'):
+                    graph_config['ontology_value']=ontology_filter(graph_config,run['package_ref']['ontology_id'],graph_import)
                 source_definition['connection']=self.store.encrypt(graph_config)
             if reuse and run.get('data_ready') and source_definition.get('mode')=='connection':
                 source=dict(mode='direct_provider',provider=source_definition['provider'],
@@ -1125,9 +1129,6 @@ class Engine:
             halt.set()  # Unsettled cases are cancelled once, after every worker has stopped.
             return
         token=self.token(owner,rid)
-        if run.get('execution_kind') == 'mcp':
-            self.save_case(owner,rid,index,mcp_cases.execute(self.consumer,token,run,case))
-            return
         solver=run.get('run_type')=='solver'
         unusable=run.get('unavailable_operations') or {}
         blocked=(unusable.get(case.get('solver_key')) or unusable.get('*')) if solver else None

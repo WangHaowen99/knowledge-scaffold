@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { allPages, api, requestId } from './api.js';
-import { availableColumns, columnDetails, mappingVerificationRuns, runStartTime, mappingColumns, mappingColumnEdits, mappingDiffRows, validSourceField, draftProgress, publicationLabel, trialDeadline, unchangedCopy } from './domain.js';
+import { ScopeSummary } from './SourceScope.jsx';
+import { availableColumns, columnDetails, isSearchSource, mappingVerificationRuns, runStartTime, mappingColumns, mappingColumnEdits, mappingDiffRows, validSourceField, draftProgress, publicationLabel, trialDeadline, unchangedCopy } from './domain.js';
 import { Alert, Button, Field, Modal, Segmented } from './ui.jsx';
 
 const issueLabels = {
@@ -75,7 +76,7 @@ function ColumnInput({ label, columns, current, disabled, pending, mark, save, u
       onFocus={(event) => { event.target.select(); showOptions(event.target); }} onClick={(event) => showOptions(event.target)}
       onChange={(event) => { showOptions(event.target); setText(event.target.value); mark(event.target.value === (current || '') ? '' : '字段修改'); }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && (open || pending)) { event.stopPropagation(); setOpen(false); mark(''); }
+        if (event.key === 'Escape' && (open || pending)) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
         if (event.key === 'Enter' && pending && valid && !event.nativeEvent.isComposing) {
           event.preventDefault(); setOpen(false); save(text.trim());
         }
@@ -178,55 +179,6 @@ function ObjectEditor({ draft, name, definition, edit, busy, saveOperation, quer
   </details>;
 }
 
-function ToolEvaluation({ draft, source, onRun, run, busy }) {
-  const [sets, setSets] = useState([]), [chosen, setChosen] = useState('');
-  const [name, setName] = useState(''), [loadError, setLoadError] = useState('');
-  const [text, setText] = useState(() => {
-    const [entity, object] = Object.entries(draft.mapping.objects)[0];
-    return JSON.stringify([{ case_id: 'case_1', tool: 'property_filter', arguments: { queries: [{
-      element_class: entity, element_type: 'NODE', query_id: 'q1', filter_dict: {},
-      return_properties: Object.keys(object.fields), limit: 10,
-    }] }, assertions: { row_count: 1, mapping_used: true } }], null, 2);
-  });
-  useEffect(() => {
-    let live = true;
-    allPages('/eval-sets').then((rows) => {
-      if (live) setSets(rows.filter((row) => row.execution_kind === 'mcp'));
-    }).catch((reason) => live && setLoadError(reason.message));
-    return () => { live = false; };
-  }, []);
-  async function save() {
-    const cases = JSON.parse(text);
-    const row = await api('/eval-sets', { name: name.trim(), execution_kind: 'mcp', cases });
-    setSets([row, ...sets]); setChosen(row.id);
-  }
-  async function start() {
-    const selected = sets.find((item) => item.id === chosen);
-    const intent = requestId('mcp-prepare', `${draft.id}:${draft.revision}`);
-    const preparation = await api('/package-preparations', { request_id: intent.id, package_ref: draft.package_ref,
-      execution_kind: 'mcp', draft_id: draft.id, draft_revision: draft.revision, data_source_id: source.id });
-    const key = requestId('mcp-run', `${preparation.id}:${selected.id}:${selected.revision}`);
-    const result = await api('/runs', { request_id: key.id, preparation_id: preparation.id,
-      eval_set_id: selected.id, eval_set_revision: selected.revision });
-    key.done(); intent.done(); onRun(result.id);
-  }
-  return <details className="panel"><summary>用当前草稿运行 MCP 评测</summary>
-    <p>固定本次映射，执行只读工具并按断言判分，不改变工作空间日常选择。</p>
-    {loadError && <Alert tone="red">{loadError}</Alert>}
-    <Field label="工具评测集"><select disabled={busy} value={chosen} onChange={(event) => setChosen(event.target.value)}>
-      <option value="">新建工具评测集</option>
-      {sets.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.case_count} 条</option>)}
-    </select></Field>
-    {!chosen ? <>
-      <Field label="评测集名称"><input value={name} onChange={(event) => setName(event.target.value)} /></Field>
-      <Field label="工具用例 JSON" hint="可断言 rows、row_count 或 result；无序行可指定 unordered_by 业务键。预期业务错误单独使用 error_code。">
-        <textarea rows={14} value={text} onChange={(event) => setText(event.target.value)} />
-      </Field>
-      <Button disabled={busy || !name.trim()} onClick={() => run(save)}>保存工具评测集</Button>
-    </> : <Button disabled={busy} onClick={() => run(start)}>开始 MCP 评测</Button>}
-  </details>;
-}
-
 function useTrialValid(trial) {
   const deadline = trialDeadline(trial);
   const [, setTime] = useState(0);
@@ -294,8 +246,20 @@ function DiffGroup({ item, manual }) {
   </tr>)}</tbody>;
 }
 
-function DraftObjects({ draft, busy, patch, pendingEdit, setPendingEdit }) {
+function DraftObjects({ draft, busy, patch, pendingEdit, setPendingEdit, passed }) {
   const [search, setSearch] = useState('');
+  const [overview, setOverview] = useState(false);
+  const [focus, setFocus] = useState('');
+  const panels = useRef(new Map());
+  function locate(name) {
+    setOverview(false); setFocus(name);
+    requestAnimationFrame(() => {
+      const panel = panels.current.get(name);
+      const details = panel?.querySelector('details');
+      if (details) details.open = true;
+      panel?.scrollIntoView({ block: 'start' });
+    });
+  }
   const problems = draft.checks.trial.problems || [];
   const [pendingOnly, setPendingOnly] = useState(() => draft.issues.length > 0 || problems.length > 0);
   const query = search.trim().toLowerCase();
@@ -309,18 +273,36 @@ function DraftObjects({ draft, busy, patch, pendingEdit, setPendingEdit }) {
       ...Object.values(object?.fields || {}).flatMap((field) => [field.source, field.source_column])]
       .some((value) => typeof value === 'string' && value.toLowerCase().includes(query));
   });
+  function stateOf(name) {
+    if (draft.definitions[name].source_intent === 'none') return '无需连接';
+    if (pending.has(name)) return '待处理';
+    const object = draft.mapping.objects[name];
+    return object ? `${Object.keys(object.fields).length} 个字段` : '未映射';
+  }
   return <>
     <div className="mapping-toolbar">
+      <button type="button" disabled={!!pendingEdit} aria-pressed={overview} onClick={() => { setOverview(!overview); setPendingOnly(false); setSearch(''); }}>{overview ? '返回字段映射' : '结构总览'}</button>
       <button type="button" disabled={!!pendingEdit} aria-pressed={pendingOnly} onClick={() => {setPendingOnly(true); setSearch('');}}>待处理（{pending.size} 个对象）</button>
       <button type="button" disabled={!!pendingEdit} aria-pressed={!pendingOnly} onClick={() => {setPendingOnly(false); setSearch('');}}>全部对象（{order.length}）</button>
       <input disabled={!!pendingEdit} type="search" aria-label="搜索对象、资源或字段" placeholder="搜索对象或字段" value={search} onChange={(event) => setSearch(event.target.value)} />
     </div>
-    {!visible.length && <p className="mapping-muted">{pendingOnly && !pending.size ? '字段已全部处理，可以试查。' : '没有符合条件的对象。'}<Button onClick={() => { setSearch(''); setPendingOnly(false); }}>显示全部</Button></p>}
-    {visible.map((name, index) => <ObjectEditor key={name} initiallyOpen={pendingOnly && index === 0} pendingOnly={pendingOnly} definition={draft.definitions[name]}
+    {!visible.length && <p className="mapping-muted">{pendingOnly && !pending.size ? (passed ? '试查已通过，可以发布。' : '字段已全部处理，可以试查。') : '没有符合条件的对象。'}<Button onClick={() => { setSearch(''); setPendingOnly(false); }}>显示全部</Button></p>}
+    {!!visible.length && <div className="mapping-layout">
+    <nav aria-label="对象清单" className="mapping-outline">{visible.map(name => <button type="button" key={name}
+      disabled={!!pendingEdit} aria-current={focus === name} onClick={() => locate(name)}>
+      <strong>{name}</strong><small data-warning={pending.has(name)}>{stateOf(name)}</small></button>)}</nav>
+    <div className="mapping-panels">{overview ? <table><thead><tr><th>知识包对象</th><th>数据来源</th><th>主键</th><th>映射状态</th></tr></thead>
+      <tbody>{visible.map(name => {
+        const object = draft.mapping.objects[name];
+        return <tr key={name}><td><button className="text-link" type="button" onClick={() => locate(name)}>{name}</button></td>
+          <td>{(draft.graph_import ? object?.sources?.[0]?.resource : object?.resource) || '—'}</td>
+          <td>{object?.primary_key?.join('、') || '—'}</td><td>{stateOf(name)}</td></tr>;
+      })}</tbody></table> : visible.map((name, index) => <div key={name} ref={element => { if (element) panels.current.set(name, element); else panels.current.delete(name); }}>
+      <ObjectEditor initiallyOpen={pendingOnly && index === 0} pendingOnly={pendingOnly} definition={draft.definitions[name]}
       busy={busy || (!!pendingEdit && pendingEdit.name !== name)} pending={pendingEdit?.name === name ? pendingEdit.action : ''}
       mark={(action) => setPendingEdit(action ? { name, action } : null)}
       saveOperation={(extension) => patch({ binding_extension: extension })}
-      {...{ name, draft, query }} edit={(change) => patch({ edits: [change] })} />)}
+      {...{ name, draft, query }} edit={(change) => patch({ edits: [change] })} /></div>)}</div></div>}
   </>;
 }
 
@@ -355,7 +337,8 @@ function MappingStructure({ draft, busy, pendingEdit, setPendingEdit, patch }) {
   </details>;
 }
 
-export function MappingEditor({ source, onClose, onRun, initial, temporary, family, versions: versionsFirst, navigate, onEditVersion, registerDirty }) {
+export function MappingEditor({ source, onClose, initial, temporary, family, versions: versionsFirst, navigate, onEditVersion, registerDirty }) {
+  const canEvaluate = !isSearchSource(source);
   const [packages, setPackages] = useState([]), [releases, setReleases] = useState([]);
   const ontology = family.ontology_id;
   const [draft, setDraft] = useState(initial);
@@ -366,7 +349,13 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState(versionsFirst ? 'versions' : 'edit'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const record = `/mapping-drafts/${draft?.id}`;
-  const [confirmGraph, setConfirmGraph] = useState(false);
+  const [savedRevision, setSavedRevision] = useState(null);
+  const [saveFeedback, setSaveFeedback] = useState(0);
+  useEffect(() => {
+    if (!saveFeedback) return;
+    const timeout = setTimeout(() => setSaveFeedback(0), 2200);
+    return () => clearTimeout(timeout);
+  }, [saveFeedback]);
   const [discarding, setDiscarding] = useState(false);
   const [pendingEdit, setPendingEdit] = useState(null);
   const dirtyRef = useRef(registerDirty);
@@ -413,12 +402,20 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
     }
   }
   function savePending() {
+    if (!pendingEdit) {
+      return run(async () => {
+        const current = await api(record);
+        if (current.revision !== draft.revision) throw new Error('草稿已更新，请关闭后重新打开。');
+        setSavedRevision(current.revision);
+        setSaveFeedback(Date.now());
+      });
+    }
     const save = editor.current?.querySelector('[data-pending="true"] [data-draft-save]');
     if (!save || save.disabled) { locateEdit(); setError('请补全当前编辑项后再保存。'); return; }
     save.click();
   }
   const trial = draft?.checks.trial;
-  const untouched = temporary && draft?.revision === 1 && trial?.state === 'pending' && !trial.check_id;
+  const untouched = temporary && savedRevision !== draft?.revision && draft?.revision === 1 && trial?.state === 'pending' && !trial.check_id;
   async function close() {
     if (busy) return;
     if (pendingEdit) { locateEdit(); setError('有未保存的修改，请先保存草稿或取消当前修改。'); return; }
@@ -426,7 +423,6 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
     onClose();
   }
   useEffect(() => setDiscarding(false), [record, draft?.revision, tab]);
-  useEffect(() => { setConfirmGraph(false); }, [record, draft?.revision]);
   const [pollFailed, setPollFailed] = useState(false);
   useEffect(() => {
     setExpired(false);
@@ -436,7 +432,7 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
     const timer = setTimeout(() => setExpired(true), remaining);
     return () => clearTimeout(timer);
   }, [trial]);
-  const passed = trial?.state === 'passed' && !expired;
+  const passed = trial?.state === 'passed' && !expired && trialDeadline(trial) > Date.now();
   const checking = !!draftProgress(trial).polling;
   useEffect(() => {
     if (!checking) { setPollFailed(false); return; }
@@ -516,16 +512,31 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
   }
   const releaseLabel = (id) => releases.find((item) => item.release_id === id)?.version || '历史版本';
   const failure = { trial_input_required: '请联系接口管理员为只读操作配置必填参数的试查值。',
+    dependency_unavailable: '依赖服务暂不可用，请稍后重试。', partial_schema: '数据源结构不完整，请核对资源和字段。',
+    schema_invalid: '存在重复的表名或字段名，请核对数据源结构。', capability_missing: '当前来源不支持读取结构，请检查数据源类型和配置。',
+    graph_scope_required: '请在「配置 → 数据源」补全图导入隔离字段。',
+    isolated_graph_required: '上次试查未完成，请重新试查。',
+    graph_scope_forbidden: '无权使用当前图数据范围，请检查数据源的隔离配置。',
+    graph_empty: '当前范围未匹配图数据，请核对隔离字段和值。', schema_required: '未读取到可用结构，请检查数据源和隔离范围。',
+    graph_check_unavailable: '无法读取图库，请检查连接和访问权限后重试。',
     schema_mismatch: '请核对下方字段后重试。', target_changed: '数据源已变化，请刷新后重新生成。' };
   const trialText = pollFailed ? '暂时无法获取试查结果' : checking ? '正在试查…' : expired ? '试查已过期，请重新试查' : passed ? '试查通过，10 分钟内可发布'
-    : trial?.state === 'cancelled' ? '已取消试查' : trial?.state === 'failed' ? `试查失败：${failure[trial.code] || '请检查连接和字段后重试。'}`
+    : trial?.state === 'cancelled' ? '已取消试查' : trial?.state === 'failed' ? `试查失败：${trial.message || failure[trial.code] || '请检查连接和字段后重试。'}`
     : draft?.issues.length ? '请补全下方匹配，再试查' : '字段已配置，待试查';
-  const blocked = pendingEdit ? '请先保存草稿并重新试查' : checking ? '正在试查，请稍候' : expired ? '试查已过期，请重新试查'
-    : draft?.issues.length ? '请先处理待匹配字段并试查' : !passed ? '请先通过试查' : '';
+  const trialProblem = pendingEdit ? '请先保存草稿，再试查。' : draft?.issues.length ? '请先处理待匹配字段，再试查。'
+    : draft && !Object.keys(draft.mapping.objects).length ? '请先配置至少一个映射对象。' : '';
+  const blocked = trialProblem || (checking ? '正在试查，请稍候' : expired ? '试查已过期，请重新试查' : !passed ? '请先通过试查' : '');
+  function startTrial() {
+    if (trialProblem) { setError(trialProblem); return; }
+    run(async () => {
+      await api(`${record}/checks`, { revision: draft.revision });
+      setDraft(await api(record));
+    });
+  }
   return <Modal drawer title={`${family.name} · ${tab === 'versions' ? '版本记录' : '编辑草稿'}`} onClose={close} footer={<>
     {draft && tab === 'edit' && <>
       <div className="draft-status" role="status">{pendingEdit ? <button type="button" className="text-link" onClick={locateEdit}>
-        {pendingEdit.name} · 尚未保存</button> : untouched ? '尚未修改' : <>草稿已保存 {draft.saved_at && new Date(draft.saved_at * 1000).toLocaleString('zh-CN', { hour12: false })}</>}</div>
+        {pendingEdit.name} · 尚未保存</button> : untouched ? '尚未修改' : <>{savedRevision === draft.revision ? '当前草稿已保存' : '草稿已保存'} {draft.saved_at && new Date(draft.saved_at * 1000).toLocaleString('zh-CN', { hour12: false })}</>}</div>
       {!discarding ? <Button variant="text" disabled={locked || checking} onClick={() => setDiscarding(true)}>放弃修改</Button> : <>
         <Button disabled={busy} onClick={() => setDiscarding(false)}>保留草稿</Button>
         <Button disabled={locked || checking} onClick={() => run(async () => {
@@ -536,18 +547,15 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
     </>}
     <Button disabled={busy} onClick={close}>关闭</Button>
     {draft && tab === 'edit' && <>
-      <Button disabled={!pendingEdit || busy || checking} title="仅保存草稿，不发布新版本" onClick={savePending}>保存草稿</Button>
+      {saveFeedback > 0 && !pendingEdit && <span role="status">已保存，无待提交修改</span>}
+      <Button variant="primary" disabled={busy || checking} title="仅保存草稿，不发布新版本" onClick={savePending}>保存草稿</Button>
       {checking && <Button disabled={busy} onClick={() => run(async () => {
         await api(`${record}/checks/${trial.check_id}/cancel`, { revision: draft.revision, request_id: trial.check_id });
         setDraft(await api(record));
       })}>取消试查</Button>}
-      <Button disabled={locked || checking || !!draft.issues.length || !Object.keys(draft.mapping.objects).length || (draft.graph_import && !confirmGraph)}
-        onClick={() => run(async () => {
-          await api(`${record}/checks`, { revision: draft.revision, confirm_isolated_graph: confirmGraph });
-          setDraft(await api(record));
-        })}>{draft.graph_import ? '隔离试查' : passed ? '重新试查' : '试查'}</Button>
+      <Button variant="primary" disabled={busy || checking} onClick={startTrial}>{checking ? '试查中…' : passed && !pendingEdit ? '重新试查' : '试查'}</Button>
       <span className="mapping-publish" title={blocked || '发布新版本，不自动切换消费端选用'} tabIndex={blocked ? 0 : undefined}>
-        <Button variant="primary" aria-description={blocked} disabled={busy || !!blocked} onClick={publish}>发布</Button>
+        <Button variant={blocked ? '' : 'primary'} aria-description={blocked} disabled={busy || !!blocked} onClick={publish}>发布</Button>
       </span>
     </>}
   </>}>
@@ -558,6 +566,7 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
       <span>知识包<strong>{packages.find((item) => item.ontology_id === ontology)?.name || '加载中'}</strong>{release && <small>{releaseLabel(release)}</small>}</span>
       <span>参考数据源<strong>{source.name}</strong></span>
     </div>
+    {draft && tab === 'edit' && <ScopeSummary source={source} ontologyId={ontology} />}
     <div className="mapping-edit-bar">
     {draft && <Segmented value={tab} items={[[ 'edit', '编辑草稿' ], [ 'versions', '版本与对比' ]]}
       label="Mapping 配置视图" onChange={(value) => {
@@ -595,19 +604,18 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
         const parent = versions.find((row) => row.mapping_id === current.parent_mapping_id);
         return <div className="mapping-version mapping-draft-row" key={key} data-base={left === key}><span>{unchangedCopy(current, parent, source) ? `编辑副本 · 与 ${parent.version_label} 相同` : <DraftProgress item={current} source={source} />} · 知识包 {releaseLabel(item.package_ref.release_id)} · 修订 {current.revision}</span>
           {source.revision !== item.data_source_revision ? ' · 数据源已更新，请重新生成' : <>
-            <DraftRun item={current} navigate={navigate} busy={busy} />
+            {canEvaluate && <DraftRun item={current} navigate={navigate} busy={busy} />}
             <Button disabled={busy} onClick={() => compare(key)}>{comparisonLabel(key)}</Button></>}</div>;
       })}
       {!versions.length && !busy && <p>暂无正式版本。草稿试查通过后即可发布。</p>}
       {!!history.length && !!versions.length && <p className="mapping-muted">每份 Mapping 同时只能编辑一份草稿。若要更换起始版本，请先结束当前编辑。</p>}
       {versions.map((row) => <section key={row.mapping_id} className="mapping-version" data-base={left === row.mapping_id}>
         <strong>{side(row)} · {publicationLabel(row)}</strong>
-        <p>基于知识包 {releaseLabel(row.base_release_id)} · {({ api: '接口字段', graph: '图数据', sql: '数据表' })[row.mode] || row.mode} · 发布于 {new Date(row.created_at).toLocaleString()} {row.note}</p>
-        {row.latest_verification && <p>最近验证：{row.latest_verification.execution_kind === 'mcp' ? '工具评测' : '问答评测'}</p>}
+        <p>基于知识包 {releaseLabel(row.base_release_id)} · {({ api: '接口字段', graph: '图数据', sql: '数据表' })[row.mode] || row.mode} · 发布于 {new Date(row.created_at).toLocaleString('zh-CN', { hour12: false })} {row.note}</p>
         {row.status !== 'withdrawn' && <>
-          <Button disabled={busy} onClick={() => navigate(`/new?${new URLSearchParams({ ontology_id: ontology, release_id: row.base_release_id, mapping_id: row.mapping_id })}`)}>发起评测</Button>
+          {canEvaluate && <Button disabled={busy} onClick={() => navigate(`/new?${new URLSearchParams({ ontology_id: ontology, release_id: row.base_release_id, mapping_id: row.mapping_id })}`)}>发起评测</Button>}
           {!history.length && <Button disabled={busy} onClick={() => onEditVersion(row)}>基于此版本编辑</Button>}
-          <Button disabled={busy} onClick={() => chooseVerification(row)}>申请验证</Button>
+          {canEvaluate && <Button disabled={busy} onClick={() => chooseVerification(row)}>申请验证</Button>}
           <Button variant="mapping-withdraw" disabled={busy} onClick={() => { setValue(''); setAction({ row, op: 'withdraw' }); }}>撤回版本</Button>
         </>}
         <Button disabled={busy} onClick={() => compare(row.mapping_id)}>{comparisonLabel(row.mapping_id)}</Button>
@@ -625,7 +633,7 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
               })}
             </select>
           </Field> : <Field label="撤回原因" hint="撤回后无法恢复，已选用空间将暂停依赖此版本的查询。">
-            <input disabled={busy} value={value} maxLength={500} onChange={(event) => setValue(event.target.value)} />
+            <input disabled={busy} value={value} maxLength={500} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); } }} onChange={(event) => setValue(event.target.value)} />
           </Field>}
           <Button disabled={busy} onClick={() => setAction(null)}>取消</Button>
           <Button disabled={busy || !value.trim()} onClick={() => run(async () => {
@@ -638,24 +646,21 @@ export function MappingEditor({ source, onClose, onRun, initial, temporary, fami
     </> : !supported ? <Alert>{source.target?.mapping_requirement === 'not_applicable' ? '原生问答无需映射。' : '当前来源尚无可用的结构发现适配器。'}</Alert> : ontology && <>
       {draft && <>
         <MappingStructure key={draft.id} busy={busy || checking} {...{ draft, pendingEdit, setPendingEdit, patch }} />
-        {draft.graph_import && <label><input type="checkbox" checked={confirmGraph} disabled={busy || checking}
-          onChange={(event) => setConfirmGraph(event.target.checked)} />仅向专用试查实例的临时范围导入，试查后回滚。不修改业务图，正式导入另行确认。</label>}
+        {draft.skipped_names?.length > 0 && <Alert tone="amber">已跳过不支持的图库名称（最多显示 10 个）：{draft.skipped_names.join('、')}</Alert>}
         <div className="mapping-progress" role="status" data-passed={passed && !pendingEdit} data-failed={trial.state === 'failed' && !pendingEdit}>
           <strong>{pendingEdit ? '有未保存的修改' : trialText}</strong>
-          <Help>草稿仅在评测侧可见。试查只读少量数据，发布后才分配版本号并供消费端选用。</Help>
+          <Help>草稿仅在评测侧可见。发布后才分配版本号并供消费端选用。</Help>
         </div>
         {trial.problems?.map((item, index) => <Alert key={index} tone="red" title={`${item.object}.${item.field} → ${item.table}.${item.column}`}>
           {item.kind === 'table_missing' ? '数据源中未找到该资源' : item.kind === 'type_mismatch' ? issueLabels.type_mismatch
             : draft.mode === 'api' ? '网关未提供该字段，请核对字段名或接口配置' : '数据源中未找到该字段'}</Alert>)}
-        {passed && (source.workspace_ref?.purpose || source.purpose) === 'search' &&
-          <ToolEvaluation key={draft.id} {...{ draft, source, onRun, run }} busy={locked} />}
         {source.mode === 'dataset' && <Alert>只读试查将使用独立临时库，结束后自动清理。</Alert>}
         {draft.issues.filter((item) => item.code === 'unresolved_edit' || !draft.definitions[item.object]).map((item, index) => <Alert key={index} tone="amber"
           title={[item.object, ...item.fields || []].filter(Boolean).join('.')} action={item.code === 'unresolved_edit' &&
             <Button disabled={locked || checking} onClick={() => patch({ edits: [{ op: 'reset_field', object: item.object, field: item.fields[0] }] })}>还原</Button>}>
           {issueLabels[item.code]}
         </Alert>)}
-        <DraftObjects key={trial.problems?.length ? trial.check_id : draft.id} draft={draft} busy={busy || checking} {...{ pendingEdit, setPendingEdit, patch }} />
+        <DraftObjects key={trial.problems?.length ? trial.check_id : draft.id} draft={draft} busy={busy || checking} {...{ pendingEdit, setPendingEdit, patch, passed }} />
       </>}
     </>}
     </div>

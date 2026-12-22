@@ -26,7 +26,7 @@ from .execution import Consumer, Credential, Judge, Engine, report, DEFAULT_CONC
 from .judge_settings import JudgeSettings, connection_test_failure
 from .modeling_projects import linked_projects
 from .nl2sql import QueryService
-from .source_config import SourceConfig
+from .source_config import GRAPH_SCOPE_KEYS, SourceConfig, check_graph_access, check_import_workspace, validate_graph_scope
 from .graph_import import GraphImports, graph_scope
 from .run_resources import run_resources
 from .artifact_jobs import ArtifactJobs, PUBLIC as ARTIFACT_FIELDS
@@ -64,7 +64,7 @@ class Ref(Body):
 class Prepare(Body):
     run_type: Literal['data', 'solver'] = 'data'
     mapping_id: str = ''
-    execution_kind: Literal['qa', 'mcp'] = 'qa'
+    execution_kind: Literal['qa'] = 'qa'
     draft_id: str = ''
     draft_revision: int | None = None
     request_id: str = Field(min_length=1,max_length=100,pattern=r'^[a-zA-Z0-9_-]+$')
@@ -97,11 +97,12 @@ class Start(Body):
 
 
 class SourceScope(Body):
-    """The isolation scope of an external connection, set in the new-evaluation wizard; each provider uses its own keys."""
+    """Update a saved external connection's isolation scope."""
     revision:int
     workspace_property:str|None=Field(default=None,max_length=64)
-    workspace_value:str|None=Field(default=None,max_length=64)
+    workspace_value:str|None=Field(default=None,max_length=256)
     ontology_property:str|None=Field(default=None,max_length=64)
+    ontology_value:str|None=Field(default=None,max_length=256)
     evaluation_workspace_id:str|None=Field(default=None,max_length=64)
 
 
@@ -548,8 +549,8 @@ def create_app(config=None,transport=None):
         if kind=='solver-sets':
             return solver_validation.definition(body)
         if kind=='eval-sets':
-            if body.get('execution_kind') == 'mcp':
-                return mcp_cases.definition(body)
+            if existing and existing.get('execution_kind') == 'mcp':
+                raise Failure('execution_mismatch', '不能修改此评测集', 422)
             if body.get('execution_kind') == 'qa':
                 body = {key: value for key, value in body.items() if key != 'execution_kind'}
             if set(body)-{'name','cases','revision'}: raise Failure('definition_invalid','未知评测集字段',422)
@@ -576,6 +577,13 @@ def create_app(config=None,transport=None):
                 raise Failure('definition_invalid', '独立连接不接受文件或导入参数', 422)
             provider, purpose = body['provider'], body.get('purpose', 'business')
             config = workspace_sources.direct_config(store, provider, purpose, body.get('connection'), existing)
+            if provider in ('neo4j', 'hugegraph'):
+                for key in GRAPH_SCOPE_KEYS:
+                    if isinstance(config.get(key), str):
+                        config[key] = config[key].strip()
+                if config.get('workspace_property', '') == '':
+                    config['workspace_property'] = 'd2o_workspace_id'
+                check_graph_access(consumer, token, config)
             target = workspace_sources.direct_request(consumer, token, provider, purpose, config, 'validate')
             if target.get('provider_id') != provider or target.get('purpose') != purpose:
                 raise Failure('target_changed', '数据源能力不匹配', 409)
@@ -606,18 +614,22 @@ def create_app(config=None,transport=None):
         value=dict(name=body['name'],mode=mode,provider=provider,input_ids=ids,tables=body.get('tables',{}),import_data=bool(body.get('import_data')))
         # Form payloads use a narrow connection schema; older API connections remain readable.
         form=body.get('connection',{})
-        graph_form=provider=='neo4j' and 'workspace_value' in form
+        graph_form=provider=='neo4j' and any(key in form for key in GRAPH_SCOPE_KEYS)
         form_payload='evaluation_workspace_id' in form or graph_form
         if mode=='connection' and form_payload:
             connection=source_config.connection(owner,provider,body.get('connection'),existing)
             value['connection']=store.encrypt(connection)
-            if provider=='neo4j' and value['import_data'] and not connection.get('ontology_property'):
-                raise Failure('graph_scope_required','导入图数据需要 Ontology 隔离字段',422)
         elif 'connection' in body:
             if not isinstance(body['connection'],dict): raise Failure('connection_invalid','连接配置需要对象',422)
             value['connection']=store.encrypt(body['connection'])
         elif existing and existing.get('connection'): value['connection']=existing['connection']
         if mode=='connection' and not value.get('connection'): raise Failure('connection_missing','需要连接配置',422)
+        if mode=='connection' and provider=='neo4j':
+            config=store.decrypt(value['connection'])
+            if config.get('workspace_value'):
+                check_graph_access(consumer,token,config,value['import_data'])
+            elif form_payload:
+                validate_graph_scope(config,value['import_data'])
         return value
 
     @app.get(f'{prefix}/connection-schemas')
@@ -637,7 +649,7 @@ def create_app(config=None,transport=None):
             result = workspace_sources.direct_request(consumer, token, body.provider, body.purpose, config, 'test')
             if result.get('success') is not True:
                 raise Failure('connection_unavailable', '连接测试失败', 422)
-            return dict(success=True, message='连接测试通过')
+            return dict(success=True, message='连接测试通过，尚未检查图数据隔离范围。' if body.provider in ('neo4j', 'hugegraph') else '连接测试通过')
         connection=source_config.connection(owner,body.provider,body.connection,existing)
         return source_config.test_connection(body.provider,connection)
 
@@ -651,6 +663,8 @@ def create_app(config=None,transport=None):
             package_changed=any(ref[key]!=prep['base'][key] for key in ('ontology_id','release_id'))
             if prep['status']!='ready' or source.get('id')!=body.data_source_id or package_changed:
                 raise Failure('graph_check_stale','准备结果与当前数据源或知识包不一致，请重新准备',409,'data_import')
+        if source.get('provider') == 'neo4j' and source.get('import_data'):
+            check_import_workspace(consumer,token,store.decrypt(source['connection']))
         _,receipt=packages.fetch(body.package_ref.model_dump(),token)
         return sources.graph.inspect(owner,source,receipt['ontology_id'],body.preparation_id,prep)
 
@@ -722,7 +736,7 @@ def create_app(config=None,transport=None):
         def listing(request:Request,offset:int=Query(0,ge=0)):
             owner,_=actor(request)
             page=store.list(owner,kind,offset)
-            page['items']=[dict(public(item),workspace_id=source_config.workspace_id(item))
+            page['items']=[dict(public(item),**source_config.scope_summary(item))
                            if kind=='data-sources' else public(item) for item in page['items']]
             return page
         def get(rid:str,request:Request):
@@ -763,6 +777,11 @@ def create_app(config=None,transport=None):
         _,token=actor(request)
         return {'items':workspace_sources.options(consumer,token,workspace_id,ontology_id)}
 
+    @app.post(f'{prefix}/workspace-graph-scope')
+    def workspace_graph_scope(request:Request,body:dict):
+        _,token=actor(request)
+        return workspace_sources.graph_scope(consumer,token,body)
+
     @app.get(f'{prefix}/workspaces')
     def workspace_options(request:Request):
         _,token=actor(request)
@@ -785,10 +804,13 @@ def create_app(config=None,transport=None):
         """Only the isolation scope changes; the connection and its secrets stay as saved."""
         owner,token=actor(request)
         record=store.get(owner,rid,'data-sources')
-        if record.get('mode')!='connection' or not record.get('connection'):
+        if record.get('mode')!='connection' or not record.get('connection') or record.get('direct_runtime'):
             raise Failure('scope_unsupported','只有外部连接数据源需要隔离范围',422)
         connection=source_config.scope(owner,record,body.model_dump(exclude={'revision'}))
-        consumer.validate_workspace(token,connection['workspace_value' if record['provider']=='neo4j' else 'evaluation_workspace_id'])
+        if record['provider']!='neo4j':
+            consumer.validate_workspace(token,connection['evaluation_workspace_id'])
+        else:
+            check_graph_access(consumer,token,connection,record.get('import_data'))
         return source_config.view(owner,store.save(owner,rid,{**record,'connection':store.encrypt(connection)},body.revision))
 
     @app.post(f'{prefix}/inputs')
@@ -810,11 +832,11 @@ def create_app(config=None,transport=None):
         solver = body.run_type == 'solver'
         if not solver:
             intent.pop('run_type')
-        elif body.mapping_id or body.draft_id or body.draft_revision is not None or body.execution_kind != 'qa':
-            raise Failure('execution_mismatch', '求解验证不能指定问答或工具映射', 422)
+        elif body.mapping_id or body.draft_id or body.draft_revision is not None:
+            raise Failure('execution_mismatch', '求解验证不能指定问答映射', 422)
         if not body.mapping_id:
             intent.pop('mapping_id')
-        if body.execution_kind == 'qa' and not body.draft_id and body.draft_revision is None:
+        if not body.draft_id and body.draft_revision is None:
             for key in ('execution_kind', 'draft_id', 'draft_revision'):
                 intent.pop(key)
         # Idempotency is checked before resolving mutable definitions again.
@@ -822,6 +844,10 @@ def create_app(config=None,transport=None):
         if prep['status']=='ready': return public(checked_preparation(owner,prep,token))
         if not prep.get('source'):
             source=store.get(owner,body.data_source_id,'data-sources') if body.data_source_id else {'mode':'none'}
+            if (source.get('workspace_ref') or source).get('purpose') == 'search':
+                raise Failure('capability_missing', '请选择业务数据源进行评测', 422)
+            if source['mode']=='connection' and source.get('provider') in ('neo4j','hugegraph'):
+                check_graph_access(consumer,token,store.decrypt(source['connection']),source.get('import_data'))
             if solver and source['mode'] == 'workspace':
                 raise Failure('execution_mismatch', '求解验证不支持引用工作空间', 422)
             if source['mode']=='workspace':
@@ -836,7 +862,7 @@ def create_app(config=None,transport=None):
                     execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
             if (body.mapping_id or body.draft_id or source.get('direct_runtime')) and source['mode'] in ('connection','dataset'):
                 if solver and source.get('direct_runtime'):
-                    raise Failure('execution_mismatch', '请选择问答或工具评测', 422)
+                    raise Failure('execution_mismatch', '请选择问答评测', 422)
                 raw,base = packages.fetch(body.package_ref.model_dump(),token)
                 mode = 'graph' if source.get('provider') == 'neo4j' else 'sql'
                 target = dict(mapping_modes=[mode], execution_kinds=['qa'], mapping_requirement='required')
@@ -854,11 +880,11 @@ def create_app(config=None,transport=None):
                 return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
                     package_ref=base, source=frozen, mapping=mapping, preview=preview, changed=False,
                     execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
-            if body.execution_kind != 'qa' or body.mapping_id or body.draft_id or body.draft_revision is not None:
+            if body.mapping_id or body.draft_id or body.draft_revision is not None:
                 raise Failure('capability_missing','当前来源不支持此执行上下文',422)
             graph_import=source.get('provider')=='neo4j' and source.get('import_data')
-            if not solver and source['mode'] == 'connection' and not graph_import:
-                raise Failure('mapping_required', '请先选择已试查的独立映射，直连评测不会写入日常工作空间', 422)
+            if not solver and source['mode'] == 'connection':
+                raise Failure('mapping_required', '该数据源必须选择 Mapping 和版本，请选择已发布版本或试查通过的草稿', 422)
             source_config.require_scope(source)
             workspace_binding=None
             if source['mode'] == 'none' or (solver and source['mode'] == 'connection'):
@@ -946,7 +972,7 @@ def create_app(config=None,transport=None):
         else:
             owner,token=actor(request)
         source=package_routes.scoped_run(store,owner,rid,body.package_ref.ontology_id)
-        if source.get('run_type','data')!='data':
+        if source.get('run_type','data')!='data' or source.get('execution_kind') == 'mcp':
             raise Failure('not_applicable','只能沿用数据评测的配置重新评测',409)
         frozen = source['source']
         independent = frozen['mode'] == 'workspace' or frozen.get('independent_mapping')
@@ -967,11 +993,13 @@ def create_app(config=None,transport=None):
             if base['kind'] != 'release' or any(frozen.get(key) != value for key, value in hashes.items()):
                 raise Failure('mapping_confirmation_required', '对象定义已变化，等待确认 mapping', 422, 'mapping')
             if store.get(owner, frozen['id'], 'data-sources')['revision'] != frozen['revision']:
-                raise Failure('mapping_confirmation_required', '数据源已变化，等待确认 mapping', 409, 'mapping')
+                raise Failure('mapping_confirmation_required', '数据源已变化，请重新选择数据源并新建评测。', 409, 'mapping')
             if frozen.get('workspace_ref'):
                 workspace_sources.resolve(consumer, token, frozen['workspace_ref'])
             if frozen.get('mapping_id'):
                 version = packages.call('GET', f"/api/packages/{base['ontology_id']}/mappings/{frozen['mapping_id']}", token)
+                if version.get('family_id') and version['base_release_id'] != base['release_id']:
+                    raise Failure('mapping_confirmation_required', '原 Mapping 属于其他知识包版本，请为新版本选择 Mapping。', 409, 'mapping')
                 if version['status'] == 'withdrawn' or version.get('effective_digest', version['content_digest']) != frozen['effective_digest']:
                     raise Failure('mapping_confirmation_required', '原映射不可用，等待确认 mapping', 409, 'mapping')
             prep = store.create(owner, 'preparations', dict(status='ready', intent=intent, base=base, package_ref=base,
@@ -1030,17 +1058,19 @@ def create_app(config=None,transport=None):
         if previous:
             return public(scheduled_run(owner,previous))
         prep=store.get(owner,body.preparation_id,'preparations')
+        if prep.get('execution_kind') == 'mcp':
+            raise Failure('execution_mismatch', '请重新准备问答评测', 422)
         if prep['status']!='ready': raise Failure('not_ready','包准备尚未完成',409)
+        if (not solver and prep['source'].get('provider') == 'neo4j' and prep['source'].get('import_data')
+                and not (prep['source'].get('mapping_id') or prep['source'].get('draft_id'))):
+            raise Failure('mapping_required', '请返回选择 Mapping 和版本后重新准备', 422)
         if (not solver and prep['source']['mode'] in ('connection', 'dataset')
                 and not prep['source'].get('independent_mapping') and prep['intent'].get('run_type') != 'solver'):
             raise Failure('mapping_required', '旧准备记录仅供追溯，请按独立映射流程重新准备', 422)
         prep=checked_preparation(owner,prep,token)
-        mcp = prep.get('execution_kind') == 'mcp'
         if ((not solver and prep['intent'].get('run_type') == 'solver') or
                 (solver and (prep['source']['mode'] == 'workspace' or prep['source'].get('independent_mapping')))):
             raise Failure('execution_mismatch', '求解验证与数据评测的准备记录不可混用', 422)
-        if mcp and (solver or body.model_profile_id):
-            raise Failure('execution_mismatch', '工具评测不使用问答模型或求解验证集', 422)
         binding=prep.get('workspace_binding')
         if binding:
             engine.validate_run_workspace(token,binding,prep['source'],prep['package_ref']['ontology_id'])
@@ -1051,12 +1081,12 @@ def create_app(config=None,transport=None):
         else:
             if not body.eval_set_id: raise Failure('eval_set_required','请选择评测集',422)
             definition_set=store.get(owner,body.eval_set_id,'eval-sets')
-            if (definition_set.get('execution_kind') == 'mcp') != mcp:
+            if definition_set.get('execution_kind') == 'mcp':
                 raise Failure('execution_mismatch', '评测集和运行方式不一致', 422)
             expected_revision = rerun_source.get('case_revision') if rerun_source else body.eval_set_revision
             if expected_revision is not None and definition_set['revision'] != expected_revision:
                 raise Failure('revision_conflict','评测集已变更，请返回上一步重新加载并确认',409)
-            cases=[dict(case, status='pending') for case in definition_set['cases']] if mcp else [dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
+            cases=[dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
                    for c in definition_set['cases']]
         importing=prep['source'].get('provider')=='neo4j' and prep['source'].get('import_data')
         check_id,replace=body.graph_check_id,body.replace_existing_graph
@@ -1083,7 +1113,7 @@ def create_app(config=None,transport=None):
             run=store.create(owner,'runs',dict(status='queued',phase='preparing',preparation_id=prep['id'],run_type=body.run_type,
                 package_ref=prep['package_ref'],source=source,mapping=prep['mapping'],relations=prep['preview'].get('relations',{}),
                 pin_package=True,
-                execution_kind='mcp' if mcp else 'qa', judge=None if solver or mcp else (
+                execution_kind='qa', judge=None if solver else (
                     rerun_source['judge'] if rerun_source else judge.profile(owner=owner)),
                 # The release the user chose; package_ref is what runs, an evaluation snapshot when the mapping changed.
                 base_ref=release_ref(prep['base']),**names,**workspace,data_source_name=prep['source'].get('name','不使用数据源'),
@@ -1263,6 +1293,8 @@ def create_app(config=None,transport=None):
     @app.post(f'{prefix}/runs/{{rid}}/credentials')
     def resume(rid:str,request:Request):
         owner,token,run=evaluation_run(request,rid)
+        if run.get('execution_kind') == 'mcp' and not run.get('cancel_requested'):
+            raise Failure('run_state', '此任务不支持恢复', 409)
         if run.get('workspace_binding') and not run.get('cancel_requested'):
             engine.validate_run_workspace(token,run['workspace_binding'],run['source'],run['package_ref']['ontology_id'])
         with engine.guard:

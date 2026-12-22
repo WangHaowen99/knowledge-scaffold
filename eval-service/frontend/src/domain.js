@@ -51,7 +51,7 @@ export function needsAttention(run) {
     !!run.historical_failures || !!(run.summary?.counts?.fail || run.summary?.counts?.partial || run.summary?.counts?.execution_error);
 }
 export function canResume(run) {
-  return RECOVERABLE.has(run.status) && ![
+  return run.execution_kind !== 'mcp' && RECOVERABLE.has(run.status) && ![
     'configuration_changed',
     'graph_scope_changed',
     'graph_check_required',
@@ -266,7 +266,7 @@ export function mappingVerificationRuns(runs, version, source) {
   return runs.filter((run) => {
     const inputs = run.summary?.inputs;
     const snapshot = run.mapping_snapshot;
-    return run.status === 'completed' && run.summary?.strict_pass_rate === 1 &&
+    return run.execution_kind !== 'mcp' && run.status === 'completed' && run.summary?.strict_pass_rate === 1 &&
       (version.family_id ? snapshot?.family_id === version.family_id :
         inputs?.data_source_id === source.id && inputs.data_source_revision === source.revision) &&
       run.package_ref?.release_id === version.base_release_id &&
@@ -349,8 +349,10 @@ export function passRate(summary) {
 // Which consumer workspace a data source's run uses, as the wizard explains it.
 export function sourceWorkspace(source) {
   if (!source) return '选择工作空间';
-  if (source.mode !== 'connection') return '使用评测专用空间';
-  return source.provider === 'neo4j' ? '使用 Workspace 对应的空间' : '使用数据源绑定的评测工作空间';
+  if (source.graph_scope?.workspace_value) return `图数据范围：${source.graph_scope.workspace_value}`;
+  if (source.mode !== 'connection' || source.direct_runtime) return '使用评测专用空间';
+  if (source.provider !== 'neo4j') return '使用评测专用空间';
+  return source.workspace_id ? `图数据范围：${source.workspace_id}` : '请编辑数据源，配置隔离范围';
 }
 // How long a stopped run took, from start to finish.
 export function duration(run) {
@@ -614,7 +616,8 @@ export const connectionTypes = {
 };
 export const directProviders = Object.keys(connectionTypes);
 export const providerName = (key) => Object.hasOwn(connectionTypes, key) ? connectionTypes[key] : key;
-export const evaluationUse = (purpose) => purpose === 'search' ? '知识检索 · 工具评测（MCP）' : '业务数据 · 问答评测';
+export const sourcePurpose = (purpose) => purpose === 'search' ? '知识检索数据源' : '业务数据源';
+export const isSearchSource = (source) => (source?.workspace_ref?.purpose || source?.purpose) === 'search';
 export function workspaceSelection(ref, targets, filter) {
   if (targets?.length !== 1 || !ref.workspace_id || !ref.ontology_id) return null;
   const [target] = targets;
@@ -631,7 +634,7 @@ export function availableColumns(columns, fields) {
   return columns.filter((column) => !used.has(column));
 }
 export function sourceSummary(source) {
-  if (source?.mode === 'workspace') return `${providerName(source.provider)}（使用工作空间连接） · ${evaluationUse(source.workspace_ref.purpose)}`;
+  if (source?.mode === 'workspace') return `${providerName(source.provider)}（使用工作空间连接） · ${sourcePurpose(source.workspace_ref.purpose)}`;
   if (!source || source.mode === 'none') return '仅验证知识包结构与语义，不查询数据';
   if (source.mode === 'dataset') return `上传数据 · ${source.input_ids?.length || 0} 个文件`;
   return `${providerName(source.provider)}（直接连接）${source.import_data ? ' · 评测前导入图数据' : ' · 查询已有数据'}`;
@@ -643,20 +646,31 @@ export const requiresSourcePreview = (source) =>
   );
 // Same Neo4j scope properties as the consumer graph backend.
 export const GRAPH_SCOPE_DEFAULTS = { workspace_property: 'd2o_workspace_id', ontology_property: 'd2o_ontology_id' };
-// 外部连接的评测隔离范围：在新建评测选中数据源时填写，随数据源保存；规则与后端 source_config 一致
+export const graphProvider = (provider) => ['neo4j', 'hugegraph'].includes(provider);
+export const graphScopeKeys = ['workspace_property', 'workspace_value', 'ontology_property', 'ontology_value'];
 const SCOPE_VALUE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SCOPE_IDENTIFIER = /^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,63}$/;
 const SCOPE_VALUE_RULE = '须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线';
 export const needsScope = (source) => source?.mode === 'connection' && !source.direct_runtime;
 export const requiresLocalMapping = (source, solver) =>
-  !solver && source?.mode === 'connection' && (!source.target || source.target.mapping_requirement === 'required') && !(source.provider === 'neo4j' && source.import_data);
+  !solver && ['connection', 'workspace'].includes(source?.mode) &&
+  !['optional', 'not_applicable'].includes(source.target?.mapping_requirement);
+
+export function runMappingInfo(run) {
+  const snapshot = run.mapping_snapshot;
+  if (!snapshot || !run.mapping) return { name: '未使用 Mapping', version: '' };
+  const name = snapshot.family_name || (snapshot.mapping_id ? `Mapping ${shortId(snapshot.mapping_id)}` : snapshot.draft_id ? '未命名草稿' : '本轮自动生成');
+  const version = snapshot.draft_id ? `草稿 · 修订 ${snapshot.draft_revision}` : snapshot.version_label || '';
+  return { name, version };
+}
 export function scopeOf(source) {
-  const view = source?.connection_view || {};
-  if (source?.provider === 'neo4j') {
+  const view = source?.graph_scope || source?.connection_view || {};
+  if (graphProvider(source?.provider)) {
     return {
-      workspace_property: view.workspace_property || GRAPH_SCOPE_DEFAULTS.workspace_property,
+      workspace_property: view.workspace_property ?? GRAPH_SCOPE_DEFAULTS.workspace_property,
       workspace_value: view.workspace_value || '',
-      ontology_property: view.ontology_property ?? GRAPH_SCOPE_DEFAULTS.ontology_property,
+      ontology_property: view.ontology_property ?? (source.graph_scope || source.connection_view ? '' : GRAPH_SCOPE_DEFAULTS.ontology_property),
+      ontology_value: source.import_data || !view.ontology_property ? '' : view.ontology_value || '',
     };
   }
   return { evaluation_workspace_id: view.evaluation_workspace_id || '' };
@@ -665,21 +679,30 @@ export function scopeOf(source) {
 export function scopeErrors(source, values) {
   const errors = {};
   const value = (key) => String(values[key] || '').trim();
-  if (source?.provider !== 'neo4j') {
+  if (!graphProvider(source?.provider)) {
     if (!value('evaluation_workspace_id')) errors.evaluation_workspace_id = '请先选择或新建工作空间';
     else if (!SCOPE_VALUE.test(value('evaluation_workspace_id'))) errors.evaluation_workspace_id = SCOPE_VALUE_RULE;
     return errors;
   }
   if (!value('workspace_property')) errors.workspace_property = '请填写 Workspace 隔离字段';
   else if (!SCOPE_IDENTIFIER.test(value('workspace_property'))) errors.workspace_property = '字段名格式无效';
-  if (!value('workspace_value')) errors.workspace_value = '请先选择或新建工作空间';
-  else if (!SCOPE_VALUE.test(value('workspace_value'))) errors.workspace_value = SCOPE_VALUE_RULE;
+  if (!value('workspace_value')) errors.workspace_value = source.import_data ? '请先选择或新建工作空间' : '请填写 Workspace 隔离值';
+  else if (source.import_data && !SCOPE_VALUE.test(value('workspace_value'))) errors.workspace_value = SCOPE_VALUE_RULE;
+  for (const key of ['workspace_value', 'ontology_value']) {
+    if (value(key).length > 256 || /[\u0000-\u001f]/.test(value(key))) errors[key] = '请填写不超过 256 字符的单行文本';
+  }
   if (!value('ontology_property')) {
     if (source.import_data) errors.ontology_property = '导入图数据需要 Ontology 隔离字段';
+    else if (value('ontology_value')) errors.ontology_value = '设置 Ontology 隔离值前请先填写隔离字段';
   } else if (!SCOPE_IDENTIFIER.test(value('ontology_property'))) errors.ontology_property = '字段名格式无效';
   else if (value('ontology_property') === value('workspace_property'))
     errors.ontology_property = '不能与 Workspace 隔离字段相同';
   return errors;
+}
+export function graphScopeProblem(source) {
+  if (source?.mode !== 'connection' || !graphProvider(source.provider)) return '';
+  const problem = Object.values(scopeErrors(source, scopeOf(source)))[0];
+  return problem ? `请编辑数据源：${problem}。` : '';
 }
 export function emptySource() {
   return {
@@ -701,6 +724,7 @@ export function emptySource() {
       workspace_property: GRAPH_SCOPE_DEFAULTS.workspace_property,
       workspace_value: '',
       ontology_property: GRAPH_SCOPE_DEFAULTS.ontology_property,
+      ontology_value: '',
     },
     secret_configured: false,
   };
@@ -709,14 +733,19 @@ export function sourceFromRecord(record) {
   return {
     ...emptySource(),
     ...record,
-    connection: record.direct_runtime ? { ...record.connection_view } : { ...emptySource().connection, ...record.connection_view },
+    connection: record.direct_runtime ? { ...record.connection_view, ...(graphProvider(record.provider) ? scopeOf(record) : {}) } : { ...emptySource().connection, ...record.connection_view },
     inputs: record.inputs || [],
   };
 }
 export function sourcePayload(form) {
+  const values = { ...form.connection };
+  if (form.mode === 'connection' && graphProvider(form.provider)) {
+    for (const key of graphScopeKeys) values[key] = String(values[key] || '').trim();
+    if (!values.ontology_property || form.import_data) values.ontology_value = '';
+  }
   if (form.mode === 'connection' && (form.purpose === 'search' || !['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(form.provider))) {
     return {name: form.name.trim(), mode: form.mode, provider: form.provider, purpose: form.purpose || 'business',
-      connection: form.connection, ...(form.id ? {revision: form.revision} : {})};
+      connection: values, ...(form.id ? {revision: form.revision} : {})};
   }
   if (form.mode === 'workspace') {
     if (!form.workspace_ref?.target_ref) throw new Error('请选择已保存的工作空间数据源');
@@ -730,14 +759,12 @@ export function sourcePayload(form) {
         'database',
         'username',
         'password',
-        'workspace_property',
-        'workspace_value',
-        'ontology_property',
+        ...graphScopeKeys,
       ]
     : ['url', 'scene', 'token', 'evaluation_workspace_id'];
   const connection = Object.fromEntries(
     keys
-      .map((k) => [k, String(form.connection[k] || '').trim()])
+      .map((k) => [k, String(values[k] || '').trim()])
       .filter(([k, v]) => v || !['token', 'password'].includes(k)),
   );
   return {

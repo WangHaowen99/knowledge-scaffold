@@ -24,7 +24,7 @@ RETRY = ('evaluation_failed',)
 # 评测服务不能自己替换图范围里的旧数据时的错误码：只有用户本人确认后才能删除
 GRAPH_CONFIRMATION = 'graph_confirmation_required'
 MAPPING_CONFIRMATION = 'mapping_confirmation_required'
-MAPPING_HINT = '原映射无法用于新版本。请到评测平台「配置 → 数据源 → 管理映射」确认映射，再为新版本新建评测。'
+MAPPING_HINT = '请到评测平台「配置 → Mapping 管理」确认适用版本，再为新版本新建评测。'
 CONFIRMATION_CODE = re.compile(r'[0-9a-f]{1,64}')
 STOPPED_TEXT = {'failed': '失败', 'cancelled': '已取消', 'interrupted': '已中断', 'waiting_auth': '等待重新登录'}
 
@@ -63,8 +63,6 @@ def after_publish(state, run):
 
 
 def blocker(state, run):
-    if run.get('mapping_hold'):
-        return MAPPING_HINT
     if run['status'] != 'waiting_evaluation' and not (run['status'] == 'blocked' and run['reason'] in RETRY):
         return '该运行没有待评测的版本'
     current = store.active(state)
@@ -86,6 +84,8 @@ def start(caller, run_id, automatic, confirmation=''):
     if reason:
         raise WorkspaceError(reason, 409, 'flywheel_blocked')
     if automatic:
+        if run.get('mapping_hold'):
+            raise WorkspaceError(run.get('error') or MAPPING_HINT, 409, 'flywheel_blocked')
         # 自动评测总是用评测服务为委托保存的登录：评测要跑很久，页面上的登录撑不到结束
         credential, refresh = grants.evaluation_login(state), ''
         if not credential:
@@ -100,12 +100,14 @@ def start(caller, run_id, automatic, confirmation=''):
                                   '' if automatic else confirmation)
     except WorkspaceError as exc:
         if exc.code in (MAPPING_CONFIRMATION, 'target_changed', 'mapping_required'):
+            hint = {'target_changed': '评测数据源或用途已变化，请到评测平台「配置 → 数据源」核对后重新发起评测。',
+                    'mapping_required': '本次评测缺少可用的 Mapping。' + MAPPING_HINT}.get(exc.code, MAPPING_HINT)
             with store.update(pid, subject) as state:
                 run = store.find(state, run_id)
                 _forget_confirmation(run)
                 run.update(status='waiting_evaluation', human_hold=True, mapping_hold=True,
-                           reason=MAPPING_CONFIRMATION, error=MAPPING_HINT)
-                store.note(run, '等待确认 mapping', MAPPING_HINT, 'wait')
+                           reason=MAPPING_CONFIRMATION, error=hint)
+                store.note(run, '等待确认评测配置', hint, 'wait')
                 return run
         if exc.code == GRAPH_CONFIRMATION:
             # 图范围里的旧数据不是上一轮评测原样导入的：记下说明与确认码，确认评测时请用户一并确认删除

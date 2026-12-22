@@ -7,6 +7,7 @@ import {
   modelOptionGroups,
   modelOptionLabel,
   needsScope,
+  graphScopeProblem,
   packageReference,
   publicationLabel,
   trialDeadline,
@@ -15,23 +16,22 @@ import {
   solverNeedsGraph,
   sourceSummary,
   sourceWorkspace,
+  isSearchSource,
 } from './domain.js';
 import { Alert, Badge, Button, Confirm, Empty, Field, Heading, Icon, Skeleton, useAction } from './ui.jsx';
 import { CaseEditor } from './CaseEditor.jsx';
 import { DatasetSettings } from './DatasetSettings.jsx';
 import { SolverCaseEditor } from './SolverCaseEditor.jsx';
 import { GraphScopeStatus, MappingConflicts, MappingPreview, SourceEditor, SourcePreview } from './SourceEditor.jsx';
-import { SourceScope } from './SourceScope.jsx';
 import { WorkspaceBinding } from './WorkspaceBinding.jsx';
+import { ScopeSummary } from './SourceScope.jsx';
 
 // 选择数据源这一步，数据源卡片与底部操作栏之间留出的间隔（px）
 const FOOTER_GAP = 16;
-// 选中外部连接数据源后，隔离范围填好并保存才能进入下一步
 const SCOPE_BLOCKS = {
   loading: '正在读取数据源配置',
   error: '请先处理工作空间或隔离范围校验失败的问题',
   missing: '请先选择或新建工作空间',
-  dirty: '请先保存评测隔离范围的修改',
   ready: '',
 };
 const STEPS = {
@@ -67,7 +67,7 @@ const GRAPH_REPLACE_REASONS = {
   },
 };
 export function Wizard({
-  sets: allSets,
+  sets,
   solverSets = [],
   sources,
   session,
@@ -110,8 +110,7 @@ export function Wizard({
     [graphCheck, setGraphCheck] = useState(null),
     [replaceGraph, setReplaceGraph] = useState(null),
     [sourcePreview, setSourcePreview] = useState(null),
-    [previewAttempt, setPreviewAttempt] = useState(0),
-    [scopeStatus, setScopeStatus] = useState('loading');
+    [previewAttempt, setPreviewAttempt] = useState(0);
   const [packageSearch, setPackageSearch] = useState(''),
     [concurrency, setConcurrency] = useState(limits.default),
     [modelId, setModelId] = useState(''),
@@ -125,20 +124,16 @@ export function Wizard({
     mainRef = useRef(null),
     footerRef = useRef(null);
   const release = versions.find((r) => r.release_id === releaseId),
-    source = sources.find((s) => s.id === sourceId);
+    evaluationSources = sources.filter((item) => !isSearchSource(item)),
+    source = evaluationSources.find((s) => s.id === sourceId);
   const withoutSource = sourceId === '' || source?.mode === 'none';
   const referenced = source?.mode === 'workspace';
   const needsMapping = requiresLocalMapping(source, solver);
-  const mcp = (source?.workspace_ref?.purpose || source?.purpose) === 'search';
-  const sets = allSets.filter((item) => item.id === setId || (item.execution_kind === 'mcp') === mcp);
-  const incompatibleSet = !solver && evalSet && (evalSet.execution_kind === 'mcp') !== mcp;
   const [familyId, setFamilyId] = useState('');
   const [bindings, setBindings] = useState([]), [bindingId, setBindingId] = useState('');
   const selectedBinding = solver ? undefined : bindings.find((item) => item.key === bindingId);
   const initialBindingApplied = useRef(false);
-  const emptySet = () => mcp ? { name: '', execution_kind: 'mcp', cases: [{ case_id: 'case_1', tool: 'property_filter',
-    arguments: { queries: [{ query_id: 'q1', element_class: '', element_type: 'NODE', filter_dict: {}, return_properties: [], limit: 10 }] },
-    assertions: { row_count: 1, mapping_used: true } }] } : { name: '', cases: [{ question: '', reference: '' }] };
+  const emptySet = () => ({ name: '', cases: [{ question: '', reference: '' }] });
   useEffect(() => {
     if (!packages.length || solver) return;
     let live = true;
@@ -185,8 +180,10 @@ export function Wizard({
     return () => clearTimeout(timer);
   }, [bindings, bindingId, prep, solver]);
   const requireScope = needsScope(source) && ((!selectedBinding && !needsMapping) || source.provider === 'neo4j');
-  const scopeBlock = requireScope ? SCOPE_BLOCKS[scopeStatus] : withoutSource ? SCOPE_BLOCKS[workspaceStatus] : '';
-  const boundWorkspace = requireScope && !selectedBinding
+  const scopeBlock = graphScopeProblem(source) || (requireScope && !source.workspace_id
+    ? '请先编辑数据源，补全数据隔离配置并保存。'
+    : withoutSource ? SCOPE_BLOCKS[workspaceStatus] : '');
+  const boundWorkspace = solver && requireScope
     ? source.workspace_id
     : withoutSource ? workspaceId : '';
   const registerDirtyRef = useRef(registerDirty);
@@ -229,14 +226,14 @@ export function Wizard({
           setPackageId(run.package_ref.ontology_id);
           // Re-evaluating on the version modeling published from this run's suggestions keeps the run's other settings.
           setReleaseId(chosen || run.package_ref.release_id);
-          const priorSourceId = sources.some((s) => s.id === run.summary.inputs.data_source_id)
+          const priorSourceId = evaluationSources.some((s) => s.id === run.summary.inputs.data_source_id)
             ? run.summary.inputs.data_source_id
             : run.summary.inputs.data_source_id ? null : '';
           setSourceId(priorSourceId);
           const priorWorkspaceId = run.workspace_binding?.id || (!run.managed_workspace && run.workspace) || '';
           setWorkspaceId(priorWorkspaceId);
           setPriorBinding({ sourceId: priorSourceId, workspaceId: priorWorkspaceId, mapping: run.mapping && run.mapping_snapshot });
-          setSetId(allSets.some((item) => item.id === run.eval_set_id) ? run.eval_set_id : '');
+          setSetId(sets.some((item) => item.id === run.eval_set_id) ? run.eval_set_id : '');
           setRunType(run.run_type === 'solver' ? 'solver' : 'data');
           setSolverSetId(solverSets.some((s) => s.id === run.solver_set_id) ? run.solver_set_id : '');
           setConcurrency(run.concurrency || concurrencyLimits(run.run_type).default);
@@ -325,7 +322,7 @@ export function Wizard({
     };
   }, [solverSetId]);
   useEffect(() => {
-    if (step !== 3 || models || mcp) return undefined;
+    if (step !== 3 || models) return undefined;
     let live = true;
     api('/consumer-models')
       .then((value) => {
@@ -375,24 +372,30 @@ export function Wizard({
       }
     : null;
   const packageDigest = release?.package_digest;
-  const previewKey = release && !referenced && !selectedBinding && requiresSourcePreview(source)
+  const previewKey = release && !referenced && !needsMapping && !selectedBinding && requiresSourcePreview(source)
     ? JSON.stringify([packageId, releaseId, packageDigest, sourceId, source.revision, previewAttempt])
     : '';
   const currentPreview = previewKey && sourcePreview?.key === previewKey ? sourcePreview : null;
   const preview = currentPreview?.result;
   const previewError = currentPreview?.error;
   const modes = source?.target?.mapping_modes || [source?.provider === 'neo4j' ? 'graph' : 'sql'];
+  const conflict = (item) => (packageId && item.ontology !== packageId ? '知识包不同'
+    : releaseId && item.release !== releaseId ? '知识包版本不同'
+    : source && !withoutSource && !modes.includes(item.mode) ? '查询方式不同' : '');
+  const ordered = [...bindings].sort((left, right) => Number(!!conflict(left)) - Number(!!conflict(right)));
+  const groups = new Map();
+  for (const item of ordered) if (!groups.has(item.group)) groups.set(item.group, item);
   const stepBlock = (selectedBinding && (selectedBinding.ontology !== packageId || selectedBinding.release !== releaseId) && 'Mapping 与所选知识包或版本不一致。') ||
     (selectedBinding && (sourceId === null || withoutSource) && '已选择 Mapping，请选择本轮评测使用的数据源。') ||
     (sourceId === null && '请选择本轮评测使用的数据源，或明确选择不使用数据源。') ||
     (solver && source?.provider !== 'neo4j' && '求解验证需要 Neo4j 业务数据源。') ||
+    (sourceId && !source ? SCOPE_BLOCKS.loading : scopeBlock) ||
+    (solver && !referenced && source?.workspace_id && !/^[a-z][a-z0-9_-]{0,63}$/.test(source.workspace_id) && '求解验证需要本人独占的工作空间 ID，当前图库的自定义隔离值仅适用于问答评测。') ||
     (selectedBinding && !modes.includes(selectedBinding.mode) && 'Mapping 与评测数据源的查询方式不一致，请更换数据源或 Mapping。') ||
     (!solver && familyId && !selectedBinding && '请选择 Mapping 版本。') ||
-    (needsMapping && !selectedBinding && '请选择已发布的 Mapping 或试查通过的草稿。没有可选版本？请前往 Mapping 管理。') ||
-    (referenced && (solver ? '工作空间引用支持问答或工具评测，请切换到数据评测。'
-    : source.workspace_ref.ontology_id !== packageId ? '引用的数据源属于其他知识包。'
-      : source.target.mapping_requirement === 'required' && !selectedBinding ? '请在 Mapping 管理中生成并试查草稿。' : '')) ||
-    (sourceId && !source ? SCOPE_BLOCKS.loading : scopeBlock) ||
+    (referenced && (solver ? '工作空间连接仅支持问答评测，请切换到数据评测。'
+    : source.workspace_ref.ontology_id !== packageId ? '引用的数据源属于其他知识包。' : '')) ||
+    (needsMapping && !selectedBinding && '该数据源必须选择 Mapping 和版本。可使用已发布版本或试查通过的草稿。') ||
     (previewKey && !preview ? (previewError ? '请修正数据源映射或选择其他数据源' : '请等待数据源预览完成') : '');
   const shouldPreview = step === 1 && !scopeBlock && !sourceEditor && !!previewKey && !currentPreview;
   useEffect(() => {
@@ -425,7 +428,7 @@ export function Wizard({
       },
       data_source_id: sourceId,
       ...(solver ? { run_type: 'solver' } : {}),
-      ...(referenced || source?.direct_runtime || selectedBinding ? { execution_kind: mcp ? 'mcp' : 'qa', ...selectedBinding?.input } : {}),
+      ...selectedBinding?.input,
       ...(boundWorkspace ? { workspace_id: boundWorkspace } : {}),
     };
     const key = requestId('prepare', JSON.stringify({ ...input, revision: source?.revision }));
@@ -451,7 +454,7 @@ export function Wizard({
           ? { run_type: 'solver', solver_set_id: solverSet.id, solver_set_revision: solverSet.revision }
           : { eval_set_id: evalSet.id, eval_set_revision: evalSet.revision }),
         concurrency,
-        ...(!mcp && modelId ? { model_profile_id: modelId } : {}),
+        ...(modelId ? { model_profile_id: modelId } : {}),
         ...(check ? { graph_check_id: check.id, replace_existing_graph: replaceExisting } : {}),
       };
       const key = requestId('run', JSON.stringify({ ...input, case_revision: chosenSet.revision }));
@@ -498,7 +501,6 @@ export function Wizard({
   }
   const selectSource = (id) => {
     if (id === sourceId) return;
-    setScopeStatus('loading');
     setWorkspaceStatus('loading');
     setSourcePreview(null);
     setSourceId(id);
@@ -506,7 +508,6 @@ export function Wizard({
   async function next() {
     if (step === 0 && !release) throw new Error('请选择知识包与发布版本');
     if (step === 1 && stepBlock) throw new Error(stepBlock);
-    if (step === 2 && incompatibleSet) throw new Error('评测集与当前数据源的评测方式不一致，请更换评测集。');
     if (step === 2 && (!chosenSet?.id || caseDirty))
       throw new Error(`请选择并保存${solver ? '求解验证集' : '评测集'}后继续`);
     setStep(step + 1);
@@ -699,15 +700,16 @@ export function Wizard({
                 </div>
                 <p className="help-text">选择已有配置，或新建后重复使用。</p>
                 {!solver && <>
-                  <Field label="Mapping"><select value={familyId} onChange={(event) => { setFamilyId(event.target.value); setBindingId(''); }}>
-                    <option value="">{source?.target && source.target.mapping_requirement !== 'required' ? '原生问答，不使用 Mapping' : '请选择 Mapping'}</option>
-                    {[...new Map(bindings.map((item) => [item.group, item.name]))].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  <Field label={needsMapping ? 'Mapping *' : 'Mapping'}><select required={needsMapping} value={familyId} onChange={(event) => { setFamilyId(event.target.value); setBindingId(''); }}>
+                    <option value="">{source?.target && !needsMapping ? '原生问答，不使用 Mapping' : '请选择 Mapping'}</option>
+                    {[...groups].map(([id, item]) => <option key={id} value={id}>{item.name}{conflict(item) && ` · ${conflict(item)}`}</option>)}
                   </select></Field>
-                  <Field label="Mapping 版本" hint="仅用于本轮评测，不改变消费端选用。草稿试查通过后 10 分钟内可选。">
-                    <select disabled={!familyId} value={bindingId} onChange={(event) => setBindingId(event.target.value)}>
+                  <Field label={needsMapping || familyId ? 'Mapping 版本 *' : 'Mapping 版本'} hint="仅用于本轮评测，不改变消费端选用。草稿试查通过后 10 分钟内可选。">
+                    <select disabled={!familyId} required={needsMapping || !!familyId} value={bindingId} onChange={(event) => setBindingId(event.target.value)}>
                       <option value="">请选择版本</option>
-                      {bindings.filter((item) => item.group === familyId).map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                      {ordered.filter((item) => item.group === familyId).map((item) => <option key={item.key} value={item.key}>{item.label}{conflict(item) && ` · ${conflict(item)}`}</option>)}
                     </select>
+                    {needsMapping && !ordered.some((item) => !conflict(item)) && <Button variant="text" onClick={() => navigate('/mappings')}>前往 Mapping 管理</Button>}
                   </Field>
                   {stepBlock && <Alert>{stepBlock}</Alert>}
                 </>}
@@ -718,9 +720,8 @@ export function Wizard({
                   </Alert>
                 )}
                 <div className="option-list source-options" role="radiogroup" aria-label="数据源">
-                  {sources.map((s) => (
-                    <React.Fragment key={s.id}>
-                    <div className={`option-row ${sourceId === s.id ? 'selected' : ''}`}>
+                  {evaluationSources.map((s) => (
+                    <div key={s.id} className={`option-row ${sourceId === s.id ? 'selected' : ''}`}>
                       <button
                         type="button"
                         role="radio"
@@ -742,18 +743,6 @@ export function Wizard({
                         编辑
                       </Button>
                     </div>
-                    {sourceId === s.id && requireScope && (
-                      <SourceScope
-                        key={s.id}
-                        sourceId={s.id}
-                        revision={s.revision}
-                        packageRef={ref}
-                        initialWorkspaceId={priorBinding?.sourceId === s.id ? priorBinding.workspaceId : ''}
-                        onSaved={async () => refreshDefinitions()}
-                        onStatus={setScopeStatus}
-                      />
-                    )}
-                    </React.Fragment>
                   ))}
                   <div className={`option-row ${sourceId === '' ? 'selected' : ''}`}>
                     <button
@@ -775,6 +764,7 @@ export function Wizard({
                     </button>
                   </div>
                 </div>
+                <ScopeSummary source={source} ontologyId={packageId} onEdit={() => act(() => editSource(source.id))} />
                 {withoutSource && !selectedBinding && !solver && <WorkspaceBinding
                   key={sourceId}
                   value={workspaceId}
@@ -849,7 +839,6 @@ export function Wizard({
             <section hidden={step !== 2 || solver} className="panel">
               <div className="section-title">
                 <h2>选择评测集</h2>
-                {incompatibleSet && <Alert tone="red">当前评测集与数据源不兼容，请更换评测集。</Alert>}
                 <Button
                   variant="text"
                   onClick={() => {
@@ -863,7 +852,7 @@ export function Wizard({
                   新建评测集
                 </Button>
               </div>
-              <p className="help-text">{mcp ? '工具评测按返回字段、行数和分页断言判分，不调用问答模型或 Judge。' : '有参考答案的题由模型判分，没有参考答案的题等人工判定。选中后可以在下方直接修改用例。'}</p>
+              <p className="help-text">有参考答案的题由模型判分，没有参考答案的题等人工判定。选中后可以在下方直接修改用例。</p>
               <div className="option-list" role="radiogroup" aria-label="评测集">
                 {sets.map((s) => (
                   <button
@@ -923,12 +912,13 @@ export function Wizard({
                   <h2>{prep ? '准备完成，请确认后启动' : '准备知识包与映射'}</h2>
                   {prep && <Badge tone="green">准备就绪</Badge>}
                 </div>
+                <ScopeSummary source={source} ontologyId={packageId} />
                 <div className="preparation-flow">
                   <span>固定知识包版本</span>
                   <Icon name="arrow" />
                   <span>冻结数据源配置</span>
                   <Icon name="arrow" />
-                  <span>{selectedBinding ? `${selectedBinding.name} · ${selectedBinding.label}` : referenced ? '原生问答，无需映射' : source?.mode === 'none' || (solver && !source?.import_data) ? '无需新映射' : '生成本轮映射'}</span>
+                  <span>{selectedBinding ? `${selectedBinding.name} · ${selectedBinding.label}` : !solver && source?.target ? '原生问答，不使用 Mapping' : source?.mode === 'none' || (solver && !source?.import_data) ? '无需新映射' : '生成本轮映射'}</span>
                 </div>
                 {!prep ? (
                   <Empty
@@ -960,7 +950,7 @@ export function Wizard({
                         <Icon name="check" />
                         {solver ? '求解验证集' : '评测集'}已保存：{chosenSet?.cases.length} 条
                       </li>
-                      {solver || mcp ? (
+                      {solver ? (
                         <li>
                           <Icon name="check" />
                           按确定性断言判定，不需要判分模型
@@ -995,7 +985,7 @@ export function Wizard({
                       ))}
                     </select>
                   </Field>
-                  {!mcp && <Field label="问答模型" hint="可选全局或个人模型池中已启用的模型">
+                  <Field label="问答模型" hint="可选全局或个人模型池中已启用的模型">
                     <select value={modelId} disabled={!models} onChange={(e) => setModelId(e.target.value)}>
                       <option value="">默认问答模型</option>
                       {modelOptionGroups(models?.items).map((group) => (
@@ -1008,9 +998,9 @@ export function Wizard({
                         </optgroup>
                       ))}
                     </select>
-                  </Field>}
+                  </Field>
                 </div>
-                {!mcp && models && !models.available && (
+                {models && !models.available && (
                   <Alert tone="amber">未能读取模型池，本轮将使用默认问答模型。</Alert>
                 )}
                 {source?.mode === 'connection' && (
@@ -1047,25 +1037,23 @@ export function Wizard({
               </dd>
               <dt>并发数</dt>
               <dd>{concurrency}</dd>
-              <dt>{mcp ? '执行方式' : '问答模型'}</dt>
+              <dt>问答模型</dt>
               <dd>
-                {mcp ? 'MCP 工具调用' : modelId
+                {modelId
                   ? modelOptionLabel(models?.items.find((item) => item.id === modelId) || { id: modelId })
                   : '默认问答模型'}
               </dd>
             </dl>
             <hr />
             <h3>判分方式</h3>
-            {mcp ? <p>逐步核对工具结果、字段与运行回执，不调用判分模型。</p> : solver ? (
-              <p>按求解工具调用、入参与权威结果做确定性判定，不需要判分模型，也不提供人工改判。</p>
-            ) : (
+            {solver ? <p>按求解工具调用、入参与权威结果做确定性判定，不需要判分模型，也不提供人工改判。</p> : (
               <p>
                 有参考答案：模型自动判分
                 <br />
                 无参考答案：等待人工判定
               </p>
             )}
-            {!solver && !mcp && evalSet && (
+            {!solver && evalSet && (
               <>
                 <hr />
                 <p>
@@ -1111,7 +1099,7 @@ export function Wizard({
               variant="primary"
               busy={busy}
               disabled={!prep || !!stepBlock || !chosenSet?.id}
-              onClick={() => (solver || mcp || session.judge?.configured ? act(start) : setJudgeMissing(true))}
+              onClick={() => (solver || session.judge?.configured ? act(start) : setJudgeMissing(true))}
             >
               开始{RUN_TYPES[runType]} · {chosenSet?.cases.length || 0} 条
             </Button>
@@ -1154,7 +1142,7 @@ export function Wizard({
         >
           {GRAPH_REPLACE_REASONS[replaceGraph.import_state] && <p>{GRAPH_REPLACE_REASONS[replaceGraph.import_state].detail}</p>}
           <p>
-            即将替换同时匹配工作空间「{prep?.workspace_binding?.name || '本轮所选工作空间'}」（{replaceGraph.scope.workspace_property}）
+            即将替换同时匹配工作空间（{replaceGraph.scope.workspace_property} = {replaceGraph.scope.workspace_value}）
             和知识包（{replaceGraph.scope.ontology_property} = {replaceGraph.scope.ontology_value}）的旧图数据。
           </p>
           <p>

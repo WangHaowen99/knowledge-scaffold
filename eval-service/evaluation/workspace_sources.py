@@ -18,9 +18,9 @@ def direct_request(consumer, token, provider, purpose, config, action, **kwargs)
         return consumer.call('POST', '/evaluation-connections', token, headers=consumer.traffic(),
                              json=dict(provider=provider, purpose=purpose, config=config, action=action, **kwargs))
     except Failure as error:
-        if (error.upstream_status or error.status) != 422:
+        if error.code == 'graph_empty' or (error.upstream_status or error.status) != 422:
             raise
-        message = {'validate': '请检查连接参数和评测方式', 'test': '连接测试失败，请检查地址、凭据和网络',
+        message = {'validate': '请检查连接参数', 'test': '连接测试失败，请检查地址、凭据和网络',
                    'schema': '无法读取数据源结构', 'trial': '只读试查失败，请检查字段和访问权限'}[action]
         raise Failure('direct_' + action + '_failed', message, 422) from error
 
@@ -106,6 +106,23 @@ def resolve(consumer, token, ref):
         if all(target.get(key) == ref[key] for key in ('purpose', 'target_ref', 'source_revision')):
             return target
     raise Failure('target_changed', '来源配置或用途已变化，请重新选择', 409)
+
+
+def graph_scope(consumer, token, ref):
+    target = resolve(consumer, token, ref)
+    if target.get('provider_id') not in ('neo4j', 'hugegraph'):
+        raise Failure('scope_unsupported', '此连接没有图数据隔离配置', 422)
+    response = consumer.call('GET', f"/ontologies/{ref['ontology_id']}/data-source", token, ref['workspace_id'])
+    if (response.get('source_revision') != ref['source_revision'] or response.get('effective_purpose') != ref['purpose']
+            or response.get('ontology_id') != ref['ontology_id']):
+        raise Failure('target_changed', '来源配置或用途已变化，请重新选择', 409)
+    slot = response.get('source') or {}
+    if ref['purpose'] == 'search':
+        slot = slot.get('search') or {}
+    scope = slot.get('effective_scope') or {}
+    if scope.get('valid') is not True:
+        raise Failure('scope_required', '请在来源工作空间检查图数据隔离配置', 422)
+    return {f'{part}_{key}': scope[part][key] for part in ('workspace', 'ontology') for key in ('property', 'value')}
 
 
 def definition(consumer, token, body):

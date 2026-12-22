@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   needsScope, mappingColumns, mappingColumnEdits, mappingDiffRows, validSourceField, columnDetails,
-  availableColumns, connectionTypes, directProviders, sourceSummary, workspaceSelection,
+  availableColumns, connectionTypes, directProviders, isSearchSource, sourceSummary, workspaceSelection,
   requiresSourcePreview,
   requiresLocalMapping,
+  runMappingInfo,
   scopeErrors,
+  graphScopeProblem,
   scopeOf,
   parseRoute,
   mappingReleaseRow,
@@ -109,10 +111,20 @@ test('the external connection chooser distinguishes direct and workspace support
   for (const [provider, name] of Object.entries(connectionTypes)) {
     const summary = sourceSummary({ mode: 'workspace', provider, workspace_ref: { purpose: 'business', source_revision: 2 } });
     assert.ok(summary.includes(name));
-    assert.match(summary, /工作空间连接.*问答评测/);
+    assert.match(summary, /工作空间连接.*业务数据源/);
     assert.doesNotMatch(summary, /QA|r2|api_gateway/);
   }
-  assert.match(sourceSummary({ mode: 'workspace', provider: 'postgres', workspace_ref: { purpose: 'search' } }), /PostgreSQL.*工具评测/);
+  assert.match(sourceSummary({ mode: 'workspace', provider: 'postgres', workspace_ref: { purpose: 'search' } }), /PostgreSQL.*知识检索数据源/);
+});
+
+test('问答评测按用途区分工作空间和独立连接，不按提供方推断', () => {
+  for (const provider of directProviders) {
+    assert.equal(isSearchSource({ provider, purpose: 'business' }), false);
+    assert.equal(isSearchSource({ provider, purpose: 'search' }), true);
+    assert.equal(isSearchSource({ provider, workspace_ref: { purpose: 'search' } }), true);
+  }
+  assert.equal(isSearchSource({ mode: 'dataset' }), false);
+  assert.equal(canResume({ status: 'interrupted', execution_kind: 'mcp' }), false);
 });
 
 test('only a single matching workspace connection can be saved; stale references require confirmation', () => {
@@ -502,21 +514,37 @@ test('a run shows its score and pass rate, and its cases by verdict', () => {
   assert.deepEqual(resultCounts(undefined), { pass: 0, partial: 0, fail: 0, error: 0, manual: 0, todo: 0 });
 });
 
-test('independent direct connections require a selection except graph imports and solver validation', () => {
-  for (const provider of ['nl2sql_http', 'nl2sql_template', 'neo4j']) {
+test('structured QA connections require a selection including Neo4j imports', () => {
+  for (const provider of ['nl2sql_http', 'nl2sql_template', 'neo4j', 'hugegraph', 'api_gateway', 'postgres']) {
     const source = { mode: 'connection', provider };
     assert.equal(requiresLocalMapping(source, false), true);
     assert.equal(requiresLocalMapping(source, true), false);
   }
-  assert.equal(requiresLocalMapping({ mode: 'connection', provider: 'neo4j', import_data: true }, false), false);
-  for (const mode of ['dataset', 'workspace', 'none']) assert.equal(requiresLocalMapping({ mode }, false), false);
+  assert.equal(requiresLocalMapping({ mode: 'connection', provider: 'neo4j', import_data: true }, false), true);
+  for (const mode of ['dataset', 'none']) assert.equal(requiresLocalMapping({ mode }, false), false);
+  for (const mode of ['connection', 'workspace']) {
+    for (const mapping_requirement of ['required', 'not_applicable', 'optional']) {
+      assert.equal(requiresLocalMapping({ mode, target: { mapping_requirement } }, false), mapping_requirement === 'required');
+    }
+  }
+});
+
+test('run details report the frozen Mapping name, release or draft', () => {
+  const mapping_snapshot = { family_name: 'Synthetic', mapping_id: 'map_01', version_label: 'V1.1' };
+  assert.deepEqual(runMappingInfo({ mapping: true, mapping_snapshot }), { name: 'Synthetic', version: 'V1.1' });
+  assert.deepEqual(runMappingInfo({ mapping: true, mapping_snapshot: { family_name: 'Synthetic', draft_id: 'demo', draft_revision: 3 } }),
+    { name: 'Synthetic', version: '草稿 · 修订 3' });
+  assert.equal(runMappingInfo({ mapping: false }).name, '未使用 Mapping');
 });
 
 test('the wizard says which workspace a data source runs in', () => {
   assert.equal(sourceWorkspace(undefined), '选择工作空间');
   assert.equal(sourceWorkspace({ mode: 'dataset' }), '使用评测专用空间');
-  assert.equal(sourceWorkspace({ mode: 'connection', provider: 'nl2sql_http' }), '使用数据源绑定的评测工作空间');
-  assert.equal(sourceWorkspace({ mode: 'connection', provider: 'neo4j' }), '使用 Workspace 对应的空间');
+  assert.equal(sourceWorkspace({ mode: 'connection', provider: 'nl2sql_http' }), '使用评测专用空间');
+  const graph = { mode: 'connection', provider: 'neo4j' };
+  assert.equal(sourceWorkspace(graph), '请编辑数据源，配置隔离范围');
+  assert.equal(sourceWorkspace({ ...graph, workspace_id: 'sample' }), '图数据范围：sample');
+  assert.equal(sourceWorkspace({ ...graph, direct_runtime: true }), '使用评测专用空间');
 });
 
 test('a stopped run tells how long it took', () => {
@@ -624,12 +652,14 @@ test('the isolation scope of an external connection is read and checked like the
   assert.deepEqual(scopeOf(graph), {
     workspace_property: 'd2o_workspace_id',
     workspace_value: 'workspace_demo',
-    ontology_property: 'd2o_ontology_id',
+    ontology_property: '',
+    ontology_value: '',
   });
   assert.deepEqual(scopeErrors(graph, scopeOf(graph)), {});
   // 对应值的规则与后端一致；Ontology 隔离字段只有导入图数据时必填，且不能与 Workspace 隔离字段相同
-  assert.match(scopeErrors(graph, { ...scopeOf(graph), workspace_value: 'Invalid Value' }).workspace_value, /小写字母开头/);
-  assert.equal(scopeErrors(graph, { ...scopeOf(graph), workspace_value: '' }).workspace_value, '请先选择或新建工作空间');
+  assert.deepEqual(scopeErrors(graph, { ...scopeOf(graph), workspace_value: 'External Value' }), {});
+  assert.match(scopeErrors({...graph, import_data: true}, { ...scopeOf(graph), workspace_value: 'External Value' }).workspace_value, /小写字母开头/);
+  assert.equal(scopeErrors(graph, { ...scopeOf(graph), workspace_value: '' }).workspace_value, '请填写 Workspace 隔离值');
   assert.deepEqual(scopeErrors(graph, { ...scopeOf(graph), ontology_property: '' }), {});
   assert.ok(scopeErrors({ ...graph, import_data: true }, { ...scopeOf(graph), ontology_property: '' }).ontology_property);
   assert.ok(scopeErrors(graph, { ...scopeOf(graph), ontology_property: 'd2o_workspace_id' }).ontology_property);
@@ -638,6 +668,37 @@ test('the isolation scope of an external connection is read and checked like the
   assert.deepEqual(scopeOf(sql), { evaluation_workspace_id: '' });
   assert.equal(scopeErrors(sql, scopeOf(sql)).evaluation_workspace_id, '请先选择或新建工作空间');
   assert.deepEqual(scopeErrors(sql, { evaluation_workspace_id: 'workspace_sql_demo' }), {});
+});
+
+test('legacy and direct graph connections must be scoped before Mapping or QA', () => {
+  for (const provider of ['neo4j', 'hugegraph']) {
+    const source = { mode: 'connection', provider, direct_runtime: true, graph_scope: { workspace_value: '  ' } };
+    assert.match(graphScopeProblem(source), /Workspace 隔离值/);
+    source.graph_scope = { workspace_value: 'region', workspace_property: '' };
+    assert.match(graphScopeProblem(source), /Workspace 隔离字段/);
+    source.graph_scope.workspace_property = 'region_id';
+    assert.equal(graphScopeProblem(source), '');
+    assert.equal(scopeOf(source).ontology_property, '');
+    assert.ok(scopeErrors(source, { ...source.graph_scope, ontology_value: 'unused' }).ontology_value);
+    assert.equal(graphScopeProblem({ ...source, mode: 'workspace', graph_scope: {} }), '');
+  }
+});
+
+test('graph reads preserve explicit values and clear disabled or import-only overrides', () => {
+  for (const provider of ['neo4j', 'hugegraph']) {
+    const form = { ...emptySource(), provider, connection: { workspace_property: 'region', workspace_value: ' Area 02 ',
+      ontology_property: 'catalog', ontology_value: ' custom ' } };
+    const saved = sourcePayload(form).connection;
+    assert.equal(saved.workspace_value, 'Area 02');
+    assert.equal(saved.ontology_value, 'custom');
+    assert.equal(scopeOf({ provider, graph_scope: saved }).ontology_value, 'custom');
+    form.connection.ontology_property = ' ';
+    assert.equal(sourcePayload(form).connection.ontology_value, '');
+    assert.equal(sourcePayload({ ...form, mode: 'dataset' }).connection, undefined);
+  }
+  const form = { ...emptySource(), provider: 'neo4j', import_data: true };
+  form.connection.ontology_value = 'previous';
+  assert.equal(sourcePayload(form).connection.ontology_value, '');
 });
 
 test('uploaded data and Neo4j import require preview, query-only connections do not', () => {

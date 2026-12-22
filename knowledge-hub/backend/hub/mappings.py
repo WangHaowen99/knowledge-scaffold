@@ -161,12 +161,49 @@ class FamilyDetails(BaseModel):
     previous_description: str = Field(max_length=100)
 
 
+class FamilyRemoval(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    mapping_ids: list[Identifier] = Field(min_length=1)
+    confirm: bool = False
+
+
+def removal_path(directory, family_id):
+    return directory / 'removed' / (identifier(family_id) + '.json')
+
+
+def remove_family(store, actor, ontology_id, family_id, body):
+    require_direct(actor)
+    if actor.service != 'consumer':
+        raise PackageError('service_forbidden', 'Consumer binding check required', 403)
+    store.owned(ontology_id, actor.subject)
+    directory = store.root_of(ontology_id) / 'mappings'
+    path = removal_path(directory, family_id)
+    ids = sorted(body.mapping_ids)
+    rows = [read_record(store, ontology_id, item.stem) for item in directory.glob('map_*.json')
+            if read_json(item).get('family_id') == family_id]
+    if sorted(row['mapping_id'] for row in rows) != ids:
+        raise PackageError('revision_conflict', 'Mapping versions changed', 409)
+    if any('map_' + request_key(actor.subject, 'evaluation', row['request_id']) != row['mapping_id'] for row in rows):
+        raise PackageError('service_forbidden', 'Only the publisher may delete a mapping', 403)
+    removed = path.exists()
+    active = sum(row['status'] != 'withdrawn' for row in rows)
+    if body.confirm:
+        if not removed:
+            write_json(path, dict(family_id=family_id, mapping_ids=ids, status='withdrawn',
+                                  created_at=datetime.now(timezone.utc).isoformat(), note='删除 Mapping'))
+        archive_record(store, ontology_id, path)
+        removed = True
+    return dict(removed=removed, active=active, mapping_ids=ids)
+
+
 def family_details(directory, row):
     if not row.get('family_id'):
         return row
     details = read_json(directory / 'families' / (identifier(row['family_id']) + '.json'))
     if details:
-        return dict(row, family_name=details['name'], description=details['description'])
+        row = dict(row, family_name=details['name'], description=details['description'])
+    if removal_path(directory, row['family_id']).exists():
+        row = dict(row, removed=True, status='withdrawn')
     return row
 
 
@@ -183,6 +220,8 @@ def rename_family(store, actor, ontology_id, family_id, body):
     found = False
     for item in directory.glob('map_*.json'):
         row = family_details(directory, read_json(item))
+        if row.get('removed'):
+            continue
         if row.get('family_id') == family_id:
             found = True
             if (row['family_name'], row['description']) not in (
@@ -208,6 +247,8 @@ def register_mapping(store, actor, ontology_id, body):
     path = store.root_of(ontology_id) / 'mappings' / (mapping_id + '.json')
     payload = body.model_dump()
     if body.family_id:
+        if removal_path(path.parent, body.family_id).exists():
+            raise PackageError('family_removed', 'Mapping has been removed', 409)
         payload['family_name'] = body.family_name.strip()
         if not payload['family_name']:
             raise PackageError('name_required', '请填写 Mapping 名称', 422)
@@ -315,7 +356,7 @@ def register_mapping(store, actor, ontology_id, body):
                   created_at=datetime.now(timezone.utc).isoformat())
     if body.family_id:
         siblings = [row for row in rows if row.get('family_id') == body.family_id]
-        if any(row.get('family_id') != body.family_id and row.get('family_name', '').casefold() ==
+        if any(not row.get('removed') and row.get('family_id') != body.family_id and row.get('family_name', '').casefold() ==
                payload['family_name'].casefold() for row in rows):
             raise PackageError('name_conflict', 'Mapping 名称已存在', 409)
         if any(row['mode'] != body.mode or row['family_name'] != payload['family_name'] for row in siblings):
@@ -365,6 +406,8 @@ def read_record(store, ontology_id, mapping_id):
 
 def change_status(store, actor, ontology_id, mapping_id, body):
     row = mapping_record(store, actor, ontology_id, mapping_id)
+    if body.status == 'withdrawn' and actor.service != 'evaluation':
+        raise PackageError('service_forbidden', 'Evaluation service required', 403)
     evidence = body.evidence
     if body.status == 'verified':
         if actor.service != 'evaluation':
@@ -463,6 +506,26 @@ def register_routes(router, operation):
         with operation(request) as (store, actor):
             return rename_family(store, actor, ontology_id, family_id, body)
 
+    @router.post(path + '/families/{family_id}/removal')
+    def removal(ontology_id: str, family_id: str, request: Request, body: FamilyRemoval):
+        with operation(request) as (store, actor):
+            return remove_family(store, actor, ontology_id, family_id, body)
+
+    @router.get(path + '/publications/{request_id}')
+    def publication(ontology_id: str, request_id: str, request: Request):
+        with operation(request) as (store, actor):
+            require_direct(actor)
+            store.owned(ontology_id, actor.subject)
+            if actor.service != 'evaluation':
+                raise PackageError('service_forbidden', 'Evaluation service required', 403)
+            key = 'map_' + request_key(actor.subject, actor.service, request_id)
+            record = store.root_of(ontology_id) / 'mappings' / (key + '.json')
+            if not record.exists():
+                return {'receipt': None}
+            row = mapping_record(store, actor, ontology_id, key)
+            archive_record(store, ontology_id, record)
+            return {'receipt': summary(row)}
+
     @router.get(path)
     def listing(ontology_id: str, request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
                 mode: str = '', object_digest: str = ''):
@@ -470,7 +533,8 @@ def register_routes(router, operation):
             require_direct(actor)
             store.owned(ontology_id, actor.subject)
             directory = store.root_of(ontology_id) / 'mappings'
-            rows = [summary(mapping_record(store, actor, ontology_id, item.stem)) for item in directory.glob('map_*.json')]
+            rows = [summary(row) for item in directory.glob('map_*.json')
+                    if not (row := mapping_record(store, actor, ontology_id, item.stem)).get('removed')]
             rows = [row for row in rows if (not mode or row['mode'] == mode)
                     and (not object_digest or row['object_digest'] == object_digest)]
             return store.page(sorted(rows, key=lambda row: row['created_at'], reverse=True), offset, limit)

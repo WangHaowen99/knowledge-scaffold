@@ -198,6 +198,10 @@ class Store:
 
     def create(self, owner, kind, body, request_id=None, identity=None):
         with self.transaction():
+            if kind == 'mapping-drafts' and body.get('data_source_id'):
+                source = self.get(owner, body['data_source_id'], 'data-sources')
+                if source['revision'] != body.get('data_source_revision', source['revision']):
+                    raise Failure('target_changed', '数据源已变化，请刷新后重新生成。', 409)
             if kind == 'mapping-drafts' and body.get('draft_key'):
                 existing = self.db.execute("SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(body,'$.draft_key')=?",
                                            (owner, kind, body['draft_key'])).fetchone()
@@ -245,6 +249,13 @@ class Store:
                 self.db.execute('INSERT INTO requests VALUES(?,?,?,?,?)',
                                 (owner, kind, request_id, digest(identity if identity is not None else body), rid))
             return dict(id=rid, revision=1, **body)
+
+    def reject_publication(self, owner, task):
+        with self.transaction():
+            current = self.get(owner, task['id'], 'mapping-publications')
+            if 'receipt' not in current:
+                self.db.execute('DELETE FROM requests WHERE owner=? AND record_id=?', (owner, task['id']))
+                self.db.execute('DELETE FROM records WHERE owner=? AND id=?', (owner, task['id']))
 
     def finish_publication(self, owner, task, receipt):
         with self.transaction():
@@ -296,6 +307,15 @@ class Store:
     def delete(self, owner, rid, expected=None):
         with self.transaction():
             current = self.get(owner,rid)
+            drafts = self.db.execute("SELECT id FROM records WHERE owner=? AND kind='mapping-drafts' "
+                                     "AND json_extract(body,'$.data_source_id')=?", (owner, rid)).fetchall()
+            if drafts:
+                names = []
+                for row in drafts[:5]:
+                    draft = self.get(owner, row['id'])
+                    family = self.get(owner, draft['family_id']) if draft.get('family_id') else draft
+                    names.append(family.get('name') or draft.get('family_name') or '未命名草稿')
+                raise Failure('source_in_use', '请先发布或放弃引用此数据源的草稿：' + '、'.join(names), 409)
             if expected is not None and current['revision'] != expected:
                 raise Failure('revision_conflict', '记录已变更，请刷新', 409)
             # Keep idempotency tombstones: a deleted request must never start again.

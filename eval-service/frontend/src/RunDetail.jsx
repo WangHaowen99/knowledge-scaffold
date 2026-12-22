@@ -21,6 +21,7 @@ import {
   queueMessage,
   resultCounts,
   runStartTime,
+  runMappingInfo,
   scoreText,
   shortId,
 } from './domain.js';
@@ -170,6 +171,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     );
   const phaseIndex = run.phase === 'finished' ? 4 : PHASES.findIndex(([key]) => key === run.phase);
   const solver = isSolverRun(run);
+  const mappingInfo = runMappingInfo(run);
   const current = cases.find((c) => RUNNING_CASE.includes(c.status));
   const versions = packageVersions(run),
     start = runStartTime(run),
@@ -195,7 +197,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     );
   if (run.delivery?.history?.cases || run.delivery?.history?.items)
     next.push([`仍有历史问题 ${run.delivery.history.cases} 条、建议 ${run.delivery.history.items} 条`, '查看历史交付内容', () => setTab('delivery')]);
-  if (done)
+  if (done && run.execution_kind !== 'mcp')
     next.push([
       `建模已发布 ${run.optimization.result?.version || '新版本'}`,
       '在新版本再次评测',
@@ -225,7 +227,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                 {run.status === 'waiting_auth' ? '授权并继续' : '恢复并继续'}
               </Button>
             ) : (
-              ENDED.has(run.status) && (
+              run.execution_kind !== 'mcp' && ENDED.has(run.status) && (
                 <Button variant="primary" icon="refresh" onClick={() => navigate(`/new?from=${id}`)}>
                   再次评测
                 </Button>
@@ -236,7 +238,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                 <Icon name="copy" />
                 复制详情链接
               </button>
-              {ENDED.has(run.status) && !recoverable && (
+              {run.execution_kind !== 'mcp' && ENDED.has(run.status) && !recoverable && (
                 <button onClick={() => navigate(`/new?from=${id}`)}>
                   <Icon name="refresh" />
                   再次评测
@@ -264,12 +266,8 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           .join(' · ')}
       </Heading>
       {copyMessage && <Alert>{copyMessage}</Alert>}
-      {run.mapping_snapshot && <Alert title={`${run.execution_kind === 'mcp' ? 'MCP' : 'QA'} · 本轮固定配置`}>
-        {run.mapping_snapshot.mapping_id || (run.mapping_snapshot.draft_id
-          ? `草稿 ${shortId(run.mapping_snapshot.draft_id)} · 修订 ${run.mapping_snapshot.draft_revision}`
-          : run.mapping ? '本轮独立生成' : '原生问答，无需映射')}
-        {run.mapping && ` · 摘要 ${run.mapping_snapshot.effective_digest.slice(7, 19)}`}
-        {run.snapshot_id && ` · 快照 ${shortId(run.snapshot_id)}`}
+      {run.mapping_snapshot && <Alert title="本轮 Mapping">
+        {[mappingInfo.name, mappingInfo.version].filter(Boolean).join(' · ')}
       </Alert>}
       {syncError && (
         <Alert
@@ -582,6 +580,12 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
             <dd>{run.data_source_name || '不使用数据源'}</dd>
             <dt>数据源修订</dt>
             <dd>{summary.inputs?.data_source_revision || '—'}</dd>
+            {!solver && <>
+              <dt>Mapping 名称</dt><dd>{mappingInfo.name}</dd>
+              {mappingInfo.version && <><dt>Mapping 版本</dt><dd>{mappingInfo.version}</dd></>}
+              {run.mapping_snapshot?.mapping_id && <><dt>Mapping 标识</dt><dd><code>{run.mapping_snapshot.mapping_id}</code></dd></>}
+              {run.mapping && run.mapping_snapshot?.effective_digest && <><dt>Mapping 摘要</dt><dd><code>{run.mapping_snapshot.effective_digest}</code></dd></>}
+            </>}
             <dt>工作空间</dt>
             <dd>
               {run.workspace
