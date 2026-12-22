@@ -10,10 +10,34 @@ import secrets
 import shutil
 import subprocess
 
+import employee
 import build_plan
 import enterprise_images as images
 import first_install
 from enterprise_cli import run
+
+
+DEFAULT_PLATFORM = "linux/amd64"
+
+
+def report_platform(docker, ids, log):
+    """Report mixed images without restricting explicitly selected platforms."""
+    target = os.getenv("DOCKER_DEFAULT_PLATFORM") or DEFAULT_PLATFORM
+    refs = sorted(set(ids.values()))
+    if not refs:
+        return
+    result = run(  # NOSONAR(S4721) Resolved Docker binary, image IDs passed after the option terminator.
+        docker, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "--", *refs, capture=True, check=False,
+    )
+    if result.returncode:
+        log.warning("Could not inspect all image platforms. Target: %s", target)
+        return
+    platforms = dict(zip(refs, result.stdout.decode().splitlines()))
+    mismatched = [name for name, ref in ids.items() if platforms.get(ref) != target]
+    if mismatched:
+        log.warning("以下镜像与目标平台 %s 不同，请确认自定义镜像或平台设置：%s", target, ", ".join(mismatched))
+    else:
+        log.info("Docker images: %s (%d services)", target, len(ids))
 
 
 @contextmanager
@@ -75,14 +99,23 @@ def image_ids(docker, names):
     return dict(zip(refs, result.stdout.decode().splitlines(), strict=True))
 
 
-def signature(service):
+def signature(service, configs=None):
     mounts = {}
     for mount in service.get("volumes", []):
         if mount["type"] == "bind" and mount["target"] != "/app/config/knowledge-service.json":
             source = Path(mount["source"])
+            if not source.exists() and mount["target"] in ("/run/enterprise-federation", "/run/demo"):
+                mounts[mount["target"]] = "pending"
+                continue
             mounts[mount["target"]] = [(file.relative_to(source).as_posix(), hashlib.sha256(file.read_bytes()).hexdigest())
                                        for file in images.input_files(source)]
-    return build_plan.digest([service, mounts])
+    definitions = {}
+    for ref in service.get("configs", []):
+        name = ref["source"]
+        definition = (configs or {})[name]
+        definitions[name] = (hashlib.sha256(Path(definition["file"]).read_bytes()).hexdigest()
+                             if "file" in definition else definition)
+    return build_plan.digest([service, mounts, definitions])
 
 
 def volumes(config, names):
@@ -141,15 +174,27 @@ def copy_mounts(directory, name, service, spec):
             shutil.copytree(source, dest, dirs_exist_ok=True)
         else:
             shutil.copy2(source, dest)
+            if os.name != "nt" and os.geteuid() == 0 and source.name == "s3.json":
+                os.chown(dest, 0, 1000)
+                dest.chmod(0o640)
         mount["source"] = dest.as_posix()
 
 
 def snapshot(directory, configs, groups, release, spec):
     """Keep private runtime files separate from the non-secret version index."""
     for index, (config, names) in enumerate(zip(configs, groups, strict=True)):
+        # The migration is a one-off command, never part of the running inventory.
+        # Keep its image locked to the corresponding server across upgrades.
+        if "openfga" in names:
+            names = (*names, "authz-migrate")
         config["services"] = {name: config["services"][name] for name in names}
+        for name, definition in config.get("configs", {}).items():
+            if "file" in definition:
+                dest = directory / f"config-{index}-{name}"
+                shutil.copy2(definition["file"], dest)
+                definition["file"] = dest.as_posix()
         for name, item in config["services"].items():
-            item["image"] = tag_for(release["ids"][name])
+            item["image"] = tag_for(release["ids"]["openfga" if name == "authz-migrate" else name])
             item["pull_policy"] = "never"
             item.pop("profiles", None)
             copy_mounts(directory, name, item, spec)
@@ -180,22 +225,89 @@ def update_group(command, names, targets, timeout):
         run(*command, "up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", str(timeout), *selected)
 
 
+def platform_names(api, release):
+    return api.PLATFORM + tuple(name for name in (employee.DEMO_SERVICE, "desktop-https") if name in release["images"])
+
+
+def release_backends(api, release):
+    """Authorization knowledge backends recorded for a release; older records only ran DA."""
+    if "authz" not in release["images"]:
+        return ()
+    return tuple(release.get("backends") or api.MANAGED_BACKENDS)
+
+
+def knowledge_names(api, release):
+    backends = release_backends(api, release)
+    return api.stores_for(backends) + api.ENGINES + (api.AUTHORIZATION if backends else ())
+
+
+def stop_service(docker, project, service):
+    ids = run(  # NOSONAR(S4721) Resolved Docker binary and Compose label filters.
+        docker, "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}",
+        "--filter", f"label=com.docker.compose.service={service}", capture=True,
+    ).stdout.split()
+    for container in ids:
+        run(  # NOSONAR(S4721) Resolved Docker binary and container ID from docker ps.
+            docker, "rm", "-f", container.decode("ascii"),
+        )
+    return bool(ids)
+
+
 def activate(api, root, release, targets):
+    report_platform(api.docker_path(), release["ids"], api.LOG)
     app, kb = release_commands(api, root, release)
     platform = api.read_project(app, api.PLATFORM)
-    knowledge = api.read_project(kb, api.KNOWLEDGE)
+    knowledge = api.read_project(kb, knowledge_names(api, release))
+    backends = release_backends(api, release)
+    if backends:
+        api.check_authorization(platform, knowledge, backends)
     api.check_networks(platform, knowledge)
     port = release.get("skillhub_port")
     if port:
         api.skillhub.prepare(api, root.parent / "skillhub", platform, port)
     timeout = api.start_timeout(True)
-    for command, names in ((app, api.PLATFORM[:6]), (kb, api.STORES), (kb, api.ENGINES), (app, api.PLATFORM[6:])):
+    gateway = "desktop-https"
+    if gateway not in release["images"] and gateway in targets:
+        api.desktop_tls.stop_gateway(api.docker_path(), app)
+    if employee.DEMO_SERVICE not in release["images"] and employee.DEMO_SERVICE in targets:
+        stop_service(api.docker_path(), platform["name"], employee.DEMO_SERVICE)
+    groups = [(app, api.PLATFORM[:5])]
+    if employee.DEMO_SERVICE in release["images"]:
+        groups.append((app, (employee.DEMO_SERVICE,)))
+        if "identity" in targets:
+            targets = set(targets) | {employee.DEMO_SERVICE}
+            # Remove the old demo container before recreating identity so shared network_mode cleanly rebinds.
+            stop_service(api.docker_path(), platform["name"], employee.DEMO_SERVICE)
+    if backends:
+        groups.extend((kb, names) for names in (("authz-postgres",), ("openfga",), ("authz", "authz-admin")))
+    groups.extend(((app, ("manager-web",)), (kb, api.stores_for(backends)),
+                   (kb, api.ENGINES), (app, api.PLATFORM[6:])))
+    for command, names in groups:
+        if names == ("openfga",) and "openfga" in targets:
+            run(  # NOSONAR(S4721) Fixed migration service and explicit Compose argv.
+                *kb, "run", "--rm", "--no-deps", "authz-migrate",
+            )
         update_group(command, names, targets, timeout)
         api.run_up(command, names, timeout)
+    if gateway in release["images"]:
+        update_group(app, (gateway,), targets, timeout)
+        api.run_up(app, (gateway,), timeout)
     api.check_ports(app, platform, timeout)
-    api.check_http(platform, timeout, True)
+    if backends:
+        api.check_knowledge(app, platform, timeout, backends, knowledge)
+    user, _ = api.check_http(platform, timeout, True, authorized=bool(backends), app=app)
+    identity = platform["services"]["identity"]
+    source = None
+    for mount in identity.get("volumes", []):
+        if mount["target"] == "/run/enterprise-federation":
+            source = mount["source"]
+            break
+    if source and identity.get("environment", {}).get("IDENTITY_FEDERATION_ONLY") == "true":
+        employee.check_entry(user, employee.read_connection(Path(source)))
     verify(api, release)
-    if not port:
+    if port:
+        api.provision.connect_hub_sources(app, root.parent.parent, platform, api.LOG)
+    else:
         api.skillhub.stop(api, root.parent / "skillhub", platform["name"])
 
 
@@ -203,6 +315,10 @@ def switch(api, root, current, candidate, targets):
     """Record the recovery intent before the first replacement, commit only after readiness."""
     index = root / "history.json"
     pending = root / "pending.json"
+    if ("desktop-https" in current.get("images", {})) != ("desktop-https" in candidate.get("images", {})):
+        targets = targets | {"desktop-https", "user-web"}
+    if (employee.DEMO_SERVICE in current.get("images", {})) != (employee.DEMO_SERVICE in candidate.get("images", {})):
+        targets = targets | {employee.DEMO_SERVICE, "identity"}
     save(pending, {"from": current["version"], "to": candidate["version"], "targets": sorted(targets)})
     try:
         activate(api, root, candidate, targets)
@@ -219,7 +335,7 @@ def role_of(image):
     repository, _, tag = image.rpartition(":")
     if repository.startswith("workswarm-enterprise/"):
         return repository.split("/")[-1]
-    if repository.startswith("kb-suite/") and tag in ("current", "dev"):
+    if repository.startswith("kb-suite/") and tag in ("current", "dev", "knowledge"):
         return repository.split("/")[-1]
     return None
 
@@ -227,12 +343,15 @@ def role_of(image):
 def describe(api, configs, refs):
     record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
               "projects": [project["name"] for project in configs], "refs": refs,
-              "inputs": build_plan.inputs(refs), "config": {}, "volumes": {}, "images": {}, "ids": {}}
-    for project, names in zip(configs, (api.PLATFORM, api.KNOWLEDGE), strict=True):
+              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled(),
+                                          backends=employee.knowledge_backends() if employee.authz_enabled() else None),
+              "backends": list(employee.knowledge_backends()) if employee.authz_enabled() else [],
+              "config": {}, "volumes": {}, "images": {}, "ids": {}}
+    for project, names in zip(configs, api.managed_groups(configs[0]), strict=True):
         record["volumes"].update(volumes(project, names))
         for name in names:
             item = project["services"][name]
-            record["config"][name] = signature(item)
+            record["config"][name] = signature(item, project.get("configs"))
             record["images"][name] = item["image"]
     return record
 
@@ -247,6 +366,8 @@ def select(current, candidate, local, spec):
                 targets.add(role)
         elif image in local:
             candidate["ids"][name] = local[image]
+        elif role in build_plan.AUTHZ_ROLES:
+            targets.add(role)
         elif role:
             targets.add(role)
     if not spec.is_file():
@@ -267,16 +388,65 @@ def report(log, current, candidate, targets, running):
         log.info("No changes. Checking existing services only.")
 
 
+def build_cache_path(root):
+    return root / "build-cache.json"
+
+
+def role_image(candidate, role):
+    for name, image in candidate["images"].items():
+        if role_of(image) == role:
+            return name, image
+    return None, None
+
+
+def record_built_images(docker, root, candidate, tag, roles):
+    """Remember successfully built images so a failed first install can resume without rebuilding."""
+    cache = load(build_cache_path(root))
+    changed = False
+    for role in roles:
+        name, image = role_image(candidate, role)
+        if not name:
+            continue
+        ref = image.rsplit(":", 1)[0] + ":" + tag
+        ids = image_ids(docker, [ref])
+        if ref in ids:
+            cache[role] = {"inputs": candidate["inputs"].get(role), "image": ids[ref]}
+            changed = True
+    if changed:
+        save(build_cache_path(root), cache)
+
+
+def reuse_built_images(docker, root, candidate):
+    """Tag cached images matching this installation's inputs so select() does not rebuild them."""
+    cache = load(build_cache_path(root))
+    for role, entry in cache.items():
+        if not isinstance(entry, dict) or entry.get("inputs") != candidate["inputs"].get(role):
+            continue
+        name, image = role_image(candidate, role)
+        image_id = entry.get("image")
+        if not name or not image_id:
+            continue
+        if image_ids(docker, [image_id]):
+            run(  # NOSONAR(S4721) Fixed Docker CLI arguments built from recorded image IDs.
+                docker, "image", "tag", image_id, image, capture=True,
+            )
+            candidate["ids"][name] = image_id
+
+
 def materialize(api, candidate, targets, directory, spec):
     docker = api.docker_path()
+    root = directory.parent
     tag = "deploy-" + candidate["version"]
-    if not targets and not (directory.parent / "history.json").exists():
+    if not targets and not (root / "history.json").exists():
         api.check_storage(8)
     if targets:
         heavy = targets.intersection(build_plan.TREES)
         api.check_storage(30 if heavy else 18 if targets.intersection(build_plan.GROUPS["build-enterprise"]) else 3)
         output = directory / "knowledge-service.json"
-        build_plan.build(targets, candidate["refs"], tag, output)
+        try:
+            build_plan.build(targets, candidate["refs"], tag, output)
+        finally:
+            record_built_images(docker, root, candidate, tag, targets)
         if "deepanalyze-java" in targets:
             spec = output
     names = {}
@@ -301,8 +471,11 @@ def materialize(api, candidate, targets, directory, spec):
 def first_start(api, settings, commands, directory, release, spec):
     # Bootstrap needs live env files: WeKnora writes its service key during this step.
     staged = []
-    for index, (command, group) in enumerate(zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)):
+    groups = (platform_names(api, release), knowledge_names(api, release))
+    for index, (command, group) in enumerate(zip(commands, groups, strict=True)):
         services = {name: {"image": tag_for(release["ids"][name]), "pull_policy": "never"} for name in group}
+        if "openfga" in services:
+            services["authz-migrate"] = services["openfga"]
         if "da-engine" in services:
             local = directory / "knowledge-service.json"
             if spec != local:
@@ -315,9 +488,10 @@ def first_start(api, settings, commands, directory, release, spec):
     port = release.get("skillhub_port")
     if port:
         api.skillhub.prepare(api, settings / "enterprise/skillhub", api.read_project(staged[0], api.PLATFORM), port)
-    api.start(*staged, settings=settings, selected=release["ids"])
+    api.start(*staged, settings=settings, selected=release["ids"], backends=release_backends(api, release),
+              config_dir=settings)
     verify(api, release)
-    return [api.read_project(cmd, names) for cmd, names in zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)]
+    return [api.read_project(cmd, names) for cmd, names in zip(commands, groups, strict=True)]
 
 
 def recover(api, root, history, action, existing):
@@ -355,7 +529,8 @@ def deploy(api, settings, action):
             if port:
                 api.LOG.info("Private SkillHub: separate project on loopback port %s (preview only)", port)
             api.LOG.info("First installation: prepare configuration, build missing images and start %d services. "
-                         "Preview only; no credentials or files created.", len(api.PLATFORM + api.KNOWLEDGE))
+                         "Preview only; no credentials or files created.",
+                         sum(len(group) for group in api.managed_groups()))
             return
         execute(api, settings, root, action)
         return
@@ -369,6 +544,7 @@ def execute(api, settings, root, action):
     history = load(root / "history.json")
     current = history.get("current", {})
     docker = api.docker_path()
+    os.environ["DOCKER_DEFAULT_PLATFORM"] = os.getenv("DOCKER_DEFAULT_PLATFORM") or DEFAULT_PLATFORM
     existing = set(run(docker, "volume", "ls", "--format", "{{.Name}}", capture=True).stdout.decode().splitlines())
     if current:
         names = [os.getenv("KBS_ENTERPRISE_PROJECT", "jiuwenswarm-enterprise"), os.getenv("KBS_PROJECT", "kb-suite")]
@@ -377,11 +553,12 @@ def execute(api, settings, root, action):
             return
     elif action == "rollback":
         raise ValueError("No successful release to restore")
-    markers = ("prepared", "projects.json", "manager.ready", "dap.ready", "weknora.ready", "access.ready")
+    knowledge_ready = "authz.ready" if employee.authz_enabled() else "weknora.ready"
+    markers = ("prepared", "projects.json", "manager.ready", "dap.ready", knowledge_ready, "access.ready")
     if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
     first_install.prepare(settings)
-    app, knowledge = api.projects(settings)
+    app, knowledge = api.projects(settings, action=action)
     staged = load(root / "initial.json") if not current else {}
     recorded = current or staged
     adopting = not recorded and (root.parent / "access.ready").exists()
@@ -391,11 +568,13 @@ def execute(api, settings, root, action):
         if adopting:
             raise ValueError("Adopt the existing deployment before enabling private SkillHub")
     commands = (api.skillhub.connect(app, root.parent / "skillhub", port, action == "plan"), knowledge)
-    groups = (api.PLATFORM, api.KNOWLEDGE)
+    groups = api.managed_groups()
     configs = [api.read_project(command, names) for command, names in zip(commands, groups, strict=True)]
     api.check_networks(*configs)
+    if employee.authz_enabled():
+        api.check_authorization(*configs, employee.knowledge_backends())
     first_install.verify_installation(settings, *configs, existing)
-    refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG)
+    refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
     candidate = describe(api, configs, refs)
     if port:
         candidate["skillhub_port"] = port
@@ -411,6 +590,8 @@ def execute(api, settings, root, action):
         adopt(api, root, configs, candidate, running, existing, action)
         return
     spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    if not current and action != "plan":
+        reuse_built_images(docker, root, candidate)
     lookup = {image for name, image in candidate["images"].items() if current.get("images", {}).get(name) != image}
     local = image_ids(docker, lookup)
     targets = select(current, candidate, local, spec)
@@ -446,7 +627,7 @@ def apply(api, settings, root, current, candidate, targets, commands, configs, r
         save(root / "initial.json", candidate)
         finish_install(api, settings, root, commands, candidate)
         return
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+    snapshot(directory, configs, (platform_names(api, candidate), knowledge_names(api, candidate)), candidate, spec)
     switch(api, root, current, candidate, changed(current, candidate, running))
     api.LOG.info("WorkSwarm ready: %s", candidate["version"])
 
@@ -455,12 +636,13 @@ def finish_install(api, settings, root, commands, candidate):
     directory = root / candidate["version"]
     spec = directory / "knowledge-service.json"
     configs = first_start(api, settings, commands, directory, candidate, spec)
-    for group, config in zip((api.PLATFORM, api.KNOWLEDGE), configs, strict=True):
+    for group, config in zip((platform_names(api, candidate), knowledge_names(api, candidate)), configs, strict=True):
         for name in group:
-            candidate["config"][name] = signature(config["services"][name])
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+            candidate["config"][name] = signature(config["services"][name], config.get("configs"))
+    snapshot(directory, configs, (platform_names(api, candidate), knowledge_names(api, candidate)), candidate, spec)
     save(root / "history.json", {"current": candidate})
     (root / "initial.json").unlink(missing_ok=True)
+    build_cache_path(root).unlink(missing_ok=True)
     api.LOG.info("WorkSwarm ready: %s", candidate["version"])
 
 
@@ -489,7 +671,7 @@ def adopt(api, root, configs, record, running, existing, action):
     directory = root / record["version"]
     directory.mkdir(mode=0o700)
     pin(api.docker_path(), record["ids"])
-    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), record, api.DA_SPEC)
+    snapshot(directory, configs, (platform_names(api, record), knowledge_names(api, record)), record, api.DA_SPEC)
     activate(api, root, record, set())
     save(root / "history.json", {"current": record})
     api.LOG.info("Existing release verified: %s", record["version"])

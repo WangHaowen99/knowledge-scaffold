@@ -43,6 +43,7 @@ from typing import Any
 from ... import config
 from ...governance.telemetry import redact_endpoints
 from ..session_host import injection
+from . import project_guard
 from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
 from .jiuwen_progress import JiuwenProgressTracker, build_progress_rail, progress_scope
 
@@ -508,13 +509,19 @@ def _install_dispatch_brief_capture() -> None:
 
     original_invoke, original_stream = TaskTool.invoke, TaskTool.stream
 
+    def scoped(inputs):
+        brief = brief_of(inputs)
+        if not brief or not isinstance(inputs, dict) or brief.startswith(project_guard.SCOPE_NOTE):
+            return inputs
+        return {**inputs, "task_description": project_guard.turn_scope.get() + "\n" + brief}
+
     async def invoke(self, inputs, **kwargs):
         _DISPATCH_BRIEF.set(brief_of(inputs))
-        return await original_invoke(self, inputs, **kwargs)
+        return await original_invoke(self, scoped(inputs), **kwargs)
 
     async def stream(self, inputs, **kwargs):
         _DISPATCH_BRIEF.set(brief_of(inputs))
-        async for item in original_stream(self, inputs, **kwargs):
+        async for item in original_stream(self, scoped(inputs), **kwargs):
             yield item
 
     invoke.__wrapped__ = original_invoke  # type: ignore[attr-defined]
@@ -918,6 +925,7 @@ class JiuwenEngine(ObservableEngine):
     def __init__(self, ctx: EngineContext):
         install_log_redaction()
         self._ctx = ctx
+        self.source_note = None
         self.client: Any = None  # DeepAgent 实例（协议观察点：None = 未连接）
         self.resume_attempted = False
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -1370,6 +1378,8 @@ class JiuwenEngine(ObservableEngine):
         # SDK 只在 agent 第一次初始化的那个任务里设 cwd（ContextVar），之后每一轮都是新任务：不按轮设的话，
         # 工具解析相对路径时退回进程目录，读本体被沙箱以「越界」拒掉。值与 SDK 初始化时相同
         init_cwd(str(self._ctx.cwd), project_root=str(self._ctx.cwd), workspace=str(shadow_dir(self._ctx.project_id)))
+        history = self._ctx.load_history() if self._ctx.load_history else []
+        project_guard.turn_scope.set(self.source_note or project_guard.instructions(history, text))
         started = time.time()
         before = self._usage_snapshot()
         if self._progress_tracker is None:

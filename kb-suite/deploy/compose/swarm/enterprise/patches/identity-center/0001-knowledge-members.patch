@@ -1,12 +1,15 @@
 diff --git a/applications/manager/identity_center/src/identity_center/routers/register.py b/applications/manager/identity_center/src/identity_center/routers/register.py
-index eb5e8ab..5d75417 100644
+index eb5e8ab..73d6ff8 100644
 --- a/applications/manager/identity_center/src/identity_center/routers/register.py
 +++ b/applications/manager/identity_center/src/identity_center/routers/register.py
-@@ -7,10 +7,12 @@ from fastapi import APIRouter, FastAPI
+@@ -5,12 +5,14 @@
+-from fastapi import APIRouter, FastAPI
++from fastapi import APIRouter, Depends, FastAPI
+ 
  from identity_center.routers.auth_routers import auth_router
  from identity_center.routers.federation_routers import federation_router
  from identity_center.routers.iam_routers import org_router, user_router
-+from identity_center.routers.knowledge_members import router as knowledge_router
++from identity_center.routers.knowledge_members import router as knowledge_router, schedule_refresh
  
  
  def router_register(app: FastAPI) -> None:
@@ -15,24 +18,34 @@ index eb5e8ab..5d75417 100644
      v1.include_router(auth_router, prefix="/auth", tags=["Auth"])
      v1.include_router(
          federation_router,
+@@ -19,3 +21,4 @@ def router_register(app: FastAPI) -> None:
+-    v1.include_router(org_router, prefix="/orgs", tags=["Directory · Orgs"])
+-    v1.include_router(user_router, prefix="/users", tags=["Directory · Users"])
++    refresh = [Depends(schedule_refresh)]
++    v1.include_router(org_router, prefix="/orgs", tags=["Directory · Orgs"], dependencies=refresh)
++    v1.include_router(user_router, prefix="/users", tags=["Directory · Users"], dependencies=refresh)
+     app.include_router(v1)
 diff --git a/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
 new file mode 100644
-index 0000000..5114003
+index 0000000..4586910
 --- /dev/null
 +++ b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,125 @@
 +"""Internal read-only membership verification for the knowledge services."""
++import logging
 +import os
 +import secrets
 +from typing import Annotated
 +
-+from fastapi import APIRouter, Depends, HTTPException, Request, Response
++import httpx
++from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 +from openjiuwen_runtime.foundation.db.handler import DBHandler
 +from pydantic import BaseModel, ConfigDict, Field
 +
 +from identity_center.infrastructure.db import get_db_handler
 +from identity_center.infrastructure.utils import IDENTITY_ID_MAX_LENGTH, IDENTITY_ID_PATTERN_STR
 +from identity_center.models.identity_models import (
++    FEDERATED_IDENTITY_TABLE_DEF,
 +    IDENTITY_ORG_TABLE_DEF,
 +    IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
 +    IDENTITY_USER_TABLE_DEF,
@@ -61,10 +74,12 @@ index 0000000..5114003
 +
 +@router.post("/members", dependencies=[Depends(require_service)])
 +async def check_membership(
-+    body: MembershipQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)]
++    body: MembershipQuery, request: Request, response: Response,
++    handler: Annotated[DBHandler, Depends(get_db_handler)],
 +):
-+    """Return the active subset of the supplied IDs. No directory listing or profile data."""
++    """Only confirm requested active members and their display labels."""
 +    response.headers["Cache-Control"] = "no-store"
++    labels = request.headers.get("X-Knowledge-Member-Labels") == "1"
 +    if body.group_id == NO_ORG_GROUP_ID:
 +        return {"users": []}
 +    org = await handler.get(IDENTITY_ORG_TABLE_DEF.table_name, {"group_id": body.group_id})
@@ -79,23 +94,84 @@ index 0000000..5114003
 +        if rows:
 +            user = await handler.get(IDENTITY_USER_TABLE_DEF.table_name, {"user_id": uid})
 +            if getattr(user, "status", None) == "active":
-+                users.append({"user_id": uid, "status": "active"})
++                item = {"user_id": uid, "status": "active"}
++                if labels and getattr(user, "display_name", None) and await handler.list_records(
++                    FEDERATED_IDENTITY_TABLE_DEF.table_name, {"user_id": uid}, limit=1, offset=0,
++                ):
++                    item["display_name"] = user.display_name
++                users.append(item)
 +    return {"users": users}
++
++
++class DirectoryQuery(BaseModel):
++    model_config = ConfigDict(extra="forbid", strict=True)
++
++    offset: int = Field(ge=0, le=2_147_483_647)
++
++
++@router.post("/directory", dependencies=[Depends(require_service)])
++async def directory_page(
++    body: DirectoryQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)],
++):
++    """Return only active organization and user IDs. Inactive rows still advance the cursor."""
++    response.headers["Cache-Control"] = "no-store"
++    table = IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF.table_name
++    total = await handler.count_records(table, {})
++    rows = await handler.list_records(table, {}, limit=256, offset=body.offset, order_by="id")
++    members = []
++    if rows:
++        groups = await handler.list_records(
++            IDENTITY_ORG_TABLE_DEF.table_name,
++            {"group_id": list({row.group_id for row in rows}), "status": "active"}, limit=len(rows),
++        )
++        users = await handler.list_records(
++            IDENTITY_USER_TABLE_DEF.table_name,
++            {"user_id": list({row.user_id for row in rows}), "status": "active"}, limit=len(rows),
++        )
++        active_groups = {org.group_id for org in groups} - {NO_ORG_GROUP_ID}
++        active_users = {user.user_id for user in users}
++        members = [
++            {"group_id": row.group_id, "user_id": row.user_id} for row in rows
++            if row.group_id in active_groups and row.user_id in active_users
++        ]
++    return {"offset": body.offset, "scanned": len(rows), "total": total, "members": members}
++
++
++async def notify_authz():
++    key = os.getenv("IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY", "").strip()
++    target = os.getenv("IDENTITY_KNOWLEDGE_AUTHZ_URL", "").strip().rstrip("/")
++    if not key or not target:
++        return
++    try:
++        async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
++            response = await client.post(
++                f"{target}/enterprise/v1/directory/refresh", headers={"Authorization": f"Bearer {key}"},
++            )
++            response.raise_for_status()
++    except (httpx.HTTPError, httpx.InvalidURL):
++        logging.getLogger(__name__).warning("Directory notification failed, periodic sync will retry")
++
++
++def schedule_refresh(request: Request, tasks: BackgroundTasks):
++    """Run after a successful IAM mutation. One notification covers a batch import."""
++    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not request.url.path.endswith("/desktop-key"):
++        tasks.add_task(notify_authz)
 diff --git a/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
 new file mode 100644
-index 0000000..42b05ac
+index 0000000..c078031
 --- /dev/null
 +++ b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,106 @@
 +import os
 +from types import SimpleNamespace
 +from unittest import IsolatedAsyncioTestCase
 +from unittest.mock import patch
 +
 +from fastapi import FastAPI
-+from httpx import ASGITransport, AsyncClient
++from httpx import ASGITransport, AsyncClient, ReadTimeout
 +
 +from identity_center.infrastructure.db import get_db_handler
++from identity_center.routers.deps import require_admin
 +from identity_center.routers.register import router_register
 +
 +
@@ -112,8 +188,10 @@ index 0000000..42b05ac
 +class MembershipTest(IsolatedAsyncioTestCase):
 +    async def asyncSetUp(self):
 +        app = FastAPI()
++        self.app = app
 +        router_register(app)
 +        app.dependency_overrides[get_db_handler] = Directory
++        app.dependency_overrides[require_admin] = lambda: "operator_a"
 +        self.client = AsyncClient(transport=ASGITransport(app), base_url="https://example.org/")
 +        self.addAsyncCleanup(self.client.aclose)
 +        self.enterContext(patch.dict(os.environ, {"IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY": "fixture"}))
@@ -147,3 +225,46 @@ index 0000000..42b05ac
 +    async def test_candidate_limits(self):
 +        for users in ([], ["active"] * 129, ["bad/id"]):
 +            self.assertEqual((await self.query(users=users)).status_code, 422)
++
++
++    async def test_directory_only_emits_active_pairs_and_consumes_inactive_rows(self):
++        class Rows:
++            async def count_records(self, table, filters):
++                return 4
++
++            async def list_records(self, table, filters, limit, **kwargs):
++                if not filters:
++                    return [SimpleNamespace(group_id=g, user_id=u) for g, u in [
++                        ("north", "active"), ("north", "disabled"), ("closed", "active"), ("__none__", "active"),
++                    ]][kwargs["offset"]:]
++                if "group_id" in filters:
++                    return [SimpleNamespace(group_id="north"), SimpleNamespace(group_id="__none__")]
++                return [SimpleNamespace(user_id="active")]
++
++        path = "/v1/internal/knowledge/directory"
++        self.app.dependency_overrides[get_db_handler] = Rows
++        self.assertEqual((await self.client.post(path, json={"offset": 0})).status_code, 403)
++        headers = {"Authorization": "Bearer fixture"}
++        result = await self.client.post(path, json={"offset": 0}, headers=headers)
++        self.assertEqual(result.headers["cache-control"], "no-store")
++        self.assertEqual(result.json(), {"members": [{"group_id": "north", "user_id": "active"}],
++                                         "scanned": 4, "total": 4, "offset": 0})
++        self.assertNotIn(path, (await self.client.get("/openapi.json")).json()["paths"])
++
++    async def test_successful_membership_write_schedules_refresh(self):
++        with patch("identity_center.routers.knowledge_members.notify_authz") as notify, patch(
++            "identity_center.routers.iam_routers.UserService.set_orgs", return_value=["north"]
++        ):
++            response = await self.client.put("/v1/users/active/orgs", json={"group_ids": ["north"]})
++            self.assertEqual(response.status_code, 200)
++            notify.assert_awaited_once()
++            await self.client.put("/v1/users/active/orgs", json={"group_ids": "invalid"})
++            notify.assert_awaited_once()
++
++    async def test_notification_failure_does_not_fail_user_write(self):
++        with patch.dict(os.environ, {"IDENTITY_KNOWLEDGE_AUTHZ_URL": "https://example.org"}), patch(
++            "identity_center.routers.knowledge_members.httpx.AsyncClient.post", side_effect=ReadTimeout("timeout")
++        ) as send, patch("identity_center.routers.iam_routers.UserService.set_orgs", return_value=[]):
++            response = await self.client.put("/v1/users/active/orgs", json={"group_ids": []})
++            self.assertEqual(response.status_code, 200)
++            send.assert_awaited_once()

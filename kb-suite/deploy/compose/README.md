@@ -1,8 +1,39 @@
 # Docker Compose 部署（kb-suite）
 
+## 内置部署的认证与知识权限
+
+在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh` 或 `./kbsuite.sh up`，全新内置安装默认使用 Swarm 企业版自带认证（`local`），创建 `user1`，启动 DA 知识管线、OpenFGA、authz 和 authz-admin，网关使用 `KBGW_AUTHZ_MODE=enforce`，不启动 WeKnora 和 OJW。本地默认组织为 `workswarm`，空间为 `dap_default`，保留桌面端支持。
+
+两个开关互相独立，可放在子命令前后：
+
+| 设置 | 命令行 | 环境变量或 `deploy.env` | 默认值 |
+| --- | --- | --- | --- |
+| 认证 | `--auth local\|oauth2\|oauth2-demo`，也支持 `--auth=oauth2` | `KBS_AUTH_MODE` | `local` |
+| 知识权限 | `--authz` / `--no-authz` | `KBS_KNOWLEDGE_AUTHZ=on\|off` | `on` |
+
+命令行优先于环境变量，环境变量优先于 `$KBS_SECRETS_DIR/deploy.env`。旧变量 `KBS_LOGIN_MODE` 会报错，请改用 `KBS_AUTH_MODE`。
+
+| 组合 | 登录方式 | 知识服务 |
+| --- | --- | --- |
+| `./kbsuite.sh --no-authz` | 本地账号，初始化 `user1` | WeKnora + DA + OJW |
+| `./kbsuite.sh`（或加 `--authz`） | 本地账号，初始化 `user1` | DA + OpenFGA + authz + authz-admin |
+| `./kbsuite.sh --auth oauth2 --no-authz` | 外部 OAuth 2.0，使用 `oauth2_userinfo` | WeKnora + DA + OJW |
+| `./kbsuite.sh --auth oauth2`（或加 `--authz`） | 外部 OAuth 2.0，使用 `oauth2_userinfo` | DA + OpenFGA + authz + authz-admin |
+
+`oauth2-demo` 是 OAuth 2.0 的本机回环模拟 IdP 变体，只暴露 OAuth 2.0 连接（不显示 OIDC），默认开启知识权限栈，并与 Swarm 原生登录共存（`IDENTITY_FEDERATION_ONLY=false`，保留 `user1`，统一使用组织 `workswarm`）。工作台 `/auth` 同时提供本地账号表单和「使用 企业登录 · OAuth 2.0 登录」按钮，模拟 IdP 登录页也提供「使用 Swarm 原生账号登录」按钮可随时切回 `/auth`。同一配置目录支持在 `local` 与 `oauth2-demo` 之间原地切换，无需清空重建；无模型配置时可使用登录演示占位配置（此时聊天和文档向量化不可用）。模拟 IdP、工作台和管理台端口分别由 `KBS_DEMO_IDP_PORT`、`KBS_USER_PORT`、`KBS_MANAGER_PORT` 设置，需互不冲突。
+
+外部 OAuth 2.0（`oauth2`）首次配置可执行 `./kbsuite.sh configure-login`，交互终端中填写连接信息；非交互运行须提前提供 `$KBS_SECRETS_DIR/federation/connections.json`。未指定认证方式时，这个命令按 `oauth2` 检查；已选择 `oauth2-demo` 的目录沿用模拟认证。它不写模式锁。普通无参数启动不会询问登录方式。外部 `oauth2` 模式不生成 `USER_PASSWORD`，默认使用 `IDENTITY_FEDERATION_ONLY=true`；`local` 和 `oauth2-demo` 均保留本地 `user1` 账号密码。OAuth 的组织 ID 来自连接配置（`oauth2-demo` 默认 `workswarm`），Manager 和知识权限服务使用相同组织。
+
+首次 `up` 将认证和知识栈分别保存在 `enterprise/login-mode`、`enterprise/knowledge-mode`。以后未指定开关时沿用记录，同一目录允许在 `local` 与 `oauth2-demo` 之间原地切换，与外部 `oauth2` 或知识权限栈冲突的显式设置会报错。旧版安装没有锁文件时视为 `local`；若有 `authz.ready`，知识栈沿用 `on`，否则检测到 `prepared`、`projects.json`、`releases/history.json` 或 `weknora.ready` 时沿用 `off`，不会因新默认值而切换。只有没有安装痕迹和知识模式锁的全新安装才默认 `on`；原有本地安装可原地升级。切换到外部 `oauth2` 或更换知识权限栈请使用独立配置目录、项目名、端口和数据卷。`plan` 只预览，不写锁文件、凭据或演示配置。
+
+知识权限栈默认开启，使用 `KBGW_AUTHZ_MODE=enforce`，初始化当前组织和 `dap_default`，停用 WeKnora/OJW；权限关闭时管理页的 `/admin/authz/` 返回 404，Manager Web 无需解析未启动的权限服务。控制面镜像同时包含桌面、OAuth 和知识权限能力，按运行配置启用；保留 `desktop-https` 与桌面网关配置。
+
+以下外部部署包的 `enterprise-start.json` 和手动组件说明仍适用；外部包可单独挂载 OAuth 连接，不要求启用知识权限。内置部署无需为了开启权限手动设置 `knowledge_backends`。
+
+
 **企业版一键部署**：在本目录执行 `./kbsuite.sh`。新服务器不需要本地原生企业部署包或历史私有基础镜像。首次按提示输入 OpenAI 兼容的模型地址和密钥；无人值守时预设 `KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`。需提前安装 Docker、Compose、Buildx、Bash、Git、Python 3.11.4+、Node.js 22 和 npm，确保能访问源码仓、依赖源与镜像仓。
 
-全新构建前请确保 Docker 数据盘至少有 30 GiB 可用空间，并为依赖缓存预留余量。默认启动 10 项企业平台服务、3 个知识后端（DA 知识管线、WeKnora、OJW）及其依赖、知识网关和 DA、LF 引擎，共 24 项。用户端 `http://127.0.0.1:15199`，管理台 `http://127.0.0.1:15200`；初始密码在仓库外的 `$KBS_SECRETS_DIR/enterprise/enterprise.env`，默认配置目录为 `~/.config/kb-suite`。
+全新构建前请确保 Docker 数据盘至少有 30 GiB 可用空间，并为依赖缓存预留余量。全新安装默认启动企业平台、DA 知识管线、OpenFGA、authz、authz-admin、知识网关和 DA、LF 引擎。显式 `--no-authz` 时改为 WeKnora + DA + OJW；旧安装沿用已识别的模式。用户端 `http://127.0.0.1:15199`，管理台 `http://127.0.0.1:15200`；初始密码在仓库外的 `$KBS_SECRETS_DIR/enterprise/enterprise.env`，默认配置目录为 `~/.config/kb-suite`。
 
 内置企业版首次安装和日常更新共用一个命令。以后更新本仓代码时，进入 `kb-suite/deploy/compose`：
 
@@ -22,7 +53,7 @@ git pull --ff-only
 
 本机入口为 `http://localhost:5199`。知识库管理从「知识库」进入，问答从「任务」进入。
 
-准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。旧开发卷不会自动删除或挂载到企业版。
+准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。全新内置安装默认启动 WorkSwarm 与 DA 知识权限栈；`--no-authz` 或旧环境的 off 模式才启动 WeKnora、DA 和 OJW。选择旧版知识栈时，OJW 服务或适配器镜像缺失会自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。旧开发卷不会自动删除或挂载到企业版。
 
 企业版采用原生身份系统。以下旧可信层说明仅适用于已提供兼容单容器镜像的环境。`KBS_TRUST_MODE=on` 时，DA/LF 默认要求有效用户委托；委托缺失或失效会在引擎执行前拒绝。可在 `deploy.env` 显式设置 `DA_REQUIRE_DELEGATION`／`LF_REQUIRE_DELEGATION` 覆盖。知识库必选策略 `DA_REQUIRE_KB_SCOPE`／`LF_REQUIRE_KB_SCOPE` 默认 `false`，可对依赖知识库的部署开启；普通任务可不选库。文件上限 `DA_MAX_FILE_BYTES`／`LF_MAX_FILE_BYTES` 默认 `104857600`（100 MiB）。这些变量进入 Swarm 容器，修改后需重建包含新 Harness 的镜像并重新创建 Swarm 服务；仅修改文件不会改变已有运行进程。
 
@@ -37,7 +68,7 @@ git pull --ff-only
 | kbs-redis | `redis:7` | — | DA 的任务状态和 Todolist |
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
 | weknora-app 等 | `wechatopenai/weknora-*` | — | 独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
-| ojw-knora、ojw-adapter | `kb-suite/ojw-knora:dev`、`kb-suite/ojw-knora-adapter:dev` | — | 默认随平台启动的 OJW 知识后端，缺少镜像时自动从远程 `dev` 构建，见下文 |
+| ojw-knora、ojw-adapter | `kb-suite/ojw-knora:dev`、`kb-suite/ojw-knora-adapter:dev` | — | off 模式随平台启动的 OJW 知识后端，缺少镜像时自动从远程 `dev` 构建，见下文 |
 | dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | 默认知识后端（profile `da-platform`）：平台知识服务、数据库和 `dap-adapter`，企业版随 `up` 启动，见下文 |
 | kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
 | onto-hub 等 | `kb-suite/onto-hub:dev` 等 | 127.0.0.1:5191、5193 | profile `onto`：本体包智能体（建模、消费）和它们驱动的上游栈，`up-onto` 启动，见下文「本体包智能体」 |
@@ -98,7 +129,8 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 ./kbsuite.sh build-da         # 只构建 DA-java（见下）
 ./kbsuite.sh build-lf         # 只构建 Loop Forest 服务（要先 build-da，见下）
 ./kbsuite.sh build-dap        # 平台知识服务和它的数据库镜像（见下）
-./kbsuite.sh                  # 启动 WorkSwarm、WeKnora 和 OJW；缺少 OJW 镜像时自动构建
+./kbsuite.sh                  # 全新安装默认启动 WorkSwarm + DA + OpenFGA + 知识权限管理
+./kbsuite.sh --no-authz       # 新装可选择旧版 WeKnora + DA + OJW；已有环境须沿用原模式
 ./kbsuite.sh up               # 旧发布版首次生成 keys.env；有 DA 镜像时一并启动 da-engine
 ./kbsuite.sh status | logs <服务> | restart <服务> | down
 ```
@@ -116,18 +148,18 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：知识库管理插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。新建知识库时默认选中「DA 知识管线」，也可手动选择 WeKnora 或 OJW-Knora。若默认后端不可用或不支持创建，页面会选中第一个可用且支持创建的后端。直接调用创建接口时，省略 `backend` 表示使用默认后端，不自动转到其他后端。已有知识库仍按 `wk_`、`dap_`、`ojw_` 前缀路由。自定义清单须仅为一个后端设置 `default: true`，该后端不能同时设置 `optional: true`。未部署 DA 的旧版环境可在自定义清单中指定 WeKnora 为默认，并将 DA 设为可选。
+- **后端清单**：全新内置安装默认只登记启用权限的 DA。以下三后端说明适用于 off 模式：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。新建知识库时默认选中「DA 知识管线」，也可手动选择 WeKnora 或 OJW-Knora。若默认后端不可用或不支持创建，页面会选中第一个可用且支持创建的后端。直接调用创建接口时，省略 `backend` 表示使用默认后端，不自动转到其他后端。已有知识库仍按 `wk_`、`dap_`、`ojw_` 前缀路由。自定义清单须仅为一个后端设置 `default: true`，该后端不能同时设置 `optional: true`。未部署 DA 的旧版环境可在自定义清单中指定 WeKnora 为默认，并将 DA 设为可选。
 - **跨后端**：知识库页新建知识库时可以选后端；任务和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；后端设置页按其 `config_schema` 生成。
 
 ### WeKnora 后端（profile `weknora`）
 
-起一个独立的 WeKnora 实例，不接已在使用的 WeKnora 实例。`./kbsuite.sh up` 会一并启动并初始化它。如果要接入自己已有的 WeKnora（v0.9.x）并启用按终端用户的权限管理，见 [WeKnora 接入权限管理说明](../../service/weknora-adapter/docs/authz-integration.md)。镜像直接用 WeKnora 发布的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`），配置用镜像自带的那份，不读 WeKnora 源码。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
+以下说明适用于知识权限栈 off 模式。使用独立的 WeKnora 实例，不接已在使用的实例；新装选择 `./kbsuite.sh up --no-authz` 时会启动并初始化它。如果要接入自己已有的 WeKnora（v0.9.x）并启用按终端用户的权限管理，见 [WeKnora 接入权限管理说明](../../service/weknora-adapter/docs/authz-integration.md)。镜像直接用 WeKnora 发布的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`），配置用镜像自带的那份，不读 WeKnora 源码。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
 
 ```bash
 ./kbsuite.sh build-gateway    # gateway 和两个适配服务
-./kbsuite.sh up-weknora       # 只启动或重新初始化 WeKnora（up 已包含）
+./kbsuite.sh up-weknora       # 只启动或重新初始化 WeKnora（off 模式的 up 已包含）
 ```
 
 初始化只通过 HTTP 完成（`weknora/bootstrap.py`）：注册一个管理员（`kbgw-owner@example.com`），建一把 full-access 的 API key，注册对话模型 `qwen-plus` 和向量模型 `text-embedding-v4`（1024 维），然后关闭自助注册。可以重复执行，已有的值会保留。重置了 WeKnora 的数据卷时，先删掉 `weknora.env` 再执行：里面的密码、API key、模型 id 和关闭注册的开关都属于旧实例。
@@ -191,7 +223,7 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 OJW-Knora 经 `ojw-knora-adapter` 接成后端「OJW-Knora」，ID 前缀 `ojw_`，随无参数启动或 `up` 自动启动。镜像从远程仓库 `https://gitcode.com/rt77789/ojw-knora.git` 的 `dev` 分支构建，数据（SQLite 和文件）放在 `ojw-data` 卷里。
 
 ```bash
-./kbsuite.sh                                                # 随平台启动 OJW，镜像缺失时自动拉取远程 dev 构建
+./kbsuite.sh --no-authz                                     # 新装选择旧版知识栈并启动 OJW，缺少镜像时构建
 ./kbsuite.sh build-ojw                                       # 主动拉取远程 dev 并重建 OJW 和适配服务
 ./kbsuite.sh up-ojw                                          # 单独启动 OJW、适配服务并重建 gateway
 ```
@@ -585,3 +617,11 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 - 每次团队工具调用都多一轮 DA 的确认续跑（约 3 秒）；每个 DA 任务开始时重连一次团队 MCP（几十毫秒）。
 - 停止后，正在进行的那一次模型调用会跑完（几秒），这期间下一轮会收到 `ENGINE_BUSY`，provider 在没有输出时自动重试。
 - 页面会话的 checkpoint 存在插件进程的内存里，Swarm 重启后没法走 resume。不过 DA 的会话 id 是从页面会话 id 推出来的，只要 DA 那边还留着上下文，就会接着用；对话的转录另存在工作区卷里，历史列表不受影响。
+
+## 预置 MCP 用户身份委托
+
+Manager 的远程预置 MCP 模板可开启「向 MCP 传递用户身份」，默认关闭。接收方标识留空时使用 MCP 名称，下游从 `X-Delegation-Token` 验签并读取平台 `sub`。静态请求头与服务端 TLS 设置保留，企业访问令牌不转发。旧员工令牌开关和列表标记已隐藏，已有配置值保持。
+
+从 Compose 目录运行 `./kbsuite.sh trust-jwks [输出文件]` 可导出运行中企业栈的公钥；不给文件时打印到标准输出，文件已存在时拒绝覆盖，栈未启动时明确报错。下游也可读取 `https://work.example.org/.well-known/jwks.json`，执行代理 `/trust/v1/*` 仍不对外开放。接入步骤、验签代码和密钥更换处理见 [MCP 用户身份委托接入](swarm/enterprise/mcp-delegated-identity.md)。本功能不依赖 OAuth handoff。
+
+`handoff_access_token` 默认改为 `false`，省略该字段的已有配置也会关闭企业 access token 交接；显式配置 `true` 仍生效。需要员工令牌转发或让动态令牌网关收到企业令牌时，请在 `connections.json` 的对应连接中显式写入 `"handoff_access_token": true`。

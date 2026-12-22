@@ -1,7 +1,7 @@
 // 启用、更新的流程与弹窗（插件中心、插件详情共用）：
 // 启用：PL-03 兼容检查 → 启用弹窗（检查、会带来什么、界面、生效时机）→ PL-06；
 // 更新：PL-03 → 不通过弹「暂时不能更新」；纯数据包弹「更新 x → y」；其余直接 PL-07。
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
@@ -55,12 +55,12 @@ function EnableDialog({ dlg, projectName, busy, onOk, onClose }) {
       open
       onClose={onClose}
       icon="puzzle"
-      title={`启用到「${projectName || '本项目'}」`}
+      title={`启用到「${projectName}」`}
       w={560}
       foot={(
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" icon="check" disabled={!compat?.ok || busy} onClick={onOk}>启用</Button>
+          <Button kind="primary" icon="check" disabled={!compat?.ok || busy || !dlg.projectId} onClick={onOk}>启用</Button>
         </>
       )}
     >
@@ -93,7 +93,7 @@ function ConfirmUpdateDialog({ dlg, busy, onOk, onClose }) {
       onClose={onClose}
       icon="refresh"
       title={`更新 ${p.name} ${from} → ${to}`}
-      sub={`${PACK_CATEGORIES[p.category]?.[0] || ''} · ${compat.effective === 'immediate' ? '现读即生效' : '下一条消息生效'}`}
+      sub={`项目「${dlg.projectName}」 · ${PACK_CATEGORIES[p.category]?.[0] || ''} · ${compat.effective === 'immediate' ? '现读即生效' : '下一条消息生效'}`}
       w={560}
       foot={(
         <>
@@ -138,66 +138,85 @@ export function usePackActions({ projectId, projectName, onChanged }) {
   const { api } = useApp();
   const [dlg, setDlg] = useState(null);
   const [busy, setBusy] = useState(null);
-  const close = () => setDlg(null);
+  const projectRef = useRef(projectId);
+  const requestRef = useRef(0);
+  const busyRef = useRef(0);
+  projectRef.current = projectId;
+  const close = () => { requestRef.current += 1; setDlg(null); };
+  useEffect(() => { close(); busyRef.current += 1; setBusy(null); }, [projectId]);
+  const startBusy = (packName) => { const token = ++busyRef.current; setBusy(packName); return token; };
+  const endBusy = (token) => { if (busyRef.current === token) setBusy(null); };
 
-  const compatOf = (p, version) => api.packCompatibility(p.name, version, { project_id: projectId });
-  const failed = (e, p, to) => {
+  const compatOf = (p, version, target) => api.packCompatibility(p.name, version, { project_id: target });
+  const failed = (e, p, to, target, request) => {
     if (e?.code === 'pack_incompatible' && e.details?.checks) {
-      setDlg({ kind: 'blocked', pack: p, to, compat: { ok: false, checks: e.details.checks, blocked_reason: null } });
-    } else toast(errorText(e), 'alert');
+      if (projectRef.current === target && requestRef.current === request) setDlg({ kind: 'blocked', pack: p, projectId: target, to, compat: { ok: false, checks: e.details.checks, blocked_reason: null } });
+    } else if (projectRef.current === target && requestRef.current === request) toast(errorText(e), 'alert');
   };
 
   async function enable(p) {
     if (!projectId) { toast('先选一个项目', 'info'); return; }
-    setDlg({ kind: 'enable', pack: p, compat: null, error: null });
+    const target = projectId;
+    const request = ++requestRef.current;
+    setDlg({ kind: 'enable', pack: p, projectId: target, projectName, compat: null, error: null });
     try {
-      const compat = await compatOf(p, p.latest || p.version);
-      setDlg((d) => (d?.kind === 'enable' && d.pack.name === p.name ? { ...d, compat } : d));
+      const compat = await compatOf(p, p.latest || p.version, target);
+      setDlg((d) => (d?.kind === 'enable' && d.pack.name === p.name && d.projectId === target && projectRef.current === target && requestRef.current === request ? { ...d, compat } : d));
     } catch (e) {
-      setDlg((d) => (d?.kind === 'enable' && d.pack.name === p.name ? { ...d, error: errorText(e) } : d));
+      setDlg((d) => (d?.kind === 'enable' && d.pack.name === p.name && d.projectId === target && projectRef.current === target && requestRef.current === request ? { ...d, error: errorText(e) } : d));
     }
   }
   async function confirmEnable() {
+    if (!dlg?.projectId || dlg.projectId !== projectRef.current || !dlg.compat?.ok) return;
     const p = dlg.pack;
-    setBusy(p.name);
+    const target = dlg.projectId;
+    const targetName = dlg.projectName;
+    const request = ++requestRef.current;
+    const busyToken = startBusy(p.name);
     try {
-      const res = await api.enablePack(projectId, { name: p.name, version: p.latest || p.version });
-      toast(enableToast(p, res), 'check');
-      close();
-      onChanged?.();
+      const res = await api.enablePack(target, { name: p.name, version: p.latest || p.version });
+      toast(enableToast(p, res, targetName), 'check');
+      if (projectRef.current === target && requestRef.current === request) close();
+      onChanged?.({ projectId: target, projectName: targetName, packLabel: p.label });
     } catch (e) {
-      if (e?.code === 'pack_incompatible' && e.details?.checks) setDlg((d) => ({ ...d, compat: { ...(d.compat || {}), ok: false, checks: e.details.checks } }));
-      else toast(errorText(e), 'alert');
-    } finally { setBusy(null); }
+      if (e?.code === 'pack_incompatible' && e.details?.checks) setDlg((d) => (d?.kind === 'enable' && d.projectId === target && projectRef.current === target && requestRef.current === request ? { ...d, compat: { ...(d.compat || {}), ok: false, checks: e.details.checks } } : d));
+      else if (projectRef.current === target && requestRef.current === request) toast(errorText(e), 'alert');
+    } finally { endBusy(busyToken); }
   }
 
-  async function upgrade(p, to, { viaDialog = false, effective } = {}) {
-    setBusy(p.name);
+  async function upgrade(p, to, target, targetName, { viaDialog = false, effective } = {}) {
+    if (!target || projectRef.current !== target) return;
+    const request = ++requestRef.current;
+    const busyToken = startBusy(p.name);
     try {
-      const res = await api.upgradePack(projectId, p.name, effective ? { to_version: to, effective } : { to_version: to });
-      toast(effective === 'next_autobuild' ? `已排好：下次自主构建时启用${p.label} ${to}` : updateToast(p, to, res, viaDialog), 'refresh');
-      close();
-      onChanged?.();
-    } catch (e) { failed(e, p, to); } finally { setBusy(null); }
+      const res = await api.upgradePack(target, p.name, effective ? { to_version: to, effective } : { to_version: to });
+      toast(`项目「${targetName}」：${effective === 'next_autobuild' ? `已排好，下次自主构建时启用${p.label} ${to}` : updateToast(p, to, res, viaDialog)}`, 'refresh');
+      if (projectRef.current === target && requestRef.current === request) close();
+      onChanged?.(null, target);
+    } catch (e) { failed(e, p, to, target, request); } finally { endBusy(busyToken); }
   }
 
   async function update(p, { effective } = {}) {
     if (!projectId) { toast('先选一个项目', 'info'); return; }
+    const target = projectId;
+    const targetName = projectName;
     const to = p.latest;
-    setBusy(p.name);
+    const request = ++requestRef.current;
+    const busyToken = startBusy(p.name);
     let compat;
     try {
-      compat = await compatOf(p, to);
+      compat = await compatOf(p, to, target);
     } catch (e) {
-      toast(errorText(e), 'alert');
-      setBusy(null);
+      if (projectRef.current === target && requestRef.current === request) toast(errorText(e), 'alert');
+      endBusy(busyToken);
       return;
     }
-    setBusy(null);
+    endBusy(busyToken);
+    if (projectRef.current !== target || requestRef.current !== request) return;
     const route = updateRoute(p, compat);
-    if (route === 'blocked') setDlg({ kind: 'blocked', pack: p, compat, to });
-    else if (route === 'confirm' && !effective) setDlg({ kind: 'confirm', pack: p, compat, to });
-    else await upgrade(p, to, { effective });
+    if (route === 'blocked') setDlg({ kind: 'blocked', pack: p, projectId: target, projectName: targetName, compat, to });
+    else if (route === 'confirm' && !effective) setDlg({ kind: 'confirm', pack: p, projectId: target, projectName: targetName, compat, to });
+    else await upgrade(p, to, target, targetName, { effective });
   }
 
   const act = (action, p, opts) => {
@@ -207,8 +226,8 @@ export function usePackActions({ projectId, projectName, onChanged }) {
   };
 
   let dialogs = null;
-  if (dlg?.kind === 'enable') dialogs = <EnableDialog dlg={dlg} projectName={projectName} busy={!!busy} onOk={confirmEnable} onClose={close} />;
-  else if (dlg?.kind === 'confirm') dialogs = <ConfirmUpdateDialog dlg={dlg} busy={!!busy} onOk={() => upgrade(dlg.pack, dlg.to, { viaDialog: true })} onClose={close} />;
-  else if (dlg?.kind === 'blocked') dialogs = <BlockedDialog dlg={dlg} onClose={close} />;
+  if (dlg?.kind === 'enable' && dlg.projectId === projectId) dialogs = <EnableDialog dlg={dlg} projectName={dlg.projectName} busy={!!busy} onOk={confirmEnable} onClose={close} />;
+  else if (dlg?.kind === 'confirm' && dlg.projectId === projectId) dialogs = <ConfirmUpdateDialog dlg={dlg} busy={!!busy} onOk={() => upgrade(dlg.pack, dlg.to, dlg.projectId, dlg.projectName, { viaDialog: true })} onClose={close} />;
+  else if (dlg?.kind === 'blocked' && dlg.projectId === projectId) dialogs = <BlockedDialog dlg={dlg} onClose={close} />;
   return { act, busy, dialogs };
 }

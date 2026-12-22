@@ -1,6 +1,6 @@
 import { Button, ConfigProvider, Input, Modal, Select } from 'antd';
 import { ACTIONS, toggleAction } from './access.js';
-import { BACKEND } from './management.js';
+import { spaceLabel } from './management.js';
 import Icon from './Icon.jsx';
 
 export function Theme({ children }) {
@@ -120,8 +120,8 @@ export function Search({ label, value, onChange }) {
 }
 
 export function SpacePicker({ spaces, space, names, onChange, busy, allowAll = false, multiple }) {
-  const options = spaces.map((s) => ({ value: s.space_id, label: names.space(s.space_id)
-    + (s.backend_id !== 'dap' ? ' · ' + BACKEND[s.backend_id] : '') }));
+  const showBackend = spaces.some((s) => s.backend_id !== 'dap');
+  const options = spaces.map((s) => ({ value: s.space_id, label: spaceLabel(s, names, showBackend) }));
   if (allowAll && spaces.length) options.unshift({ value: '', label: '全部知识空间' });
   return <Select size="large" className="space-picker" aria-label="切换知识空间" showSearch
     prefix={<Icon name="FolderClosed" />} optionFilterProp="label" disabled={busy || !spaces.length}

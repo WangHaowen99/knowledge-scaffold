@@ -1,0 +1,23 @@
+--- a/jiuwenswarm/channels/web/enterprise_backend.py
++++ b/jiuwenswarm/channels/web/enterprise_backend.py
+@@ -415,6 +415,11 @@
+     from jiuwenswarm.channels.web.enterprise_kb_suite import register as register_knowledge
+     register_knowledge(console, knowledge_identity, knowledge_gateway_call)
+ 
++    from jiuwenswarm.channels.web.desktop_api import register as register_desktop
++    register_desktop(app, cfg.identity, knowledge_identity,
++                     lambda target: _gateway_origin(target.gateway_ws or cfg.default_ws),
++                     websocket_enabled=gateway_link is None)
++
+     @console.api_route("/{path:path}", methods=_METHODS)
+     async def manager_workflow(request: Request, path: str):
+         if (
+@@ -492,6 +497,7 @@
+                     for task in tasks:
+                         task.cancel()
+                     await asyncio.gather(*tasks, return_exceptions=True)
+-                    await websocket.close()
++                    if websocket.client_state.name != "DISCONNECTED":
++                        await websocket.close()
+         except (HTTPException, WebSocketException, OSError, WebSocketDisconnect):
+             if websocket.application_state.name == "CONNECTING":

@@ -63,8 +63,38 @@ def test_bundle_selects_both_projects_and_uses_shipped_overlays(tmp_path, monkey
     assert {"ojw", "da-platform", "weknora"}.issubset(kb)
 
 
+def test_status_and_plan_never_rotate_certificates(tmp_path, monkeypatch):
+    monkeypatch.setattr(launcher, "compose_command", lambda: ["docker", "compose"])
+    deploy = tmp_path / "enterprise" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "compose.yaml").touch()
+    (deploy / "enterprise.env").write_text("IDENTITY_DESKTOP_SERVER_ORIGIN=https://192.0.2.10\n")
+    for name in ("keys.env", "secrets.env", "gateway.env", "weknora.env", "da-platform.env"):
+        (tmp_path / name).touch()
+    state = tmp_path / "desktop-https"
+    for action in ("plan", "status", "logs", "restart", "stop"):
+        launcher.projects(tmp_path, action=action)
+        assert not state.exists()
+    state.mkdir()
+    overlay = state / "compose.https.json"
+    overlay.write_text('{"services":{}}')
+    ports_overlay = state / "compose.desktop-ports.yaml"
+    ports_overlay.write_text("services:\n  user-web:\n    ports: !reset []\n")
+    for action in ("plan", "status"):
+        app, _ = launcher.projects(tmp_path, action=action)
+        assert Path(app[-1]) == overlay
+        assert Path(app[-3]) == ports_overlay
+    assert overlay.read_text() == '{"services":{}}'
+    # Clearing IDENTITY_DESKTOP_SERVER_ORIGIN removes stale overlays on up
+    (deploy / "enterprise.env").write_text("")
+    app, _ = launcher.projects(tmp_path, action="up")
+    assert not overlay.exists() and not ports_overlay.exists()
+    assert str(overlay) not in app
+
+
 def config(services, project, alias, remote):
-    return {"name": project, "services": {name: {"image": "example/" + name + ":pinned"} for name in services}, "networks": {
+    images = {name: {"image": f"example/{name}:pinned"} for name in services}
+    return {"name": project, "services": images, "networks": {
         "default": {"name": project}, alias: {"name": remote, "external": True}}}
 
 
@@ -167,6 +197,8 @@ def test_missing_image_after_build_does_not_start_partial_stack(setup):
 
 @pytest.fixture
 def fresh(tmp_path, monkeypatch):
+    # Explicit legacy mode keeps these WeKnora initialization regressions meaningful.
+    monkeypatch.setenv("KBS_KNOWLEDGE_AUTHZ", "off")
     import secrets
     monkeypatch.setenv("KBS_LLM_BASE_URL", "https://example.org/v1")
     monkeypatch.setenv("KBS_LLM_API_KEY", secrets.token_urlsafe())
@@ -383,7 +415,8 @@ def test_manager_retry_keeps_credentials_in_their_own_phase(fresh, monkeypatch, 
         payload = json.loads(data)
         phases.append(payload["phase"])
         if "identity" in args:
-            assert capture and payload == {"phase": "identity", "password": password}
+            assert capture and payload == {"phase": "identity", "password": password,
+                                          "organization_id": "workswarm", "local_user": True}
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
         assert "manager" in args and "password" not in payload
         assert payload["access_token"] == token and payload["key"] == model["KBS_LLM_API_KEY"]
@@ -407,3 +440,96 @@ def test_missing_service_image_cannot_qualify_the_bundle():
     services = {name: {"image": "example/agent:pinned"} for name in images.SERVICES}
     services["manager"] = {}
     assert not images.inspect_images("docker", Mock(side_effect=AssertionError), services)
+
+
+def test_shared_listener_is_checked_before_workspace_access(setup, monkeypatch):
+    app, _, calls = setup
+    services = app["services"]
+    services["user-web"].pop("ports")
+    services["identity"]["environment"] = {"IDENTITY_DESKTOP_SERVER_ORIGIN": "https://service.example.net:5399"}
+    services["desktop-https"] = {"image": "nginx:1.27-alpine",
+                                 "ports": [{"host_ip": "0.0.0.0", "published": "5399"}]}
+    monkeypatch.setattr(launcher.desktop_tls, "wait_for_services", lambda *_: calls.append(("gateway-probe",)))
+
+    def record_http_probe(*args, **kwargs):
+        calls.append(("http-probe",))
+
+    launcher.wait_http.side_effect = record_http_probe
+    start()
+    stages = [cmd[-1] for cmd in calls if "--no-deps" in cmd or cmd[-1].endswith("-probe")]
+    assert stages == ["identity", "user-web", "desktop-https", "gateway-probe", "http-probe"]
+    assert launcher.wait_http.call_args.args[:2] == ("http://127.0.0.1:5399", "http://127.0.0.1:8002")
+
+
+def test_disabling_desktop_origin_stops_gateway_and_reconciles_external_services(setup):
+    _, _, calls = setup
+    start(desktop_cleared=True)
+    reconciled = [cmd[-1] for cmd in calls if "--no-deps" in cmd]
+    assert reconciled == ["identity", "user-web"]
+    assert any(cmd[:2] == ("docker", "stop") for cmd in calls)
+
+
+LINKED = {"networks": {"default": {}, "skillhub": {"name": "demo-skills_link"}}}
+
+
+@pytest.mark.parametrize("organization, local_user", [("workswarm", True), ("example-org", False)])
+def test_hub_sources_are_offered_once_and_only_with_the_managed_gallery(
+        fresh, monkeypatch, organization, local_user):
+    import secrets
+    provision = launcher.provision
+    # Repeat the installation's organization and local-user choice, or the identity phase would add user1.
+    monkeypatch.setattr(provision, "organization", lambda settings: organization)
+    monkeypatch.setattr(provision.employee, "local_user_enabled", lambda: local_user)
+    password = launcher.first_install.values(fresh / "enterprise/enterprise.env")["ADMIN_PASSWORD"]
+    token = secrets.token_urlsafe()
+    phases = []
+
+    def runner(*args, data=None, capture=False):
+        assert password not in str(args) and token not in str(args)
+        payload = json.loads(data)
+        phases.append(payload["phase"])
+        if payload["phase"] == "identity":
+            assert (payload["organization_id"], payload["local_user"]) == (organization, local_user)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
+        assert "manager" in args
+        assert payload == {"phase": "sources", "kinds": ["skill", "connector"], "access_token": token}
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(provision, "run", runner)
+    log = Mock()
+    provision.connect_hub_sources(["compose"], fresh, {"networks": {"default": {}}}, log)
+    assert phases == []
+    for _ in range(2):
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
+    assert phases == ["identity", "sources"]
+    for marker in ("skill-source.ready", "connector-source.ready"):
+        assert (fresh / "enterprise" / marker).read_text(encoding="utf-8") == "1\n"
+    log.warning.assert_not_called()
+
+
+def test_upgrade_offers_only_the_new_connector_source(fresh, monkeypatch):
+    provision = launcher.provision
+    # The administrator may have removed the skill source since the first installation; leave that choice alone.
+    (fresh / "enterprise/skill-source.ready").write_text("1\n", encoding="utf-8")
+    monkeypatch.setattr(provision, "_admin_token", Mock(return_value="example-token"))
+    monkeypatch.setattr(provision, "run", Mock())
+    provision.connect_hub_sources(["compose"], fresh, LINKED, Mock())
+    payload = json.loads(provision.run.call_args.kwargs["data"])
+    assert payload["kinds"] == ["connector"]
+    assert (fresh / "enterprise/connector-source.ready").read_text(encoding="utf-8") == "1\n"
+
+
+def test_hub_source_failure_blocks_first_install_but_existing_install_tries_once(fresh, monkeypatch):
+    provision = launcher.provision
+    monkeypatch.setattr(provision, "run", Mock(side_effect=subprocess.CalledProcessError(1, "identity")))
+    markers = [fresh / "enterprise" / name for name in ("skill-source.ready", "connector-source.ready")]
+    log = Mock()
+    with pytest.raises(subprocess.CalledProcessError):
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
+    assert not any(marker.exists() for marker in markers)
+    (fresh / "enterprise/access.ready").write_text("1\n", encoding="utf-8")
+    for _ in range(2):
+        provision.connect_hub_sources(["compose"], fresh, LINKED, log)
+    assert provision.run.call_count == 2
+    assert [marker.read_text(encoding="utf-8") for marker in markers] == ["manual\n", "manual\n"]
+    log.warning.assert_called_once()

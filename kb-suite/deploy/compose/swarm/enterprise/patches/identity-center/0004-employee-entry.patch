@@ -1,0 +1,88 @@
+diff --git a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+index e768a05..234e0e4 100644
+--- a/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
++++ b/applications/manager/identity_center/src/identity_center/core/federation/login_service.py
+@@ -42,7 +42,7 @@ from .connections import (
+ )
+ from .contracts import FederationTokenResult
+ from .oidc_provider import ValidatedOidcCallback
+-from .oauth_userinfo import UserInfoCallback
++from .oauth_userinfo import UserInfoCallback, UserInfoConfig
+ from .store import IdentityCenterFederatedIdentityStore
+ 
+ 
+@@ -113,6 +113,20 @@ class IdentityFederationService:
+     def connections(self) -> tuple[FederationConnection, ...]:
+         return tuple(item.connection for item in self._connections.values())
+ 
++    @property
++    def employee_oauth(self) -> UserInfoConfig | None:
++        """Direct navigation applies only to a single employee OAuth provider."""
++        if not self.federation_only:
++            return None
++        entries = [item for key, item in self._connections.items() if self.surface(key) == "user"]
++        if len(entries) == 1 and entries[0].provider_type == "oauth2_userinfo":
++            return entries[0].options
++        return None
++
++    @property
++    def sign_out_cookie(self) -> str:
++        return self.browser_cookie_name + "_sign_out"
++
+     @property
+     def demo_enabled(self) -> bool:
+         return bool(self._settings.federation_demo_enabled)
+diff --git a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+index f9e33e2..1c8578d 100644
+--- a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
++++ b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
+@@ -109,8 +109,18 @@ async def refresh(
+ 
+ 
+ @auth_router.post("/logout")
+-async def logout(body: LogoutBody, handler: _Handler):
++async def logout(body: LogoutBody, handler: _Handler, request: Request, response: Response):
+     await IdentityAuthService(handler).logout(body.refresh_token)
++    if login_surface(request) == "user":
++        service = request.app.state.federation_service
++        employee = service.employee_oauth
++        if employee and employee.logout_endpoint:
++            # The workbench signs out with fetch. Finish SSO on the next browser navigation.
++            response.set_cookie(
++                service.sign_out_cookie, "1", max_age=120, httponly=True,
++                secure=service.secure_browser_cookie, samesite="lax", path=service.browser_cookie_path,
++            )
++            response.headers["Cache-Control"] = "no-store"
+     return {"ok": True}
+ 
+ 
+diff --git a/applications/manager/identity_center/src/identity_center/routers/federation_routers.py b/applications/manager/identity_center/src/identity_center/routers/federation_routers.py
+index ea0e72c..cdfc213 100644
+--- a/applications/manager/identity_center/src/identity_center/routers/federation_routers.py
++++ b/applications/manager/identity_center/src/identity_center/routers/federation_routers.py
+@@ -154,6 +154,25 @@ async def refresh_handoff(
+         ) from exc
+ 
+ 
++@federation_router.get("/employee-entry")
++async def employee_entry(request: Request, service: _Service):
++    """Choose the single configured employee connection without rendering a login form."""
++    if login_surface(request) != "user" or not service.federation_only:
++        raise HTTPException(status_code=404, detail="employee login unavailable")
++    employee = service.employee_oauth
++    if not employee:
++        return RedirectResponse("/auth?federation_choices=1", status_code=303, headers=_PRIVATE_HEADERS)
++    logout_url = employee.logout_url()
++    if logout_url and request.cookies.get(service.sign_out_cookie) == "1":
++        response = RedirectResponse(logout_url, status_code=303, headers=_PRIVATE_HEADERS)
++        response.delete_cookie(
++            service.sign_out_cookie, path=service.browser_cookie_path,
++            secure=service.secure_browser_cookie, httponly=True, samesite="lax",
++        )
++        return response
++    return await begin_login(employee.connection_id, request, service, return_to=None, surface="user")
++
++
+ @federation_router.get("/{connection_id}/login")
+ async def begin_login(
+     connection_id: str,

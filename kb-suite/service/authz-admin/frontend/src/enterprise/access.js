@@ -1,4 +1,4 @@
-import { canManageOrganization, groupMembers } from './management.js';
+import { canManageOrganization, groupMembers, isManagedBackend } from './management.js';
 
 export const ACTIONS = {
   read: ['阅读与检索', '查看内容、搜索和引用'],
@@ -41,12 +41,12 @@ export function roleBody(draft, original, copy = false) {
 }
 
 export function libraryAssignments(data, library) {
-  if (library.backend_id !== 'dap') return [];
+  if (!isManagedBackend(library.backend_id)) return [];
   return data.assignments.filter((a) => a.kb_id === library.kb_id && a.actions.length);
 }
 
 export function assignmentTargets(data, library, assignments, names) {
-  if (data.directory_warning || library.backend_id !== 'dap') return [];
+  if (data.directory_warning || !isManagedBackend(library.backend_id)) return [];
   const assigned = new Set(assignments.filter((a) => a.source === 'admin')
     .map((a) => a.subject_type + ':' + a.subject_id));
   const targets = [];

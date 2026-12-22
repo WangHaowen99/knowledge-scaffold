@@ -158,7 +158,7 @@ export function createApi(client) {
     studioEntryEvidence: (id, entryId) => client.get(`${P(id)}/studio/entries/${enc(entryId)}/evidence`), // ST-06
     studioDraft: (id, entryId) => client.get(`${P(id)}/studio/entries/${enc(entryId)}/draft`), // ST-07
     saveStudioDraft: (id, entryId, body) => client.put(`${P(id)}/studio/entries/${enc(entryId)}/draft`, body), // ST-07
-    discardStudioDraft: (id, entryId) => client.del(`${P(id)}/studio/entries/${enc(entryId)}/draft`), // ST-07
+    discardStudioDraft: (id, entryId, body) => client.del(`${P(id)}/studio/entries/${enc(entryId)}/draft`, body), // ST-07
     submitStudioEntry: (id, entryId, body) => client.post(`${P(id)}/studio/entries/${enc(entryId)}/submit`, body || {}), // ST-08
     createStudioEntry: (id, body) => client.post(`${P(id)}/studio/entries`, body), // ST-09
     deleteStudioEntry: (id, entryId, base_revision) => client.del(`${P(id)}/studio/entries/${enc(entryId)}`, { base_revision }), // ST-10

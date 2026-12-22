@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import shutil
 import time
 from typing import Any, Awaitable, Callable
@@ -26,7 +27,7 @@ from . import __version__, legacy_images, mapping, models_settings
 from .authz_admin import AdminWeKnora, authz_admin_router
 from .authz_sync.runner import background_sync
 from .chunk_stats import ChunkStats
-from .client import TenantWeKnora, UpstreamError, WeKnora, get_settings
+from .client import TenantWeKnora, UpstreamError, WeKnora, get_settings, is_model_failure
 from .media import TRANSCRIPT_SUFFIX, Media, is_media
 from .mineru import Mineru, Store, allowed_hosts
 from .deletions import Deletions
@@ -255,57 +256,80 @@ def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
+_GENERIC_ERROR = re.compile(
+    r"(?:(?:batch|document) )?(?:index(?:ing)?|pars(?:e|ing)|embed(?:ding)?|chunk(?:ing)?|summary) failed"
+    r"|(?:文档|批量)?(?:解析|索引|向量化|嵌入|分块|摘要|生成摘要)失败", re.IGNORECASE,
+)
+_SUMMARY_STAGE = re.compile(r"summar(?:y|iz|is)|description|摘要", re.IGNORECASE)
+_PARSE_STAGE = re.compile(r"embed|index|pars|chunk|vector|向量|解析|索引|分块", re.IGNORECASE)
+
+
+def _placeholder(error: str | None) -> bool:
+    text = (error or "").strip().rstrip(".。!！")
+    return not text or bool(_GENERIC_ERROR.fullmatch(text))
+
+
 def _needs_parse_error(doc: dict) -> bool:
-    error = (doc.get("error_message") or "").strip().lower()
-    return doc.get("parse_status") == "failed" and error in ("", "batch index failed", "文档解析失败")
+    return doc.get("parse_status") == "failed" and _placeholder(doc.get("error_message"))
 
 
-def _error_nodes(value: object):
+def _needs_summary_error(doc: dict) -> bool:
+    return doc.get("summary_status") == "failed" and _placeholder(doc.get("summary_error"))
+
+
+def _error_nodes(value: object, parent: str = ""):
     if isinstance(value, list):
         for child in value:
-            yield from _error_nodes(child)
+            yield from _error_nodes(child, parent)
     elif isinstance(value, dict):
-        yield value
+        path = f"{parent} {value.get('name', '')} {value.get('stage', '')}"
+        yield value, path
         for field in ("stages", "spans", "trace", "children", "last_error"):
-            yield from _error_nodes(value.get(field))
+            yield from _error_nodes(value.get(field), path)
 
 
 def _stage_error(data: object, *, summary: bool) -> str | None:
     matches = []
-    for node in _error_nodes(data):
-        name = str(node.get("name") or node.get("stage") or "")
-        if summary and "summary" not in name.lower():
+    for node, name in _error_nodes(data):
+        if bool(_SUMMARY_STAGE.search(name)) != summary:
             continue
-        error = node.get("error_message") or node.get("message") or node.get("error")
-        if not isinstance(error, str) or not error.strip():
+        if str(node.get("status", "failed")).lower() not in ("failed", "error", "failure"):
             continue
-        if node.get("status", "failed") != "failed" or error.lower() == "batch index failed":
-            continue
-        code = node.get("error_code") or node.get("code") or ""
-        matches.append((str(node.get("finished_at") or ""), f"{code} {error}".strip()))
+        for field in ("error_message", "message", "error", "detail", "reason"):
+            error = node.get(field)
+            if isinstance(error, str) and not _placeholder(error):
+                code = node.get("error_code") or node.get("code") or ""
+                priority = bool(_PARSE_STAGE.search(name)) and not summary
+                matches.append((priority, str(node.get("finished_at") or ""), f"{code} {error}".strip()))
+                break
     if not matches:
         return None
-    return models_settings.sanitize_model_error(sorted(matches, key=lambda item: item[0])[-1][1])
+    return models_settings.sanitize_model_error(max(matches, key=lambda item: item[:2])[2])
 
 
 async def _doc_error_details(doc: dict) -> None:
     path = f"/knowledge/{segment(ids().inp(doc['id'], '文档'))}"
+    fallback = None
     for endpoint in ("stages", "spans"):
         try:
             data = await wk().data("GET", f"{path}/{endpoint}", timeout=3.0)
-            if doc.get("summary_status") == "failed" and not doc.get("summary_error"):
-                doc["summary_error"] = _stage_error(data, summary=True)
+            if _needs_summary_error(doc):
+                doc["summary_error"] = _stage_error(data, summary=True) or doc.get("summary_error")
             if _needs_parse_error(doc):
                 doc["error_message"] = _stage_error(data, summary=False) or doc.get("error_message")
+                if doc.get("summary_status") == "pending":
+                    # Older responses report a single processing error before summary starts.
+                    fallback = fallback or _stage_error(data, summary=True)
         except (ProviderError, TimeoutError, ValueError, TypeError, AttributeError):
             continue
-        summary_missing = doc.get("summary_status") == "failed" and not doc.get("summary_error")
-        if not summary_missing and not _needs_parse_error(doc):
+        if not _needs_summary_error(doc) and not _needs_parse_error(doc):
             break
+    if fallback and _needs_parse_error(doc):
+        doc["error_message"] = fallback
 
 
 async def _enrich_doc_errors(docs: list[dict]) -> None:
-    needed = [doc for doc in docs if doc.get("summary_status") == "failed" or _needs_parse_error(doc)][:20]
+    needed = [doc for doc in docs if _needs_summary_error(doc) or _needs_parse_error(doc)][:20]
     gate = asyncio.Semaphore(8)
 
     async def enrich(doc: dict) -> None:
@@ -314,6 +338,25 @@ async def _enrich_doc_errors(docs: list[dict]) -> None:
                 await asyncio.wait_for(_doc_error_details(doc), timeout=6.0)
 
     await asyncio.gather(*(enrich(doc) for doc in needed))
+
+
+@contextlib.contextmanager
+def _model_errors(*, search: bool = False):
+    try:
+        yield
+    except ProviderError as exc:
+        if not is_model_failure(exc, search=search):
+            raise
+        status = getattr(exc, "upstream_status", exc.status)
+        label = "向量检索模型调用失败：" if search else "文档处理模型调用失败："
+        message = exc.message.removeprefix("WeKnora：").removeprefix(label)
+        cleaned = models_settings.sanitize_model_error(f"{status} {exc.code}: {message}")
+        raise ProviderError(exc.status, "model_error", label + cleaned) from None
+
+
+async def _submit_document(path: str, **kwargs: Any) -> dict:
+    with _model_errors():
+        return await wk().data("POST", path, **kwargs)
 
 
 def create_app(
@@ -396,7 +439,10 @@ def _router():
 
     @router.get("/settings")
     async def get_model_settings() -> dict:
-        return await models_settings.get_settings_view(wk())
+        try:
+            return await models_settings.get_settings_view(wk())
+        except ProviderError as exc:
+            raise models_settings.settings_failure(exc) from None
 
     async def _model_settings_body(request: Request) -> dict:
         try:
@@ -770,8 +816,7 @@ def _router():
         if as_text:
             content_type = "text/plain; charset=utf-8"
         display = f"{folder_path.strip('/')}/{name}" if folder_path.strip("/") else name
-        doc = await wk().data(
-            "POST",
+        doc = await _submit_document(
             f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
             files={"file": (name, data, content_type)},
             data={"fileName": display, "channel": "api"},
@@ -795,8 +840,8 @@ def _router():
         display = f"{folder_path.strip('/')}/{upload}" if folder_path.strip("/") else upload
         staged = await asyncio.to_thread(media().stage, raw_kb, name, data)
         try:
-            doc = await wk().data(
-                "POST", f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
+            doc = await _submit_document(
+                f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
                 files={"file": (upload, text.encode("utf-8"), "text/markdown; charset=utf-8")},
                 data={"fileName": display, "channel": "api"}, timeout=600,
             )
@@ -841,8 +886,7 @@ def _router():
         title = str(body.get("title") or "").strip() or text.strip().split("\n", 1)[0][:60]
         # a title over WeKnora's column would only come back as a raw database error
         title = textfiles.fit_text(title, max_chars=mapping.MAX_TITLE_CHARS)
-        doc = await wk().data(
-            "POST",
+        doc = await _submit_document(
             f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/manual",
             json={"title": title, "content": text, "status": "publish", "channel": "api"},
         )
@@ -855,8 +899,7 @@ def _router():
         if await asyncio.to_thread(mapping.parse_only_host, url, allowed_hosts()):
             raise ProviderError(400, "url_not_allowed", mapping.URL_REFUSED)
         try:
-            doc = await wk().data(
-                "POST",
+            doc = await _submit_document(
                 f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/url",
                 json={"url": url, "channel": "api"},
             )
@@ -910,7 +953,8 @@ def _router():
     @router.post("/documents/{doc_id}/reprocess")
     async def reprocess(doc_id: str) -> dict:
         await _doc(doc_id)
-        await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/reparse", json={})
+        with _model_errors():
+            await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/reparse", json={})
         return _view(await _doc(doc_id))
 
     @router.post("/documents/{doc_id}/cancel")
@@ -940,11 +984,12 @@ def _router():
         wanted = [k for k in wanted if k in by_id]
         if not wanted:
             return {"query": query, "items": []}
-        answer = await wk().call(
-            "POST",
-            "/knowledge-search",
-            json={"query": query, "knowledge_base_ids": wanted, "match_count": top_k, **overrides},
-        )
+        with _model_errors(search=True):
+            answer = await wk().call(
+                "POST",
+                "/knowledge-search",
+                json={"query": query, "knowledge_base_ids": wanted, "match_count": top_k, **overrides},
+            )
         results = (answer or {}).get("data") or []
         # WeKnora's score mixes vector, keyword and rerank scales: it is not a 0-1 relevance,
         # so relevance stays null and min_score (defined on relevance) is not applied

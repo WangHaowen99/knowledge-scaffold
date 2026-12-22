@@ -109,6 +109,32 @@ def test_workspace_without_assembly_uses_image_version(tmp_path: Path):
     assert contracts.for_project(tmp_path / "ws") is contracts.default()
 
 
+def test_same_core_version_with_new_platform_assembly_does_not_reuse_old_modules(tmp_path, monkeypatch):
+    """Synthetic platform overlays change without changing the project's pinned core."""
+    import hashlib
+    import json
+
+    monkeypatch.setattr(contracts, '_LIBRARIES', {})
+    roots = []
+    for version in ('assembly_a', 'assembly_b'):
+        assembly = tmp_path / 'assembled' / version
+        (assembly / 'scripts').mkdir(parents=True)
+        text = f'ASSEMBLY_MARK = {version!r}\n'
+        (assembly / 'scripts/object_coverage.py').write_text(text, encoding='utf-8')
+        (assembly / 'MANIFEST.json').write_text(json.dumps({
+            'assembly_hash': version, 'packs': [{'name': 'core', 'version': '1.0.0', 'sha256': 'a' * 64}],
+            'files': {'scripts/object_coverage.py': hashlib.sha256(text.encode()).hexdigest()},
+        }), encoding='utf-8')
+        root = tmp_path / version
+        root.mkdir()
+        (root / '.claude').symlink_to(assembly, target_is_directory=True)
+        roots.append(root)
+    first, second = (contracts.for_project(root).load('object_coverage') for root in roots)
+    assert first is not second
+    assert first.ASSEMBLY_MARK == 'assembly_a' and second.ASSEMBLY_MARK == 'assembly_b'
+    assert sys.modules[first.__name__] is first and sys.modules[second.__name__] is second
+
+
 def test_write_path_syncs_descriptors_with_locked_version(two_versions, monkeypatch):
     """写入事务的派生步骤（脚本描述符）用项目锁定版本的契约库，和 agent 在工作区里跑的同一份。"""
     from tests.test_script_descriptor import REVIEW_SCRIPT

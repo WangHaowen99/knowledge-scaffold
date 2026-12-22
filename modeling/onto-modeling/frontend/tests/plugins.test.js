@@ -81,7 +81,7 @@ test('卡脚：8 种 project_status 的 chip 与按钮（契约 PL-01 的表）'
   assert.deepEqual([foot('platform_installed').left.text, foot('platform_installed').note], ['平台已安装', '2 个项目在用']);
   assert.equal(foot('pending').left.text, '已启用 · 下一条消息生效');
   assert.equal(foot('pending', { pendingKind: 'disable' }).left.text, '停用 · 下一条消息生效');
-  assert.equal(foot(null).note, '先建一个项目才能启用');
+  assert.equal(foot(null).note, '先选择项目才能启用');
 });
 
 test('卡片标记：只标带页面的能力包、提供方批次、租户发布方；分类、官方、无独立页面、可更新、后端 meta 都不标', () => {
@@ -156,7 +156,7 @@ test('会带来什么、界面、生效时机、影响、提示语', () => {
   assert.equal(impactText({ note: '原样' }), '原样');
   assert.equal(impactText({ needs_review_after_upgrade: 0, affected_artifacts: 4 }), '节点完成判定没有变化，已确认的产物不会被标为需复核。用到这个包的 4 个产物会在下次校验时按新内容检查。');
   assert.match(impactText({ needs_review_after_upgrade: 2 }), /2 个已确认的产物会标为需复核/);
-  assert.equal(enableToast({ label: '图示' }, { version_label: 'v0.13' }), '已启用 图示，保存为版本 v0.13');
+  assert.equal(enableToast({ label: '图示' }, { version_label: 'v0.13' }, '项目一'), '已将图示启用到「项目一」，保存为版本 v0.13');
   assert.equal(updateToast({ label: '图示', name: 'diagram' }, '0.6.0', { effective: 'next_message' }), '已更新图示到 0.6.0，下一条消息生效');
   assert.equal(updateToast({ label: '零售连锁', name: 'industry-retail' }, '1.1.0', { effective: 'immediate' }, true), '已更新到 industry-retail 1.1.0，现读即生效');
 });
@@ -241,6 +241,7 @@ test('英雄区：依赖、大小、日期；按钮与菜单随状态变', () =>
   assert.equal(heroActions({ ...d, project_status: 'pending' }, { hasProject: true, pending: { kind: 'upgrade', to: '0.10.0' } }).menu.label, '0.10.0 · 下一条消息生效');
   assert.equal(heroActions({ ...d, project_status: 'available' }, { hasProject: true }).primary.action, 'enable');
   assert.equal(heroActions(d, { hasProject: false }).primary, undefined);
+  assert.match(heroActions(d, { hasProject: false }).hint, /选择项目/);
 });
 
 test('统计卡：project_stats 为 null 时显示「—」；更新记录标记', () => {
@@ -348,6 +349,24 @@ test('mock：插件中心启用后，项目设置的能力表是同一个状态'
   assert.equal((await api('POST', `/api/v1/projects/${P}/packs`, { name: 'property-compliance' })).status, 201);
 });
 
+test('mock：两个项目启用不同插件后，切换查看仍保留各自的状态', async () => {
+  // 仅使用内置的合成项目与插件数据。
+  const { api } = harness({ sc: { off: 'codegen diagram' } });
+  const first = P;
+  const second = F.projectCards().find((project) => project.id !== first && !project.archived)?.id;
+  assert.ok(second);
+  assert.equal((await api('POST', `/api/v1/projects/${first}/packs`, { name: 'codegen' })).status, 201);
+  await api('GET', `/api/v1/packs?project_id=${second}`);
+  assert.equal((await api('POST', `/api/v1/projects/${second}/packs`, { name: 'diagram' })).status, 201);
+  const firstPacks = await api('GET', `/api/v1/packs?project_id=${first}`);
+  const secondPacks = await api('GET', `/api/v1/packs?project_id=${second}`);
+  const status = (result, name) => result.body.items.find((p) => p.name === name)?.project_status;
+  assert.equal(status(firstPacks, 'codegen'), 'pending');
+  assert.equal(status(firstPacks, 'diagram'), 'available');
+  assert.equal(status(secondPacks, 'codegen'), 'available');
+  assert.equal(status(secondPacks, 'diagram'), 'pending');
+});
+
 test('mock ?mock=plugins:held+ind+norec：场景模拟没排升级且更新被挡，零售连锁可更新，推荐为空', async () => {
   const { api } = harness({ sc: { plugins: 'held ind norec' } });
   const r = await api('GET', `/api/v1/packs?project_id=${P}`);
@@ -448,22 +467,20 @@ test('publisherChip：上传时没填租户名的包只标「租户」（V 阶�
 // ---------- 开发 skill（PL-27）----------
 test('开发 skill：四个分类有下载，全部、已启用、可更新、导出器没有', () => {
   for (const cat of ['capability', 'industry', 'system', 'provider']) {
-    assert.deepEqual(devSkillOf(cat), { path: `/packs/dev-skills/${cat}`, filename: `onto-plugin-dev-${cat}.zip` });
+    assert.deepEqual(devSkillOf(cat), { path: '/packs/dev-skills/download', filename: 'construction-plugin-dev.zip' });
   }
   for (const cat of ['all', 'inst', 'upd', 'exporter', undefined]) assert.equal(devSkillOf(cat), null);
-  assert.equal(devSkillOf(catOf({ cat: 'system' })).path, '/packs/dev-skills/system');
+  assert.equal(devSkillOf(catOf({ cat: 'system' })).path, '/packs/dev-skills/download');
   assert.equal(devSkillOf(catOf({})), null);
 });
 
-test('mock PL-27：四个分类给 zip 和文件名，导出器和不认识的分类 404', async () => {
+test('mock PL-27：统一下载地址返回开发包', async () => {
   const { ctx } = harness();
-  const res = await ctx.self('/api/v1/packs/dev-skills/provider');
+  const res = await ctx.self('/api/v1/packs/dev-skills/download');
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Content-Type'), 'application/zip');
-  assert.match(res.headers.get('Content-Disposition'), /filename="onto-plugin-dev-provider\.zip"/);
+  assert.match(res.headers.get('Content-Disposition'), /filename="construction-plugin-dev\.zip"/);
   assert.ok((await res.arrayBuffer()).byteLength > 0);
-  assert.equal((await ctx.self('/api/v1/packs/dev-skills/exporter')).status, 404);
-  assert.equal((await ctx.self('/api/v1/packs/dev-skills/nope')).status, 404);
 });
 
 test('mock PL-28 / PL-29：上传的多源连接器信任、撤销信任；内置的和别的包不行', async () => {

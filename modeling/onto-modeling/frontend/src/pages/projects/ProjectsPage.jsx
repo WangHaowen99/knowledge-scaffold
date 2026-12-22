@@ -45,39 +45,41 @@ function ProjectCardView({ p, index = 0, onMenu, onRestore }) {
         <span className="pi" style={{ background: look.color }}><Icon name={look.icon} size={18} /></span>
         <div className="grow" style={{ minWidth: 0 }}>
           <h3 className="ell" title={p.name}>{p.name}</h3>
-          <div className="xs muted">{p.industry_label || '未选行业'}</div>
+          <div className="xs muted ell" title={p.industry_label || undefined}>{p.industry_label || '未选行业'}</div>
         </div>
         <ModeChip mode={p.build_mode} />
         <button type="button" className="icon-btn en-more" title="更多操作" onClick={(e) => { e.stopPropagation(); onMenu(e.currentTarget, p); }}>
           <Icon name="more" />
         </button>
       </div>
-      <div className="goal" title={p.goal || undefined}>{p.goal}</div>
-      {live ? (
-        <div className="en-live">
-          <div className="row xs">
-            <span className="row g4" style={{ color: 'var(--blue2)', fontWeight: 650 }}><i className="ld" />自主构建中</span>
-            <span className="sp" />
-            <span className="muted">{runProgressText(ab)}</span>
+      <div className="en-pc-body">
+        <div className="goal" title={p.goal || undefined}>{p.goal}</div>
+        {live ? (
+          <div className="en-live">
+            <div className="row xs">
+              <span className="row g4" style={{ color: 'var(--blue2)', fontWeight: 650 }}><i className="ld" />自主构建中</span>
+              <span className="sp" />
+              <span className="muted">{runProgressText(ab)}</span>
+            </div>
+            <div className="mt8"><Prog p={ab.progress_pct} tone="l4" thin /></div>
+            <div className="xs muted mt4">已自动决定 {ab.decisions} 项 · 挂起 {ab.suspended} 个问题</div>
           </div>
-          <div className="mt8"><Prog p={ab.progress_pct} tone="l4" thin /></div>
-          <div className="xs muted mt4">已自动决定 {ab.decisions} 项 · 挂起 {ab.suspended} 个问题</div>
-        </div>
-      ) : null}
-      {done ? (
-        <div className="note amber mt8" style={{ padding: '8px 10px' }}>
-          <Icon name="bot" />
-          <div className="grow xs"><b>自主构建完成 · 需复核 {ab.needs_review} 项</b><br />{durText(ab.duration_ms)}{ab.slice_total > 1 ? ` · ${ab.slice_done}/${ab.slice_total} 段完成` : ''}</div>
-        </div>
-      ) : null}
-      {p.publishable && !p.archived ? (
-        <div className="note teal mt8" style={{ padding: '8px 10px' }}>
-          <Icon name="check" />
-          <div className="grow xs">
-            <b>可发布</b> · 门禁全部通过{p.publishable.last_release ? `，上次发布 ${p.publishable.last_release.version}（${mmdd(p.publishable.last_release.at)}）` : ''}
+        ) : null}
+        {done ? (
+          <div className="note amber mt8" style={{ padding: '8px 10px' }}>
+            <Icon name="bot" />
+            <div className="grow xs"><b>自主构建完成 · 需复核 {ab.needs_review} 项</b><br />{durText(ab.duration_ms)}{ab.slice_total > 1 ? ` · ${ab.slice_done}/${ab.slice_total} 段完成` : ''}</div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+        {p.publishable && !p.archived ? (
+          <div className="note teal mt8" style={{ padding: '8px 10px' }}>
+            <Icon name="check" />
+            <div className="grow xs">
+              <b>可发布</b> · 门禁全部通过{p.publishable.last_release ? `，上次发布 ${p.publishable.last_release.version}（${mmdd(p.publishable.last_release.at)}）` : ''}
+            </div>
+          </div>
+        ) : null}
+      </div>
       <div className="ft">
         {p.inbox_count ? <span className="chip amber sm"><Icon name="inbox" />待处理 {p.inbox_count}</span> : null}
         {p.archived ? <Button size="xs" icon="refresh" onClick={(e) => { e.stopPropagation(); onRestore(p); }}>恢复</Button> : null}

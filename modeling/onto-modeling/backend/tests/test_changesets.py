@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from tests.studio_client import draft_request
 import asyncio
 import os
 import time
@@ -453,8 +454,8 @@ def test_studio_review_draft_is_staged_in_the_copy(api, monkeypatch):
 
     monkeypatch.setattr(agent_sessions, "manager", Recorder())
     rel = "ontology/object/订单.md"
-    studio_service.save_draft(project_id, rel, obj("订单", "模板外章节") + "\n## 自创章节\n\n新内容\n", "", "employee_0001")
-    response = client.post(f"/api/v1/projects/{project_id}/studio/entries/object:订单/submit", json={})
+    studio_service.save_draft(project_id, rel, obj("订单", "模板外章节") + "\n## 自创章节\n\n新内容\n", "", "employee_0001", expected_draft_update_tag=None)
+    response = draft_request(client, "POST", f"/api/v1/projects/{project_id}/studio/entries/object:订单/submit", json={})
     assert response.status_code == 200 and response.json()["result"] == "needs_review", response.text
     copy = worktree.copy_path(root)
     staged = copy / studio_service.REVIEW_DIR / "订单.md"

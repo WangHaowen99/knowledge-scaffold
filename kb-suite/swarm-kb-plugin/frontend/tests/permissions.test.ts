@@ -1,8 +1,11 @@
 // Synthetic backend declarations, documents and grants.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accessKey, canDownload, canOpenOriginal, canRead, canShare, daOwner, hitSources, libraryForPage, readableHits, selectedSpace, supportsCreate } from '../src/permissions.ts';
-import type { KnowledgeBase } from '../src/types.ts';
+import {
+  accessKey, canDownload, canOpenOriginal, canRead, canShare, daOwner, hitSources, isManagedBackend,
+  libraryConfigSchema, libraryForPage, managedOwner, readableHits, selectedSpace, supportsCreate,
+} from '../src/permissions.ts';
+import type { KnowledgeAction, KnowledgeBase } from '../src/types.ts';
 
 const dap = { id: 'dap', readonly: false, features: ['kbs.write'] };
 const spaces = [{ space_id: 'dap_default', name: 'Demo' }, { space_id: 'dap_other', name: 'Other' }];
@@ -59,14 +62,16 @@ test('read, download, reprocessing and single-document deletion are separate; no
   }
 });
 
-test('ownership requires enterprise DA; personal and old gateway capabilities are retained', () => {
+test('DA ownership requires enterprise mode; older gateways retain library features but hide global settings', () => {
   const owner = { ...library, access: { role: 'owner' } };
   assert.equal(daOwner(owner, true), true);
   assert.equal(canShare(owner, true), false);
   assert.equal(canShare({ ...owner, access: { role: 'owner', actions: ['read', 'config'] } }, true), true);
   assert.equal(daOwner(owner, false), false);
   assert.equal(libraryForPage(owner, false), owner);
-  assert.equal(libraryForPage(library, true), library);
+  const legacy = libraryForPage(library, true);
+  assert.deepEqual(legacy.features, library.features?.filter((feature) => feature !== 'settings'));
+  assert.equal(libraryForPage(legacy, true), legacy);
   const ojw = libraryForPage({ ...owner, backend: { id: 'ojw', type: 'ojw-knora', label: 'OJW' } }, true);
   assert.equal(daOwner(ojw, true), false);
   assert.equal(canOpenOriginal(ojw, { can_download: true }, false, true), false);
@@ -74,6 +79,104 @@ test('ownership requires enterprise DA; personal and old gateway capabilities ar
   assert.deepEqual(ojw.features, ['folders', 'wiki.read', 'views', 'documents.file', 'documents.file.range']);
   const restricted = libraryForPage({ ...ojw, access: { actions: ['read'] } }, true);
   assert.deepEqual(restricted.features, ['folders', 'wiki.read', 'views']);
+});
+
+const weknora = { id: 'weknora', type: 'weknora', label: 'WeKnora' };
+const allActions: KnowledgeAction[] = ['read', 'download', 'upload', 'update', 'delete', 'config'];
+const readable = ['folders', 'wiki.read', 'views', 'documents.file.range', 'documents.export'];
+const uploads = ['uploads', 'ingest.file', 'ingest.text', 'ingest.url'];
+const ownerOnly = ['actions', 'jobs', 'folders.delete', 'kbs.reprocess', 'documents.cancel', 'wiki.write', 'questions', 'profile'];
+const features = [
+  ...readable, ...uploads, 'documents.file', 'documents.reprocess', 'documents.delete', 'kbs.write', ...ownerOnly, 'settings',
+];
+
+function weknoraLibrary(actions: KnowledgeAction[], role = 'viewer'): KnowledgeBase {
+  return { ...library, id: 'weknora_demo', backend: weknora, features, access: { role, actions } };
+}
+
+test('WeKnora creation requires its own writable spaces and rejects stale DA choices', () => {
+  const backend = { ...dap, ...weknora };
+  const targets = [{ space_id: 'space_a', name: 'A' }, { space_id: 'space_b', name: 'B' }];
+  assert.equal(supportsCreate(backend, false), true);
+  assert.equal(supportsCreate(backend, true), false);
+  assert.equal(supportsCreate({ ...backend, spaces: [] }, true), false);
+  assert.equal(supportsCreate({ ...backend, spaces: targets, readonly: true }, true), false);
+  assert.equal(supportsCreate({ ...backend, spaces: targets, features: [] }, true), false);
+  assert.equal(supportsCreate({ ...backend, spaces: targets }, true), true);
+  assert.equal(selectedSpace([targets[0]], ''), 'space_a');
+  assert.equal(selectedSpace(targets, 'dap_default'), undefined);
+  assert.equal(selectedSpace(targets, 'space_b'), 'space_b');
+});
+
+test('only enterprise WeKnora owners with an actions list can share', () => {
+  const owner = weknoraLibrary(allActions, 'owner');
+  assert.equal(isManagedBackend(owner), true);
+  assert.equal(managedOwner(owner, true), true);
+  assert.equal(daOwner(owner, true), true);
+  assert.equal(canShare(owner, true), true);
+  assert.equal(managedOwner(owner, false), false);
+  assert.equal(canShare(owner, false), false);
+  assert.equal(canShare({ ...owner, access: { role: 'owner' } }, true), false);
+  assert.equal(canShare(weknoraLibrary(allActions), true), false);
+  assert.equal(managedOwner(weknoraLibrary(['config']), true), false);
+  assert.equal(managedOwner(null, true), false);
+});
+
+test('WeKnora applies every action combination independently of ownership and matches DA', () => {
+  for (const role of ['viewer', 'owner']) {
+    for (let mask = 0; mask < 2 ** allActions.length; mask++) {
+      const actions = allActions.filter((_, index) => mask & (1 << index));
+      const kb = weknoraLibrary(actions, role);
+      const page = libraryForPage(kb, true);
+      const read = actions.includes('read');
+      const expected = [
+        ...(read ? readable : []),
+        ...(actions.includes('upload') ? uploads : []),
+        ...(read && actions.includes('download') ? ['documents.file'] : []),
+        ...(read && actions.includes('update') ? ['documents.reprocess'] : []),
+        ...(read && actions.includes('delete') ? ['documents.delete'] : []),
+        ...(actions.includes('config') ? ['kbs.write'] : []),
+        ...(read && role === 'owner' ? ownerOnly : []),
+      ];
+      assert.equal(canRead(page), read);
+      assert.deepEqual(page.features, expected, JSON.stringify({ role, actions }));
+      assert.deepEqual(libraryForPage({ ...kb, backend: library.backend }, true).features, expected);
+    }
+  }
+  const reader = libraryForPage(weknoraLibrary(['read']), true);
+  assert.equal(canOpenOriginal(reader, { can_download: true }, false, true), true);
+  assert.deepEqual(libraryForPage({ ...weknoraLibrary(allActions, 'owner'), features: [] }, true).features, []);
+});
+
+test('enterprise exposes only the WeKnora library schema and hides global model settings even for owners', () => {
+  const config_schema = { properties: {
+    chunk_size: { type: 'integer', default: 512 },
+    chunk_overlap: { type: 'integer', default: 64 },
+    wiki_enabled: { type: 'boolean', default: false },
+  } };
+  const backend = { ...weknora, config_schema, settings_schema: { title: 'Models' } };
+  assert.equal(libraryConfigSchema(backend, true), config_schema);
+  assert.equal(libraryConfigSchema({ ...dap, config_schema }, true), null);
+  assert.equal(libraryConfigSchema({ id: 'other', config_schema }, true), null);
+  assert.equal(libraryConfigSchema(undefined, true), null);
+  assert.equal(libraryConfigSchema({ ...dap, config_schema }, false), config_schema);
+  assert.equal(libraryConfigSchema(backend, false), config_schema);
+  const owner = weknoraLibrary(allActions, 'owner');
+  assert.equal(libraryForPage(owner, true).features?.includes('settings'), false);
+  assert.equal(libraryForPage({ ...owner, access: undefined }, true).features?.includes('settings'), false);
+  assert.equal(libraryForPage(owner, false).features?.includes('settings'), true);
+});
+
+test('OJW stays read-only even with owner grants or a managed backend ID', () => {
+  for (const id of ['ojw', 'weknora', 'dap']) {
+    const backend = { id, type: 'ojw-knora', label: 'OJW' };
+    const kb = { ...weknoraLibrary(allActions, 'owner'), backend };
+    assert.equal(isManagedBackend(kb), false);
+    assert.equal(managedOwner(kb, true), false);
+    assert.equal(canShare(kb, true), false);
+    assert.equal(supportsCreate({ ...dap, ...backend, spaces }, true), false);
+    assert.deepEqual(libraryForPage(kb, true).features, [...readable, 'documents.file']);
+  }
 });
 
 test('snapshot identity changes with role and capabilities but not parsing progress', () => {

@@ -646,7 +646,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 | `limits` | object | `{json_body_bytes, file_write_bytes, material_upload_bytes, attachment_bytes, attachments_per_message, project_import_bytes, pack_upload_bytes, pack_private_upload_bytes, page_size_max}`，数值同 1.8 |
 | `material_types` | string[] | 允许的资料扩展名 |
 | `features.drawio` | bool | drawio 静态页是否可用 |
-| `features.plugin_dev` | bool | 插件开发是否开放；默认 false，由 `ONTO_WEB_PLUGIN_DEV_ENABLED` 控制，重启后生效；前端缺少该字段时也按关闭处理 |
+| `features.plugin_dev` | bool | 工作台插件开发是否开放，默认 false，由 `ONTO_WEB_PLUGIN_DEV_ENABLED` 控制，重启后生效。前端缺少该字段时也按关闭处理。此字段不影响开发 Skill 下载（PL-27） |
 | `billing.currency` | string | 金额币种 |
 
 #### C-02 健康检查（旧）
@@ -1993,8 +1993,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 `GET /api/v1/projects/{id}/execs` · 所有者 · 旧：— · 审计：否 · 依据：8.4、方案 B5 · 页面：chat-states（第 5 项续跑卡）、inbox（续跑）、ops-obs（链路里看）
 
-- 查询参数：`state?`（`running|waiting|interrupted|done|abandoned`，多值）、`conversation_id?`；分页。
+- 查询参数：`state?`（`running|waiting|interrupted|done|blocked|abandoned`，多值）、`conversation_id?`；分页。
 - 响应：`{items: ExecRecord[], next_cursor}`。
+- 场景构建预检未进入更新或改动尚未应用时，以 `blocked` 结束（有待答问题或命令锁时仍为 `waiting`），附 `outcome=not_updated` 及 `outcome_reason`。工具步骤完成不代表本体更新完成；已应用本体改动为 `applied`，经本次空计划确认无需改动为 `no_changes`。
 
 #### S-16 续跑
 
@@ -2805,13 +2806,10 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 #### PL-27 下载开发 Skill
 
-`GET /api/v1/packs/dev-skills/{category}` · 登录即可（可用 `?token=`） · 旧：— · 审计：否 · 依据：ADR-0081 · 页面：plugins
+`GET /api/v1/packs/dev-skills/download` · 登录即可（可用 `?token=`） · 审计：否 · 依据：ADR-0081 · 页面：plugins
 
-- `category`：`capability`、`industry`、`system`、`provider`。
-- 仅在 `features.plugin_dev=true` 时开放；关闭时返回 `403 feature_disabled`，前端隐藏下载入口。
-- 响应 `200`：`application/zip`，`Content-Disposition` 带文件名 `onto-plugin-dev-<category>.zip`。下载时现打包，顶层目录同名，含 `SKILL.md`、`references/`、`platform.json`、`scripts/pack_tool.py`、`scripts/checker/`。`platform.json` 只有公开包。
-- 大小：现在约 70 KiB，最坏约 6 MiB（最多记 500 个公开包，每个包 50 个版本、每类 100 个名字，名字按 80 字符算）。
-- 错误：`404 not_found`（`exporter` 和不认识的分类）。
+- 能力包、行业包、系统知识包、多源连接器分类的「下载开发 Skill」按钮共用此接口，下载不受工作台开关 `features.plugin_dev` 影响。
+- 响应 `200 application/zip`，附件名 `construction-plugin-dev.zip`，`Cache-Control: no-store`。每次请求时组包：基础 Skill 提供统一开发说明和七种骨架，平台提供当前公开插件及版本快照（`platform.json`）、上传限制、协议、同源离线检查器和四类资料与示例。快照沿用公开包数量及版本数上限，排除私有包。
 
 #### PL-28 信任多源连接器
 
@@ -5542,7 +5540,9 @@ type ExecRecord = {
   run_id: string | null;
   command_label: string;          // 业务名，如「操作提取」
   phase: { index: number; total: number; label: string };   // 「写入即查（步骤 3 / 4）」
-  state: "running" | "waiting" | "interrupted" | "done" | "abandoned";
+  state: "running" | "waiting" | "interrupted" | "done" | "blocked" | "abandoned";
+  outcome?: "not_updated" | "applied" | "no_changes"; // 场景构建的业务结果，与本轮工具步骤区分
+  outcome_reason?: string;
   input_fingerprint: string;
   started_at: time; heartbeat_at: time; ended_at: time | null;
   interrupted: { at: time; reason: "user" | "restart" | "recycled" | "engine_exit" | "shutdown" | "ops"; reason_text: string } | null;

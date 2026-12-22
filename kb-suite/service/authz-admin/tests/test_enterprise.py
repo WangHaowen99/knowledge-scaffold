@@ -96,7 +96,10 @@ class Services:
             confirmed = []
             for item in self.members:
                 if item["user_id"] in body["user_ids"] and item["status"] == "active":
-                    confirmed.append({"user_id": item["user_id"], "status": item["status"]})
+                    member = {"user_id": item["user_id"], "status": item["status"]}
+                    if req.headers.get("X-Knowledge-Member-Labels") == "1" and "display_name" in item:
+                        member["display_name"] = item["display_name"]
+                    confirmed.append(member)
             return httpx.Response(200, json={"users": confirmed})
         if req.url.host == "authz.example.org":
             assert req.method == "POST" and path.startswith("/enterprise/v1/management/")
@@ -477,6 +480,17 @@ def test_optional_readonly_key_filters_candidates_without_directory_admin(readon
         }
         assert MEMBERS not in readonly.calls
         assert readonly.membership not in response.text
+
+
+def test_directory_names_do_not_change_assignment_subjects(readonly):
+    ids = ["fuser_00000001", "12000000-aaaa-4aaa-baaa-120000000002"]
+    readonly.overview["users"] = [{"user_id": uid} for uid in ids]
+    readonly.members = [dict(user_id=uid, status="active", display_name="示例成员") for uid in reversed(ids)]
+    with readonly.client() as client:
+        response = client.post(f"{API}/overview", json=TARGET)
+        assert response.status_code == 200
+        expected = [{"user_id": uid, "name": f"示例成员 · {uid[-8:]}"} for uid in ids]
+        assert response.json()["users"] == expected
 
 
 def test_membership_key_uses_its_environment_setting(monkeypatch):

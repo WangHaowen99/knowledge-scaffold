@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from uuid import uuid4
 
 import asyncpg
@@ -47,7 +47,7 @@ def container(image, port, options=(), args=(), **env):
         )
 
 
-async def seed_previous_schema(url):
+async def seed_previous_schema(url, version):
     for attempt in range(80):
         try:
             conn = await asyncpg.connect(url, timeout=2)
@@ -57,6 +57,8 @@ async def seed_previous_schema(url):
                 raise
             await asyncio.sleep(0.2)
     try:
+        if version == 0:
+            return
         for migration in sorted((ROOT / "migrations").glob("00[1-7]_*.sql")):
             await conn.execute(migration.read_text())
         await conn.execute("""
@@ -67,11 +69,16 @@ async def seed_previous_schema(url):
                 VALUES ('org_a','dap_old','dap','dap_default','Demo','owner_a');
             INSERT INTO enterprise_grants VALUES ('org_a','dap_old','reader_a','viewer');
         """)
+        if version == 9:
+            for migration in sorted((ROOT / "migrations").glob("00[8-9]_*.sql")):
+                await conn.execute(migration.read_text())
+            await conn.execute("UPDATE enterprise_spaces SET name='Main', create_all=FALSE WHERE tenant_id='org_a'")
     finally:
         await conn.close()
 
 
-async def test_da_upgrade_and_openfga(monkeypatch):
+@asynccontextmanager
+async def deployment(monkeypatch, version, backends="dap,ojw"):
     password = uuid4().hex
     postgres = container(
         "postgres:16-alpine", 5432, options=("--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD"),
@@ -80,7 +87,8 @@ async def test_da_upgrade_and_openfga(monkeypatch):
     openfga = container("openfga/openfga:v1.23.0", 8080, args=("run", "--datastore-engine", "memory"))
     with postgres as db_port, openfga as fga_port:
         url = f"postgresql://postgres:{password}@127.0.0.1:{db_port}/postgres"
-        await seed_previous_schema(url)
+        await seed_previous_schema(url, version)
+        monkeypatch.setenv("AUTHZ_ENABLED_BACKENDS", backends)
         monkeypatch.setenv("AUTHZ_ENTERPRISE", "true")
         monkeypatch.setenv("AUTHZ_KEYS", "gateway=TEST_DA_GATEWAY:access;manager=TEST_DA_MANAGER:admin")
         monkeypatch.setenv("TEST_DA_GATEWAY", uuid4().hex)
@@ -89,26 +97,34 @@ async def test_da_upgrade_and_openfga(monkeypatch):
         monkeypatch.setenv("AUTHZ_OPENFGA_URL", f"http://127.0.0.1:{fga_port}")
         monkeypatch.setenv("AUTHZ_IDENTITY_URL", "https://example.org")
         monkeypatch.setenv("AUTHZ_MEMBERSHIP_KEY", uuid4().hex)
-        app = create_app()
-
-        def identity(request):
-            users = json.loads(request.content)["user_ids"]
-            return httpx.Response(200, json={"users": [{"user_id": u, "status": "active"} for u in users]})
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(identity)) as directory:
-            async with app.router.lifespan_context(app):
-                app.state.service.membership = MembershipVerifier(directory, "https://example.org", uuid4().hex)
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://example.org") as api:
-                    await grant_cycle(api)
-            # A second startup replays all migrations against the new schema.
-            async with app.router.lifespan_context(app):
-                db = app.state.store.pool
-                assert not await db.fetchval("SELECT create_all FROM enterprise_spaces WHERE tenant_id='org_a'")
-                assert await db.fetchval("SELECT count(*) FROM enterprise_documents WHERE NOT inherit") == 1
-                assert await db.fetchval("SELECT count(*) FROM enterprise_spaces WHERE tenant_id='org_b'") == 1
+        yield create_app()
 
 
-async def grant_cycle(api):
+@asynccontextmanager
+async def running(app):
+    def identity(request):
+        users = json.loads(request.content)["user_ids"]
+        return httpx.Response(200, json={"users": [{"user_id": u, "status": "active"} for u in users]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(identity)) as directory:
+        async with app.router.lifespan_context(app):
+            app.state.service.membership = MembershipVerifier(directory, "https://example.org", uuid4().hex)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://example.org") as api:
+                yield requests_for(api), app.state.store.pool
+
+
+async def test_da_upgrade_and_openfga(monkeypatch):
+    async with deployment(monkeypatch, 7) as app:
+        async with running(app) as (post, _):
+            await grant_cycle(post)
+        # A second startup replays all migrations against the new schema.
+        async with running(app) as (_, db):
+            assert not await db.fetchval("SELECT create_all FROM enterprise_spaces WHERE tenant_id='org_a'")
+            assert await db.fetchval("SELECT count(*) FROM enterprise_documents WHERE NOT inherit") == 1
+            assert await db.fetchval("SELECT count(*) FROM enterprise_spaces WHERE tenant_id='org_b'") == 1
+
+
+def requests_for(api):
     async def post(path, body):
         key = "TEST_DA_MANAGER" if path.startswith("management/") else "TEST_DA_GATEWAY"
         if not path.startswith("/"):
@@ -117,6 +133,10 @@ async def grant_cycle(api):
         assert response.status_code == 200, (path, response.status_code, response.json())
         return response.json()
 
+    return post
+
+
+async def grant_cycle(post):
     tenant = {"tenant_id": "org_a", "group_id": "org_a"}
     owner = {**tenant, "user_id": "owner_a"}
     guest = {**tenant, "user_id": "reader_a"}
@@ -224,3 +244,82 @@ async def grant_cycle(api):
     }))["decision"]
     options = await post("shares/query", {**owner, **kb})
     assert options["assignments"][0]["actions"] == ["read"]
+
+
+@pytest.mark.parametrize("version,backends", [(0, "weknora"), (9, "dap,weknora,ojw")])
+async def test_weknora_upgrade_and_openfga(monkeypatch, version, backends):
+    tenant = {"tenant_id": "org_a", "group_id": "org_a"}
+    owner = {**tenant, "user_id": "owner_a"}
+    guest = {**tenant, "user_id": "reader_a"}
+    admin = {"tenant_id": "org_a", "actor_id": "operator_a", "platform_admin": True}
+    kb = {"kb_id": "wk_a"}
+    target = {**kb, "subject_type": "user", "subject_id": guest["user_id"], "version": 1}
+    assignment = {**admin, **target, "role_id": "viewer", "remove": False}
+    docs = {**guest, **kb, "doc_ids": ["wk_1"]}
+
+    async def verify(post, action, expected):
+        request = {"context": tenant, "action": {"name": action}, "subject": {"type": "user", "id": "reader_a"}}
+        resource = {"type": "kb", "id": "wk_a"}
+        check = {**request, "resource": resource}
+        assert (await post("/access/v1/evaluation", check))["decision"] is expected
+        batch = await post("/access/v1/evaluations", {**check, "evaluations": [{}]})
+        assert batch["evaluations"] == [{"decision": expected}]
+        listed = await post("/access/v1/search/resource", {**request, "resource": {"type": "kb"}})
+        assert (resource in listed["results"]) is expected
+
+    async with deployment(monkeypatch, version, backends) as app:
+        async with running(app) as (post, db):
+            assert not await db.fetchval("SELECT 1 FROM enterprise_spaces WHERE space_id='wk_default'")
+            if version:
+                view = await post("management/overview", admin)
+                assert [(s["name"], s["create_all"]) for s in view["spaces"]] == [
+                    ("Main", False), ("WeKnora 默认空间", True),
+                ]
+                assert view["grants"][0]["kb_id"] == "dap_old"
+            await post("session", owner)
+            await post("session", guest)
+            assert (await post("spaces", owner))["items"] == [
+                {"backend_id": "weknora", "space_id": "wk_default", "name": "WeKnora 默认空间"},
+            ]
+            await post("kbs", {**owner, **kb, "backend_id": "weknora", "name": "Demo"})
+            await post("documents/sync", {**owner, **kb, "items": [{"doc_id": "wk_1", "name": "Demo"}]})
+            for invalid in ("dap_mismatch", "wk_"):
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await db.execute(
+                        "INSERT INTO enterprise_documents VALUES ('org_a','wk_a',$1,'Demo',TRUE)", invalid,
+                    )
+            for invalid in ("weknora_1", "wk_", "dap_other"):
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await db.execute(
+                        """INSERT INTO enterprise_kbs VALUES
+                           ('org_a',$1,'weknora','wk_default','Demo','owner_a',FALSE)""", invalid,
+                    )
+            grant = {**admin, **kb, "role": "reader", "user_id": "reader_a", "doc_id": "wk_1", "remove": False}
+            await post("management/grant", grant)
+            assert (await post("documents/check", docs))["download"] == ["wk_1"]
+            await post("management/grant", {**grant, "remove": True})
+            await verify(post, "kb.view", False)
+            await post("management/assignment", assignment)
+            await verify(post, "kb.view", True)
+            await verify(post, "kb.export", False)
+            policy = {**admin, "subjects": ["user"], "actions": ["read", "download"], "enabled": True}
+            for rule in (policy, {**policy, "space_id": "wk_default"}):
+                preview = await post("management/policy-preview", rule)
+                await post("management/policy", {**rule, "revision": preview["revision"]})
+            await post("shares/change", {**owner, **target, "role_id": "reader", "remove": False})
+            await verify(post, "kb.export", True)
+            await db.execute((ROOT / "migrations/010_enterprise_weknora.sql").read_text())
+
+        async with running(app) as (post, db):
+            assert await db.fetchval("SELECT count(*) FROM enterprise_spaces WHERE backend_id='weknora'") == 1
+            if not version:
+                assert not await db.fetchval("SELECT 1 FROM enterprise_spaces WHERE backend_id='dap'")
+            await verify(post, "kb.export", True)
+            assert (await post("documents/check", docs))["download"] == ["wk_1"]
+            await post("management/revoke-share", {**admin, **target, "shared_by": "owner_a", "role_id": "reader",
+                                                  "actions": ["read", "download"]})
+            await verify(post, "kb.export", False)
+            await verify(post, "kb.view", True)
+            await post("management/assignment", {**assignment, "remove": True})
+            await verify(post, "kb.view", False)
+            assert not (await post("documents/check", docs))["read"]

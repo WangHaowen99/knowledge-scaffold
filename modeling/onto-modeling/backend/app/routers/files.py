@@ -163,10 +163,19 @@ def write_file(project_id: str, request: Request, body: dict = Body(...)):
         raise ApiError("invalid_argument", "content 必须是字符串", 400, {"fields": {"content": "string"}})
     if len(content.encode("utf-8")) > FILE_WRITE_BYTES:
         raise ApiError("payload_too_large", "文件内容超过 4 MiB", 413, {"limit_bytes": FILE_WRITE_BYTES})
-    saved = deps.workspaces.write_file(
-        project_id, rel, content, base_revision=str(body.get("base_revision") or ""),
-        author=deps.username(request), summary=str(body.get("summary") or "")[:SUMMARY_MAX],
-    )
+    # 原文编辑器仍走文件保存接口；已有草稿时旧客户端也不能跳过草稿保护。
+    from ..services import studio as studio_service
+    from .studio import require_draft_tag
+
+    with deps.workspaces._project_lock(project_id):
+        if studio_service.get_draft(project_id, rel) or "expected_draft_update_tag" in body:
+            require_draft_tag(project_id, rel, body)
+        saved = deps.workspaces.write_file(
+            project_id, rel, content, base_revision=str(body.get("base_revision") or ""),
+            author=deps.username(request), summary=str(body.get("summary") or "")[:SUMMARY_MAX],
+        )
+        if "expected_draft_update_tag" in body:
+            studio_service.discard_draft(project_id, rel, deps.actor(request))
     return {
         "path": rel,
         "size": saved["size"],

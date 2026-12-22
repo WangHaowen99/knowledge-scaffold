@@ -5,7 +5,11 @@ location = /admin/authz {
 
 # 末尾的 / 去掉外部前缀，企业页面、相对静态资源与 API 共用同一源。
 location ^~ /admin/authz/ {
-    proxy_pass ${MANAGER_WEB_AUTHZ_ADMIN_TARGET}/;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $authz_admin_target "${MANAGER_WEB_AUTHZ_ADMIN_TARGET}";
+    if ($authz_admin_target = "") { return 404; }
+    rewrite ^/admin/authz/(.*)$ /$1 break;
+    proxy_pass $authz_admin_target;
     proxy_set_header Host $proxy_host;
     proxy_set_header Accept-Encoding "";
     proxy_set_header Authorization $http_authorization;

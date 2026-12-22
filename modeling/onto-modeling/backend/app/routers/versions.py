@@ -191,7 +191,13 @@ def diff(project_id: str, request: Request, path: str = "", entry: str = ""):
     to = params.get("to") or "WORKTREE"
     left = version_views.text_at(root, source, rel)
     right_revision = None
+    studio_draft_entry = None
     if to == "WORKTREE":
+        from ..services import studio
+        from ..api.compat import entry_id_for_path
+
+        if studio.get_draft(project_id, rel) is not None:
+            studio_draft_entry = entry_id_for_path(rel, project_id)
         target = worktree_file(root, rel)
         right = None
         if target.is_file():
@@ -208,6 +214,7 @@ def diff(project_id: str, request: Request, path: str = "", entry: str = ""):
     return {
         "from": {"commit": source, "version_label": mainline.label(mainline.count(root, source))},
         "to": to_view, "path": rel, "left": left or "", "right": right or "", "right_revision": right_revision,
+        "studio_draft_entry": studio_draft_entry,
         "hunks": version_views.hunks(left or "", right or ""),
     }
 

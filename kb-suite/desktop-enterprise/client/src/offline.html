@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>无法连接企业工作台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      display: grid;
+      min-height: 100vh;
+      place-items: center;
+      background: radial-gradient(ellipse at 50% 20%, #fff, #edf3ff);
+      color: #152443;
+      font: 14px/1.65 "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    main {
+      width: min(460px, 92vw);
+      border: 1px solid #dfe7f5;
+      border-radius: 20px;
+      padding: 32px;
+      background: white;
+      box-shadow: 0 24px 72px -20px rgb(8 29 73 / 20%);
+    }
+    h1 { font-size: 22px; margin: 0; }
+    p { margin: 12px 0 24px; color: #536480; }
+    nav { display: flex; gap: 12px; }
+    a { padding: 8px 20px; border: 1px solid #d8e0ed; border-radius: 9px; text-decoration: none; color: #354564; }
+    a:last-child { background: #2459dc; border-color: #2459dc; color: white; }
+    a:hover { filter: brightness(.93); }
+    a:focus-visible { outline: 3px solid #9cbaff; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>无法连接企业工作台</h1>
+    <p>请检查网络后重试。如果服务器地址或端口已变更，请退出登录，使用管理员提供的最新密钥或服务器地址重新登录。</p>
+    <nav aria-label="恢复连接">
+      <a href="/">重新连接</a>
+      <a href="/__sidecar/return-to-login">退出登录</a>
+    </nav>
+  </main>
+</body>
+</html>

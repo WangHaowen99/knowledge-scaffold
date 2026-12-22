@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Request
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..deps import require
 from ..enterprise_schemas import (
@@ -17,6 +19,7 @@ from ..enterprise_schemas import (
     ScopeChange,
     Session,
     SpaceChange,
+    SpaceQuery,
 )
 from ..management import FullOverview
 from .access import Recorded
@@ -26,14 +29,27 @@ gateway = require("access")
 manager = require("admin")
 
 
+@router.post("/directory/refresh", status_code=202, include_in_schema=False)
+async def refresh_directory(request: Request) -> Recorded:
+    """Accept a wake-up signal only. All member data comes from Identity."""
+    sync = request.app.state.directory
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not secrets.compare_digest(
+        headers[0].encode(), f"Bearer {sync.membership.key}".encode()
+    ):
+        raise HTTPException(403, "directory service required")
+    sync.requested.set()
+    return Recorded()
+
+
 @router.post("/session")
 async def session(request: Request, body: Session, caller=Depends(gateway)) -> Recorded:
     await request.app.state.service.session(caller, body)
     return Recorded()
 
 
-@router.post("/spaces")
-async def spaces(request: Request, body: Session, caller=Depends(gateway)) -> CreatableSpaces:
+@router.post("/spaces", response_model_exclude_unset=True)
+async def spaces(request: Request, body: SpaceQuery, caller=Depends(gateway)) -> CreatableSpaces:
     return await request.app.state.service.spaces(caller, body)
 
 

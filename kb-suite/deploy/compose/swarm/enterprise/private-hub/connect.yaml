@@ -2,12 +2,22 @@ x-market-client: &market-client
   networks: [default, knowledge, skillhub]
   volumes:
     - hub-trust:/etc/skillhub:ro
+    - ${KBS_HUB_ADAPTER}/connector-hub.yaml:/src/jiuwenswarm/jiuwenswarm/extensions/swarm_connector_hub/config.yaml:ro
+    - ${KBS_HUB_ADAPTER}/skill-hub.yaml:/src/jiuwenswarm/jiuwenswarm/extensions/swarm_skill_hub/config.yaml:ro
   environment:
     SSL_CERT_FILE: /etc/skillhub/roots.pem
+    # Offline installations reach only this read-only edge; plugins, connectors, experts and teams follow it.
+    TEAM_SKILLS_HUB_BASE_URL: https://skills.example.org
+    # Plugin, expert and team packages are downloaded from the same edge.
+    TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS: skills.example.org
 
 services:
   manager:
     networks: [default, skillhub]
+    environment:
+      # The expert-package catalog client ignores SSL_CERT_FILE, so it reads the edge's
+      # read-only listener inside the managed network. It lists metadata only and sends no credentials.
+      TEAM_SKILLS_HUB_BASE_URL: http://skills.example.org:8080
   manager-web:
     networks: [default, skillhub]
     volumes:
@@ -16,6 +26,8 @@ services:
   gateway: *market-client
   web-server: *market-client
   user-web:
+    # Reaches the Hub sign-in bridge for the site's WorkSwarm account login.
+    networks: [default, skillhub]
     volumes:
       - ${KBS_HUB_GALLERY_CONF}:/etc/nginx/optional-upstreams/zz-gallery.conf:ro
 networks:

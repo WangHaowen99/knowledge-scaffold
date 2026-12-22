@@ -1,6 +1,6 @@
 """Studio 服务：读（图/表/条目三视图）+ 写路径（草稿区/租约/确定性分流，方案 7.2）。
 
-写路径契约：改动先进草稿区，30 分钟租约写锁防并发编辑；提交时跑确定性
+写路径契约：改动先进草稿区，以更新标记防止覆盖其他客户端的草稿；提交时跑确定性
 结构检查——通过直接经 write_file 落 git 版本，超范围转 agent 复核，
 硬伤直接拒绝。语义判断永远不在这里做。
 """
@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+import uuid
 from collections import Counter, OrderedDict
 from pathlib import Path
 
@@ -761,9 +762,30 @@ def purge_project(project_id: str) -> None:
             pass
 
 
+class DraftUpdateConflict(StudioError):
+    """客户端读取的草稿已变化；与正式正文修订冲突分开处理。"""
+
+    def __init__(self):
+        super().__init__("草稿已被其他窗口更新，本窗口修改无法暂存", 409)
+
+
+MISSING_DRAFT_TAG = object()
+
+
+def ensure_draft_unchanged(draft: dict | None, expected=MISSING_DRAFT_TAG) -> None:
+    """调用者须持项目锁。显式 None 表示读取时无草稿，缺失检查条件拒绝写入。"""
+    if expected is MISSING_DRAFT_TAG:
+        raise StudioError("缺少草稿更新标记，请刷新页面后重试", 428)
+    if expected is not None and (not isinstance(expected, str) or not expected):
+        raise StudioError("草稿更新标记格式错误，请刷新页面后重试", 400)
+    actual = draft.get("draft_update_tag") if draft else None
+    if (draft is not None and not actual) or expected != actual:
+        raise DraftUpdateConflict()
+
+
 def save_draft(
     project_id: str, rel_path: str, content: str, base_revision: str, user: str, form: dict | None = None,
-    current_revision: str | None = None,
+    current_revision: str | None = None, *, expected_draft_update_tag=MISSING_DRAFT_TAG,
 ) -> dict:
     """自动暂存草稿。不再占租约：助手在改的条目由写入范围锁挡（提交时 ChangeTx 统一检查，423）。
 
@@ -772,7 +794,9 @@ def save_draft(
     if current_revision is not None and base_revision and base_revision != current_revision:
         raise StudioError("正式条目已更新，请刷新后基于最新内容重新编辑", 409)
     drafts = _load(project_id, "drafts")
+    ensure_draft_unchanged(drafts.get(rel_path), expected_draft_update_tag)
     drafts[rel_path] = {
+        "draft_update_tag": uuid.uuid4().hex,
         "content": content,
         "form": form,
         "base_revision": base_revision,
@@ -780,7 +804,7 @@ def save_draft(
         "updated_at": int(time.time()),
     }
     _save(project_id, "drafts", drafts)
-    return {"saved": True, "updated_at": drafts[rel_path]["updated_at"]}
+    return dict(drafts[rel_path])
 
 
 def get_draft(project_id: str, rel_path: str) -> dict | None:
@@ -815,6 +839,9 @@ def reconcile_draft(
     draft = drafts.get(rel_path)
     if not draft:
         return None
+    if not draft.get("draft_update_tag"):
+        draft["draft_update_tag"] = uuid.uuid4().hex
+        _save(project_id, "drafts", drafts)
     content = draft.get("content")
     if isinstance(content, str) and content.encode("utf-8") == current_content:
         drafts.pop(rel_path, None)

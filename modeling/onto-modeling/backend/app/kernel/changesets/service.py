@@ -1024,6 +1024,7 @@ def revert_merged(manager, project_id: str, changeset_id: str, *, actor: str, so
     反向提交已经在主线上、记录还没标撤回（写完提交就出错）时补标，不再写一次。返回 {commit, version_label}。
     """
     from ..writepath import ChangeTx, Origin
+    from ...services.dependencies.protection import OVERRIDES_REL, reverse_overrides
 
     root = manager.project_root(project_id)
     record = get(manager, project_id, changeset_id)
@@ -1043,16 +1044,28 @@ def revert_merged(manager, project_id: str, changeset_id: str, *, actor: str, so
         later = {rel for _status, rel in worktree.diff(root, commit, tx.base_head)}
         model = _model(root)
         clashes = []
+        restored = {}
         for _status, rel in paths:
+            before = worktree.read_blob(root, parent, rel)
+            saved = worktree.read_blob(root, commit, rel)
+            current = worktree.read_blob(root, tx.base_head, rel)
+            if rel == OVERRIDES_REL:
+                restored[rel], conflicts = reverse_overrides(before, saved, current)
+                for item in conflicts:
+                    entry = model.entry_key(item["path"])
+                    ref = _entry_ref(*entry.split(":", 1)) if entry else _file_ref(item["path"])
+                    clashes.append({**ref, "member": item["member"], "dependency": item["dependency"]})
+                continue
+            restored[rel] = before
             # 合入之后这个文件又被改过（哪怕只是标题、空行）：反向提交会把后来的修改一起盖掉，不撤（审查第 17 条）
-            if rel in later and worktree.read_blob(root, commit, rel) != worktree.read_blob(root, tx.base_head, rel):
+            if rel in later and saved != current:
                 entry = model.entry_key(rel)
                 clashes.append(_entry_ref(*entry.split(":", 1)) if entry else _file_ref(rel))
         if clashes:
             raise WorkspaceError("生效之后这些条目又被改过，不能单独撤回", 409, "merge_conflict",
                                  {"entities": clashes, "inbox_item_id": None})
-        for _status, rel in paths:
-            data = worktree.read_blob(root, parent, rel)
+        tx.restoring_dependency_member = True
+        for rel, data in restored.items():
             if data is None:
                 tx.remove(rel)
             else:
@@ -1237,7 +1250,8 @@ def node_patterns(root: Path, node_ids: list[str]) -> list[str]:
         return []
     aliases = flow.get("aliases") or {}
     node_ids = [aliases.get(node_id, node_id) for node_id in node_ids]
-    patterns = []
+    # Pinned older core declarations also own the ledger added by the platform completion guard.
+    patterns = [".onto/object-coverage.json"] if "core.object" in node_ids else []
     for node in flow.get("nodes") or []:
         if node.get("id") not in node_ids:
             continue

@@ -22,7 +22,8 @@ def test_business_names_with_full_width_punctuation_are_imported_quoted():
     objects, edges = GraphImports.plan(SCOPE, TABLES, MAPPING, RELATIONS)
     assert objects[0][0].startswith('UNWIND $rows AS row MERGE (n:`合成对象（甲类）` {')
     assert objects[0][1] == [{'编号': 'item_0001', '数值（元）': '2'}]
-    assert '(a:`合成对象（甲类）`)' in edges[0] and '[:`关联（合成）`]' in edges[0]
+    assert '(a:`合成对象（甲类）`)' in edges[0]
+    assert '[r:`关联（合成）` {`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}]' in edges[0]
 
 
 @pytest.mark.parametrize('name', ['含`反引号', ' 首尾空格', '控制\x01字符', 'x' * 129, '',
@@ -39,7 +40,7 @@ def test_relation_names_follow_the_relation_type_rule():
     # 关系名中的反引号转义后照常导入；反斜杠与控制字符可能改变语句，准备时就拒绝
     check_names(MAPPING, {LABEL: [{'target': '目标对象', 'relation': '关联`合成'}]})
     _, edges = GraphImports.plan(SCOPE, TABLES, MAPPING, {LABEL: [{'target': '目标对象', 'relation': '关联`合成'}]})
-    assert '[:`关联``合成`]' in edges[0]
+    assert '[r:`关联``合成` {`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}]' in edges[0]
     for name in ('关联\\合成', '关联\x01合成'):
         with pytest.raises(Failure) as caught:
             check_names(MAPPING, {LABEL: [{'target': '目标对象', 'relation': name}]})

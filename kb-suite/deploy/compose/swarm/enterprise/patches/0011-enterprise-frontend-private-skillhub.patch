@@ -1,18 +1,16 @@
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
 --- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
 +++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
-@@ -269,6 +269,10 @@
+@@ -269,6 +269,8 @@
    const [detailTab, setDetailTab] = useState<'content' | 'files' | 'experience' | 'members'>('content');
    /** 企业版技能广场：按已接入技能源动态生成页签 */
    const [enterpriseSources, setEnterpriseSources] = useState<SourceDescriptor[]>([]);
 +  const managedGallery = document.querySelector<HTMLMetaElement>('meta[name="enterprise-gallery"]')?.content;
 +  const enterpriseSourceId = managedGallery ? 'corp-skills' : import.meta.env.VITE_ENTERPRISE_SKILL_SOURCE_ID;
-+  const galleryUrl = managedGallery || import.meta.env.VITE_ENTERPRISE_PLUGIN_GALLERY;
-+  const pluginGallery = /^https?:\/\//i.test(galleryUrl ?? '') ? galleryUrl : undefined;
    const [marketplaceSourceId, setMarketplaceSourceId] = useState('');
    const [debouncedMarketplaceSearch, setDebouncedMarketplaceSearch] = useState('');
    const marketplaceSearchDebounceRef = useRef<number | null>(null);
-@@ -1910,21 +1914,22 @@
+@@ -1910,21 +1912,22 @@
    useEffect(() => {
      if (!enterpriseEdition) return;
      let cancelled = false;
@@ -38,43 +36,3 @@ diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.t
  
    // 企业广场搜索防抖（交给 EnterpriseSkillSourcePanel 的 externalSearchQuery）
    useEffect(() => {
-@@ -2496,6 +2501,17 @@
-                           {enterpriseSourceTabLabel(source)}
-                         </button>
-                       ))}
-+                      {pluginGallery && enterpriseSources.some((source) => source.source_id === enterpriseSourceId) && (
-+                        <a
-+                          href={pluginGallery}
-+                          target="_blank"
-+                          rel="noopener noreferrer"
-+                          className="px-4 text-sm font-medium text-text-link hover:underline"
-+                          data-testid="skill-panel-enterprise-plugin-gallery"
-+                        >
-+                          {t('skills.source.enterprisePlugins')}
-+                        </a>
-+                      )}
-                       {enterpriseSources.length === 0 && (
-                         <span className="text-sm text-text-muted">{t('skills.source.noSources')}</span>
-                       )}
-diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
---- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
-+++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
-@@ -4829,6 +4829,7 @@
-       "updatedAt": "更新时间",
-       "searchPlaceholder": "搜索技能名称或描述",
-       "noResults": "暂无匹配的技能",
-+      "enterprisePlugins": "企业插件 ↗",
-       "noSources": "暂无可用技能源，请联系管理员配置",
-       "checkUpdates": "检查更新",
-       "prev": "上一页",
-diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
---- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
-+++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
-@@ -4832,6 +4832,7 @@
-       "updatedAt": "Updated",
-       "searchPlaceholder": "Search skills",
-       "noResults": "No matching skills",
-+      "enterprisePlugins": "Enterprise plugins ↗",
-       "noSources": "No skill sources available. Contact your administrator.",
-       "checkUpdates": "Check updates",
-       "prev": "Previous",

@@ -1,0 +1,798 @@
+diff --git a/docker/jiuwenswarm-ee/web-optional-upstreams.sh b/docker/jiuwenswarm-ee/web-optional-upstreams.sh
+index c60e207..60002a1 100755
+--- a/docker/jiuwenswarm-ee/web-optional-upstreams.sh
++++ b/docker/jiuwenswarm-ee/web-optional-upstreams.sh
+@@ -12,6 +12,7 @@
+ 
+ CONF=/etc/nginx/optional-upstreams/user-web-custom.conf
+ : > "$CONF"
++printf 'return 404;\n' > /etc/nginx/optional-upstreams/user-jwks.inc
+ 
+ # Each edition has exactly one listener on the existing Web service port.
+ port=${WEB_HTTP_PORT:-5173}
+@@ -78,6 +79,15 @@ if [ "${JIUWENSWARM_EDITION:-personal}" = "enterprise" ]; then
+         backend_target=$(qualify_service_target "$backend_target")
+     fi
+     if [ -n "$backend_target" ]; then
++        cat > "$conf_dir/user-jwks.inc" <<'EOF_JWKS'
++proxy_pass $web_server_target;
++proxy_pass_request_body off;
++proxy_set_header Content-Length "";
++proxy_set_header Authorization "";
++proxy_set_header Cookie "";
++proxy_set_header X-User-Token "";
++proxy_set_header X-Swarm-Ticket "";
++EOF_JWKS
+         printf 'set $web_server_target "%s";\n' "${backend_target%/}" >> "$CONF"
+         cat >> "$CONF" <<'EOF_BACKEND'
+ location ^~ /idp/ {
+diff --git a/docker/jiuwenswarm-ee/web.nginx.conf.template b/docker/jiuwenswarm-ee/web.nginx.conf.template
+index eba6d8a..d05a32a 100644
+--- a/docker/jiuwenswarm-ee/web.nginx.conf.template
++++ b/docker/jiuwenswarm-ee/web.nginx.conf.template
+@@ -131,6 +131,13 @@ server {
+         proxy_send_timeout 3600s;
+     }
+ 
++    # Public verification keys only; execution callbacks stay private.
++    location = /.well-known/jwks.json {
++        limit_except GET { deny all; }
++        include /etc/nginx/optional-upstreams/user-jwks.inc;
++    }
++    location ^~ /trust/ { return 404; }
++
+     # ---------- SPA 静态资源 ----------
+     location = /index.html {
+         add_header Cache-Control "no-cache, must-revalidate";
+diff --git a/jiuwenswarm/enterprise/config/config_provider.py b/jiuwenswarm/enterprise/config/config_provider.py
+index a8ccdcd..8ffcc0c 100644
+--- a/jiuwenswarm/enterprise/config/config_provider.py
++++ b/jiuwenswarm/enterprise/config/config_provider.py
+@@ -210,6 +210,9 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
+     # recommendation 模板 → config.recommendation；无启用模板 fail closed
+     merged, _ = apply_enterprise_recommendation_config_to_config(merged, loaded)
+     if bind_request_credentials:
++        from jiuwenswarm.trust.managed_mcp import bind_policy
++
++        bind_policy(loaded)
+         apply_dispatched_credentials(loaded)
+     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*
+     swarmflow_policy = getattr(loaded, "swarmflow", None)
+@@ -316,6 +319,9 @@ async def resolve_agent_config(
+         from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
+ 
+         # A failed or skipped lookup must not inherit the caller's previous registration.
++        from jiuwenswarm.trust.managed_mcp import bind_policy
++
++        bind_policy(None)
+         apply_dispatched_credentials(None)
+     if routing is None and request is not None:
+         from jiuwenswarm.common.request_identity import web_routing_identity
+diff --git a/jiuwenswarm/enterprise/config/effective/apply_mcp.py b/jiuwenswarm/enterprise/config/effective/apply_mcp.py
+index b49f17a..37c4218 100644
+--- a/jiuwenswarm/enterprise/config/effective/apply_mcp.py
++++ b/jiuwenswarm/enterprise/config/effective/apply_mcp.py
+@@ -74,7 +74,12 @@ def mcp_entity_to_server_entry(entity: dict[str, Any]) -> dict[str, Any] | None:
+     if not isinstance(forward, bool) or (forward and not valid_entry(entry)):
+         logger.warning("[enterprise_mcp] invalid employee forwarding template: %s", template_id)
+         return None
+-    normalized = copy.deepcopy(entry)
++    from jiuwenswarm.trust.managed_mcp import ManagerMcpEntry, valid_entry as valid_delegation
++
++    if not valid_delegation(entry):
++        logger.warning("[enterprise_mcp] invalid identity delegation template: %s", template_id)
++        return None
++    normalized = ManagerMcpEntry(copy.deepcopy(entry))
+     normalized.pop("enabled", None)
+     normalized["name"] = name
+     transport = str(normalized.get("transport", "")).strip().lower()
+diff --git a/jiuwenswarm/enterprise/config/effective/loader.py b/jiuwenswarm/enterprise/config/effective/loader.py
+index d95aec9..2ebf2b0 100644
+--- a/jiuwenswarm/enterprise/config/effective/loader.py
++++ b/jiuwenswarm/enterprise/config/effective/loader.py
+@@ -365,7 +365,8 @@ async def _fetch_slot_entities(
+     template_ids: list[str],
+ ) -> list[dict[str, Any]]:
+     # 进程级 TTL/单飞缓存只给企业版；个人版每次直查，保持原路径。
+-    if is_enterprise():
++    # MCP 模板变更（如开启/关闭用户身份委托或修改 aud/URL）需在单机无通知场景立刻生效。
++    if is_enterprise() and slot != TemplateRefSlot.MCP:
+         entities = await _template_entity_cache.get_by_ids(slot, template_ids)
+     else:
+         entities = await db_queries.fetch_templates_by_slot(slot, template_ids)
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+index 7862914..b17eef1 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -981,12 +981,15 @@ def _entry_to_protocol_mcp(
+     url = str(entry.get("url") or "").strip()
+     command = entry.get("command")
+     if url:
+-        proxied_entry = dict(entry)
++        import copy
++
++        proxied_entry = copy.copy(entry)
++        proxied_entry["name"] = raw_name
+         if raw_name != "swarm_skills":
+             from jiuwenswarm.trust.runtime import delegate_mcp_entry
+ 
+             proxied_entry = delegate_mcp_entry(
+-                {**proxied_entry, "name": raw_name},
++                proxied_entry,
+                 remote=remote,
+                 actor=actor,
+                 proxy_all_http=remote,
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+index 3df8132..89613cf 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -6661,8 +6661,9 @@ class JiuWenSwarmDeepAdapter:
+         succeeds instead of raising "register rejected".
+         """
+         from jiuwenswarm.common.employee_mcp import managed_name
++        from jiuwenswarm.trust import managed_mcp
+ 
+-        entry = None if managed_name(name) else get_mcp_server_config(name)
++        entry = None if (managed_name(name) or managed_mcp.managed_name(name)) else get_mcp_server_config(name)
+         if entry is None:
+             # 企业合并快照兜底：企业下发的 MCP 只存在于适配器合并后的
+             # _config_base_cache（mcp.servers），不在本地 config.yaml /
+@@ -6883,9 +6884,15 @@ class JiuWenSwarmDeepAdapter:
+         failed_names: set[str] = set()
+         skipped_names: set[str] = set()
+         from jiuwenswarm.common.employee_mcp import changed_connections, managed_name
++        from jiuwenswarm.trust import managed_mcp
+ 
+         if enterprise_names is not None:
+-            for name in changed_connections(child, selected & needed_set):
++            reconcile_names = selected & needed_set
++            to_reconnect = (
++                changed_connections(child, reconcile_names)
++                | managed_mcp.changed_connections(child, reconcile_names)
++            )
++            for name in to_reconnect:
+                 await child.unregister_mcp_by_name(name)
+                 selected.discard(name)
+                 changed = True
+@@ -6899,7 +6906,11 @@ class JiuWenSwarmDeepAdapter:
+                 if (
+                     enterprise_names is not None
+                     and name in enterprise_names
+-                    and (managed_name(name) or get_mcp_server_config(name) is None)
++                    and (
++                        managed_name(name)
++                        or managed_mcp.managed_name(name)
++                        or get_mcp_server_config(name) is None
++                    )
+                 ):
+                     # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
+                     # 仅企业员工凭据连接器优先于本地同名项。
+diff --git a/jiuwenswarm/trust/enterprise.py b/jiuwenswarm/trust/enterprise.py
+index b3af54e..ddfa5b9 100644
+--- a/jiuwenswarm/trust/enterprise.py
++++ b/jiuwenswarm/trust/enterprise.py
+@@ -11,6 +11,7 @@ from jiuwenswarm.trust.service import TrustError, get_service
+ from jiuwenswarm.trust.store import Principal
+ 
+ _SETTINGS = contextvars.ContextVar("external_engine_settings", default=None)
++_MCP_ENTRIES = contextvars.ContextVar("external_engine_manager_mcp", default=None)
+ 
+ 
+ def context_metadata(provider: str) -> dict:
+@@ -37,19 +38,19 @@ def principal(group: str, bot: str, user: str) -> Principal:
+ async def prepare_request(request: Any) -> dict:
+     from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+ 
++    from jiuwenswarm.trust.managed_mcp import policy_entries
++
+     _SETTINGS.set(None)
++    _MCP_ENTRIES.set(None)
+     result = await resolve_agent_config({}, request=request)
+     config = result.config if result.policy is not None else {}
+     _SETTINGS.set(config)
++    _MCP_ENTRIES.set(policy_entries(result.policy))
+     return config
+ 
+ 
+ def mcp_entry(name: str) -> dict | None:
+-    settings = _SETTINGS.get() or {}
+-    for entry in (settings.get("mcp") or {}).get("servers") or []:
+-        if entry.get("name") == name and entry.get("enabled", True):
+-            return entry
+-    return None
++    return (_MCP_ENTRIES.get() or {}).get(name)
+ 
+ 
+ def model_for_request(request, session_id):
+diff --git a/jiuwenswarm/trust/enterprise_routes.py b/jiuwenswarm/trust/enterprise_routes.py
+index dcea6a4..54bf1c3 100644
+--- a/jiuwenswarm/trust/enterprise_routes.py
++++ b/jiuwenswarm/trust/enterprise_routes.py
+@@ -40,7 +40,7 @@ async def _body(request):
+     return body
+ 
+ 
+-@router.get("/.well-known/jwks.json")
++@router.api_route("/.well-known/jwks.json", methods=["GET", "HEAD"])
+ async def jwks():
+     return get_service().signing.jwks()
+ 
+@@ -81,7 +81,7 @@ async def delegation(request: Request):
+         raise HTTPException(exc.status, exc.message) from exc
+ 
+ 
+-async def _relay(method, url, *, headers, content=None, json=None, verify=True):
++async def _relay(method, url, *, headers, content=None, json=None, verify=True, sse=None):
+     client = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10), trust_env=False, verify=verify)
+     try:
+         upstream = await client.send(client.build_request(method, url, headers=headers, content=content, json=json),
+@@ -92,7 +92,13 @@ async def _relay(method, url, *, headers, content=None, json=None, verify=True):
+ 
+     async def stream():
+         try:
+-            async for chunk in upstream.aiter_bytes():
++            if sse is not None and upstream.status_code == 200:
++                from jiuwenswarm.trust.mcp_sse import relay_events
++
++                chunks = relay_events(upstream, **sse)
++            else:
++                chunks = upstream.aiter_bytes()
++            async for chunk in chunks:
+                 yield chunk
+         finally:
+             await upstream.aclose()
+@@ -134,7 +140,10 @@ async def connector(request: Request, name: str):
+         raise HTTPException(403, "connector is unavailable in this Agent template")
+     allowed = {"content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"}
+     headers = {k: v for k, v in request.headers.items() if k in allowed}
++    headers.update(entry.get("auth_headers") or {})
+     headers.update(entry.get("headers") or {})
++    forbidden = {"authorization", "x-user-token", "x-swarm-ticket", "x-delegation-token"}
++    headers = {k: v for k, v in headers.items() if k.strip().lower() not in forbidden}
+     if entry.get("dynamic_token_url"):
+         from jiuwenswarm.common.mcp_dynamic_token_patch import fetch_dynamic_token, read_instance_credentials
+         credentials = read_instance_credentials()
+@@ -147,16 +156,34 @@ async def connector(request: Request, name: str):
+             raise HTTPException(502, "connector credential service unavailable") from exc
+         headers["X-Actor-Token"] = "Bearer " + token
+     audience = load_config().delegated_connectors.get(name)
++    scopes, managed_name = {"kb:read"}, ""
++    if not audience and entry.get("delegate_user_identity") is True:
++        from jiuwenswarm.trust.managed_mcp import audience as mcp_audience, valid_entry
++
++        if not valid_entry(entry):
++            raise HTTPException(403, "invalid Manager identity delegation template")
++        audience, scopes, managed_name = mcp_audience(entry), {"mcp:invoke"}, name
+     if audience:
+         try:
+             grant = get_service().issue(enterprise.principal(routing["group_id"], routing["bot_id"], routing["user_id"]),
+-                                        actor=ticket["a"], audience=audience, scopes={"kb:read"},
+-                                        session=ticket["sid"], grant_until=ticket["exp"])
++                                        actor=ticket["a"], audience=audience, scopes=scopes,
++                                        session=ticket["sid"], grant_until=ticket["exp"], mcp_name=managed_name)
+         except TrustError as exc:
+             raise HTTPException(exc.status, exc.message) from exc
+         headers["X-Delegation-Token"] = grant["token"]
+-    return await _relay(request.method, entry["url"], headers=headers, content=await request.body(),
+-                        verify=entry.get("ssl_verify", True))
++    url, sse = entry["url"], None
++    if str(entry.get("transport") or "").lower() == "sse":
++        from jiuwenswarm.trust.mcp_sse import message_target
++
++        handle = request.query_params.get("sse_session")
++        if handle and request.method == "POST":
++            url = message_target(handle, name, ticket, url)
++        elif request.method == "GET" and not handle:
++            sse = dict(name=name, ticket=ticket, original=url, proxy_path=request.url.path)
++        else:
++            raise HTTPException(400, "invalid MCP SSE request")
++    return await _relay(request.method, url, headers=headers, content=await request.body(),
++                        verify=entry.get("server_tls_verify", True), sse=sse)
+ 
+ 
+ @router.api_route("/trust/v1/skills/mcp", methods=["POST", "DELETE"])
+diff --git a/jiuwenswarm/trust/managed_mcp.py b/jiuwenswarm/trust/managed_mcp.py
+new file mode 100644
+index 0000000..b914f47
+--- /dev/null
++++ b/jiuwenswarm/trust/managed_mcp.py
+@@ -0,0 +1,139 @@
++"""Manager-only MCP identity delegation, independent of employee token forwarding."""
++from __future__ import annotations
++
++import contextvars
++import re
++from urllib.parse import urlsplit
++
++from jiuwenswarm.trust.config import DEFAULT_AUDIENCES, load_config
++
++REMOTE = frozenset({"sse", "http", "streamable-http", "streamable_http"})
++AUDIENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
++ENDPOINTS = contextvars.ContextVar("delegated_manager_mcp_endpoints", default=frozenset())
++
++
++class ManagerMcpEntry(dict):
++    """In-process provenance: JSON/user configuration cannot create this type.
++
++    Deep copies preserve the type; serialization intentionally drops the approval.
++    A serialized entry must be resolved again from Manager before delegation.
++    """
++
++
++def audience(entry):
++    return entry.get("delegation_audience") or str(entry.get("name") or "").strip()
++
++
++def valid_entry(entry):
++    enabled = entry.get("delegate_user_identity", False)
++    aud = entry.get("delegation_audience", "")
++    if not isinstance(enabled, bool) or not isinstance(aud, str):
++        return False
++    config = load_config()
++    internal = set(DEFAULT_AUDIENCES) | set(config.audiences) | set(config.delegated_connectors.values())
++    internal.update({"swarm", "kb-auth"})
++    selected = audience(entry)
++    if (enabled or aud) and (not AUDIENCE.fullmatch(selected) or selected in internal):
++        return False
++    if not enabled:
++        return True
++    if entry.get("forward_user_token", False) is not False:
++        return False
++    if str(entry.get("transport") or "").strip().lower() not in REMOTE:
++        return False
++    url = entry.get("url")
++    if not isinstance(url, str) or re.search(r"[{}\\#\s\x00-\x1f\x7f]", url):
++        return False
++    try:
++        target = urlsplit(url)
++        return (target.scheme in {"http", "https"} and bool(target.hostname)
++                and target.username is None and target.port != 0)
++    except ValueError:
++        return False
++
++
++def policy_entries(policy):
++    """Read Manager entities, never a merged user configuration snapshot."""
++    from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
++
++    entries = {}
++    for row in getattr(policy, "mcp", None) or ():
++        if not isinstance(row, dict):
++            continue
++        raw = row.get("mcp_entry")
++        if not isinstance(raw, dict):
++            continue
++        name = str(raw.get("name") or "").strip()
++        entries.pop(name, None)
++        if row.get("enabled", True) is True:
++            entry = mcp_entity_to_server_entry(row)
++            if entry is not None:
++                entries[name] = entry
++    return entries
++
++
++def policy_endpoints(policy):
++    return frozenset((name, entry["url"]) for name, entry in policy_entries(policy).items()
++                     if entry.get("delegate_user_identity") is True)
++
++
++def bind_policy(policy):
++    ENDPOINTS.set(policy_endpoints(policy))
++
++
++def approved(entry):
++    return (isinstance(entry, ManagerMcpEntry) and entry.get("delegate_user_identity") is True
++            and valid_entry(entry) and (entry.get("name"), entry.get("url")) in ENDPOINTS.get())
++
++
++def managed_name(name: str) -> bool:
++    """Resolve a Manager-delegated connector from the template, never a local namesake."""
++    return any(endpoint_name == name for endpoint_name, _ in ENDPOINTS.get())
++
++
++def _is_proxy_path(cfg, name: str) -> bool:
++    path = str(getattr(cfg, "server_path", "") or "").strip()
++    if not path:
++        return False
++    return urlsplit(path).path == f"/trust/v1/mcp/{name}/"
++
++
++def _expected_direct_url(adapter, name: str) -> str:
++    cache = getattr(adapter, "_config_base_cache", None)
++    mcp_section = cache.get("mcp") if isinstance(cache, dict) else None
++    servers = mcp_section.get("servers", []) if isinstance(mcp_section, dict) else []
++    for item in servers:
++        if isinstance(item, dict) and str(item.get("name", "") or "").strip() == name:
++            return str(item.get("url") or "").strip()
++    return ""
++
++
++def changed_connections(adapter, names: set[str]) -> set[str]:
++    """Reconnect selected presets when Manager toggles identity delegation or target URL."""
++    config = load_config()
++    if not config.enabled:
++        return set()
++    registered = getattr(adapter, "_registered_mcp_servers", None) or {}
++    before = {
++        str(getattr(cfg, "server_name", "") or "").strip(): cfg
++        for cfg in registered.values()
++    }
++    delegated = dict(ENDPOINTS.get())
++    changed = set()
++    for name in names:
++        if name in config.delegated_connectors:
++            continue
++        cfg = before.get(name)
++        if cfg is None:
++            continue
++        was_proxied = _is_proxy_path(cfg, name)
++        should_delegate = name in delegated
++        if was_proxied != should_delegate:
++            changed.add(name)
++            continue
++        if not should_delegate:
++            expected_url = _expected_direct_url(adapter, name)
++            current_url = str(getattr(cfg, "server_path", "") or "").strip()
++            if expected_url and current_url and current_url != expected_url:
++                changed.add(name)
++    return changed
+diff --git a/jiuwenswarm/trust/mcp_sse.py b/jiuwenswarm/trust/mcp_sse.py
+new file mode 100644
+index 0000000..82da66d
+--- /dev/null
++++ b/jiuwenswarm/trust/mcp_sse.py
+@@ -0,0 +1,44 @@
++"""Keep an SSE MCP's announced message endpoint behind the same private proxy."""
++from __future__ import annotations
++
++import secrets
++from urllib.parse import urljoin, urlsplit
++
++from fastapi import HTTPException
++
++# A mapping exists only while its owning SSE response is open, in this worker.
++_ENDPOINTS: dict[str, tuple[str, str, dict, str]] = {}
++_MAX_SESSIONS = 1024
++
++
++def message_target(handle, name, ticket, original):
++    value = _ENDPOINTS.get(handle)
++    if value is None or value[0] != name or value[2] != ticket or value[3] != original:
++        raise HTTPException(403, "MCP SSE session unavailable")
++    return value[1]
++
++
++async def relay_events(upstream, *, name, ticket, original, proxy_path):
++    """Rewrite only the endpoint event; do not expose a second credentialed destination."""
++    handle = secrets.token_urlsafe(24)
++    event = ""
++    try:
++        async for line in upstream.aiter_lines():
++            if line.startswith("event:"):
++                event = line.partition(":")[2].strip()
++            if event == "endpoint" and line.startswith("data:"):
++                target = urljoin(original, line.partition(":")[2].strip())
++                source, destination = urlsplit(original), urlsplit(target)
++                if (destination.scheme, destination.hostname, destination.port) != (
++                    source.scheme, source.hostname, source.port
++                ) or destination.username is not None or destination.fragment:
++                    raise ValueError("MCP SSE endpoint must stay on its approved origin")
++                if len(_ENDPOINTS) >= _MAX_SESSIONS and handle not in _ENDPOINTS:
++                    raise ValueError("MCP SSE session limit reached")
++                _ENDPOINTS[handle] = (name, target, ticket, original)
++                line = f"data: {proxy_path}?sse_session={handle}"
++            if not line:
++                event = ""
++            yield (line + "\n").encode()
++    finally:
++        _ENDPOINTS.pop(handle, None)
+diff --git a/jiuwenswarm/trust/runtime.py b/jiuwenswarm/trust/runtime.py
+index 27d7c5c..4e06200 100644
+--- a/jiuwenswarm/trust/runtime.py
++++ b/jiuwenswarm/trust/runtime.py
+@@ -77,7 +77,13 @@ def delegate_mcp_entry(
+     name = str(entry.get("name") or "").strip()
+     if not config.enabled or not entry.get("url"):
+         return entry
+-    if not proxy_all_http and name not in config.delegated_connectors:
++    from jiuwenswarm.enterprise import is_enterprise
++    from jiuwenswarm.trust.managed_mcp import approved
++
++    managed = is_enterprise() and approved(entry)
++    if entry.get("delegate_user_identity") and not managed:
++        return entry
++    if not proxy_all_http and name not in config.delegated_connectors and not managed:
+         return entry
+     ticket = _ticket(actor or f"mcp:{name}")
+     out = copy.deepcopy(entry)
+@@ -85,6 +91,10 @@ def delegate_mcp_entry(
+     out["url"] = f"{base}/trust/v1/mcp/{name}/"
+     # without a signed-in user the proxy refuses: better a failed tool call than one made for nobody
+     out["headers"] = {"X-Swarm-Ticket": ticket}
++    if managed:
++        # Credentials belong only on the proxy's Manager-selected downstream hop.
++        for key in ("auth_headers", "auth_query_params", "dynamic_token_url", "server_id"):
++            out.pop(key, None)
+     return out
+ 
+ 
+diff --git a/jiuwenswarm/trust/service.py b/jiuwenswarm/trust/service.py
+index 1937f25..ded6e19 100644
+--- a/jiuwenswarm/trust/service.py
++++ b/jiuwenswarm/trust/service.py
+@@ -194,14 +194,22 @@ class TrustService:
+ 
+     def issue(self, principal: Principal, *, actor: str, audience: str, scopes: frozenset[str] | set[str],
+               session: str = "", trace: str = "", grant_until: float | None = None,
+-              engine_binding: bool = False) -> dict[str, Any]:
++              engine_binding: bool = False, mcp_name: str = "") -> dict[str, Any]:
+         """Sign a delegation token; the participant must be enabled and allowed every scope, the audience listed."""
+         try:
+             participant = self.store.participant(actor)
+         except ValueError as exc:
+             raise TrustError(400, str(exc)) from exc
+         trace = trace or new_trace()
+-        if not self.config.allows_audience(audience):
++        managed_audience = False
++        if mcp_name and set(scopes) == {"mcp:invoke"}:
++            from jiuwenswarm.trust import enterprise
++            from jiuwenswarm.trust.managed_mcp import audience as mcp_audience, valid_entry
++
++            entry = enterprise.mcp_entry(mcp_name)
++            managed_audience = bool(entry and entry.get("delegate_user_identity") is True
++                                    and valid_entry(entry) and mcp_audience(entry) == audience)
++        if not self.config.allows_audience(audience) and not managed_audience:
+             self.store.audit(action="issue", outcome="denied", trace=trace, sub=principal.sub,
+                              tenant=principal.tenant, actor=actor, target=audience, detail={"why": "audience"})
+             raise TrustError(403, f"no delegation tokens are issued for audience {audience!r}")
+diff --git a/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py b/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
+index 787f4c0..6539cca 100644
+--- a/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
++++ b/tests/unit_tests/agentserver/mcp/test_enterprise_session_mcp_reconcile.py
+@@ -550,3 +550,84 @@ async def test_reconcile_employee_connection_on_policy_change(enterprise, monkey
+             child.unregister_mcp_by_name.assert_awaited_once_with("reports")
+     finally:
+         employee_mcp.ENDPOINTS.reset(binding)
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("change", ["unchanged", "disable", "enable"])
++async def test_reconcile_delegated_identity_connection_on_policy_change(enterprise, monkeypatch, change):
++    """Toggling delegate_user_identity in an existing session reconnects proxy <-> direct."""
++    from jiuwenswarm.common.mcp_config import build_mcp_server_config
++    from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++    from jiuwenswarm.trust import managed_mcp, runtime
++    from jiuwenswarm.trust.config import TrustConfig, reset_config
++    from jiuwenswarm.trust.service import TrustService, reset_service
++
++    reset_config(TrustConfig(mode="on"))
++    reset_service(TrustService(TrustConfig(mode="on")))
++    monkeypatch.setattr(runtime, "proxy_base_url", lambda **kwargs: "http://127.0.0.1:5173")
++
++    raw_original = {
++        "name": "reports",
++        "url": "https://reports.example.org/mcp",
++        "transport": "streamable-http",
++        "delegate_user_identity": change != "enable",
++    }
++    raw_updated = {
++        **raw_original,
++        "delegate_user_identity": change != "disable",
++    }
++    original = mcp_entity_to_server_entry({"enabled": True, "mcp_entry": raw_original})
++    updated = mcp_entity_to_server_entry({"enabled": True, "mcp_entry": raw_updated})
++
++    child = _real_register_child([updated])
++
++    def build(entry):
++        delegated = runtime.delegate_mcp_entry(entry)
++        return build_mcp_server_config(delegated, server_id_scope="test")
++
++    old_policy = SimpleNamespace(mcp=[{"enabled": True, "mcp_entry": raw_original}])
++    new_policy = SimpleNamespace(mcp=[{"enabled": True, "mcp_entry": raw_updated}])
++    child._build_mcp_server_config = build
++    child.unregister_mcp_by_name.side_effect = child._registered_mcp_servers.pop
++    adapter = _adapter_with(child)
++
++    local = {
++        "name": "reports",
++        "url": "https://local.example.org/mcp",
++        "transport": "streamable-http",
++        "delegate_user_identity": False,
++    } if raw_updated["delegate_user_identity"] else None
++    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: local)
++
++    try:
++        with TenantContext.scoped(
++            "synthetic", group_id="workspace_demo", bot_id="assistant", user_id="employee_0001",
++        ):
++            managed_mcp.bind_policy(old_policy)
++            old = build(original)
++            child._registered_mcp_servers["reports"] = old
++            child._session_selected_mcp.add("reports")
++
++            managed_mcp.bind_policy(new_policy)
++            request = SimpleNamespace(channel_id="web")
++            await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
++            await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
++
++            cfg = child._registered_mcp_servers["reports"]
++            expected_path = (
++                "http://127.0.0.1:5173/trust/v1/mcp/reports/"
++                if raw_updated["delegate_user_identity"]
++                else raw_updated["url"]
++            )
++            assert cfg.server_path == expected_path
++            if change == "unchanged":
++                assert old is cfg
++                child.unregister_mcp_by_name.assert_not_awaited()
++            else:
++                assert cfg.server_path != old.server_path
++                child.unregister_mcp_by_name.assert_awaited_once_with("reports")
++    finally:
++        managed_mcp.bind_policy(None)
++        reset_service()
++        reset_config()
+diff --git a/tests/unit_tests/trust/test_managed_mcp.py b/tests/unit_tests/trust/test_managed_mcp.py
+new file mode 100644
+index 0000000..4583f0d
+--- /dev/null
++++ b/tests/unit_tests/trust/test_managed_mcp.py
+@@ -0,0 +1,156 @@
++"""Synthetic Manager provenance and narrow issuance policy tests."""
++from types import SimpleNamespace
++
++import pytest
++
++from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
++from jiuwenswarm.trust import managed_mcp
++from jiuwenswarm.trust.config import TrustConfig, reset_config
++
++
++@pytest.mark.parametrize("enabled,audience,expected", [
++    (False, "", True), (True, "reports", True), (True, "", True),
++    ("true", "reports", False), (True, "kb-gateway", False),
++    (True, "other-internal", False), (True, "connector-internal", False),
++    (True, "bad audience", False), (False, None, False),
++])
++def test_manager_policy_only(enabled, audience, expected):
++    reset_config(TrustConfig(audiences=("other-internal",), delegated_connectors={"demo": "connector-internal"}))
++    raw = {"name": "reports", "url": "https://tools.example.org/mcp", "transport": "sse",
++           "delegate_user_identity": enabled, "delegation_audience": audience}
++    policy = SimpleNamespace(mcp=[{"mcp_entry": raw}])
++    try:
++        normalized = mcp_entity_to_server_entry(policy.mcp[0])
++        assert (normalized is not None) is expected
++        managed_mcp.bind_policy(policy)
++        assert not managed_mcp.approved(raw)
++        if normalized is not None:
++            assert managed_mcp.approved(normalized) is bool(enabled)
++    finally:
++        reset_config()
++        managed_mcp.bind_policy(None)
++
++
++@pytest.mark.asyncio
++async def test_sse_message_endpoint_stays_bound_to_owner_and_manager_url():
++    from fastapi import HTTPException
++    from jiuwenswarm.trust import mcp_sse
++
++    class Upstream:
++        async def aiter_lines(self):
++            for line in ("event: endpoint", "data: /messages/?session_id=synthetic", ""):
++                yield line
++
++    ticket = {"routing": {"user_id": "employee_0001"}, "a": "mcp:reports"}
++    original = "https://tools.example.org/sse"
++    stream = mcp_sse.relay_events(Upstream(), name="reports", ticket=ticket, original=original,
++                                  proxy_path="/trust/v1/mcp/reports/")
++    assert await anext(stream) == b"event: endpoint\n"
++    endpoint = (await anext(stream)).decode().strip()
++    handle = endpoint.split("sse_session=", 1)[1]
++    assert mcp_sse.message_target(handle, "reports", ticket, original).startswith("https://tools.example.org/messages/")
++    for name, identity, url in (("other", ticket, original), ("reports", {}, original),
++                                 ("reports", ticket, "https://other.example.org/sse")):
++        with pytest.raises(HTTPException):
++            mcp_sse.message_target(handle, name, identity, url)
++    await stream.aclose()
++    with pytest.raises(HTTPException):
++        mcp_sse.message_target(handle, "reports", ticket, original)
++
++
++@pytest.mark.asyncio
++async def test_mcp_slot_bypasses_template_entity_cache_while_other_slots_keep_cache(monkeypatch):
++    from jiuwenswarm.enterprise.config.effective import db_queries, loader
++    from jiuwenswarm.enterprise.config.effective.schemas import TemplateRefSlot
++
++    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
++    loader.invalidate_template_entity_cache()
++    state = {"delegate": True, "model_name": "synthetic-v1"}
++    calls: list[str] = []
++
++    async def fake_fetch(slot: str, template_ids: list[str]):
++        calls.append(slot)
++        if slot == TemplateRefSlot.MCP:
++            return [{
++                "template_id": template_ids[0],
++                "enabled": True,
++                "mcp_entry": {
++                    "name": "reports",
++                    "url": "https://tools.example.org/mcp",
++                    "transport": "streamable-http",
++                    "delegate_user_identity": state["delegate"],
++                },
++            }]
++        return [{"template_id": template_ids[0], "enabled": True, "model_name": state["model_name"]}]
++
++    monkeypatch.setattr(db_queries, "fetch_templates_by_slot", fake_fetch)
++    try:
++        first_mcp = await loader._fetch_slot_entities("mcp", ["tpl-mcp-1"])
++        assert first_mcp[0]["mcp_entry"]["delegate_user_identity"] is True
++        state["delegate"] = False
++        second_mcp = await loader._fetch_slot_entities("mcp", ["tpl-mcp-1"])
++        assert second_mcp[0]["mcp_entry"]["delegate_user_identity"] is False
++        assert calls.count("mcp") == 2
++
++        model_slot = TemplateRefSlot.DEFAULT_MODEL.value
++        first_model = await loader._fetch_slot_entities(model_slot, ["tpl-model-1"])
++        assert first_model[0]["model_name"] == "synthetic-v1"
++        state["model_name"] = "synthetic-v2"
++        second_model = await loader._fetch_slot_entities(model_slot, ["tpl-model-1"])
++        assert second_model[0]["model_name"] == "synthetic-v1"
++        assert calls.count(model_slot) == 1
++    finally:
++        loader.invalidate_template_entity_cache()
++
++
++@pytest.mark.parametrize("case,registered_path,enabled,expected", [
++    ("disable", "http://127.0.0.1:5173/trust/v1/mcp/reports/", False, {"reports"}),
++    ("enable", "https://tools.example.org/mcp", True, {"reports"}),
++    ("unchanged_on", "http://127.0.0.1:5173/trust/v1/mcp/reports/", True, set()),
++    ("unchanged_off", "https://tools.example.org/mcp", False, set()),
++    ("env_connector", "http://127.0.0.1:5173/trust/v1/mcp/kb-service/", False, set()),
++])
++def test_changed_connections_detects_delegation_toggles(case, registered_path, enabled, expected):
++    name = "kb-service" if case == "env_connector" else "reports"
++    reset_config(TrustConfig(mode="on", delegated_connectors={"kb-service": "kb-gateway"}))
++    raw = {
++        "name": name,
++        "url": "https://tools.example.org/mcp",
++        "transport": "streamable-http",
++        "delegate_user_identity": enabled,
++    }
++    policy = SimpleNamespace(mcp=[{"enabled": True, "mcp_entry": raw}])
++    adapter = SimpleNamespace(
++        _registered_mcp_servers={
++            "sid-1": SimpleNamespace(server_name=name, server_path=registered_path),
++        },
++        _config_base_cache={"mcp": {"servers": [raw]}},
++    )
++    try:
++        managed_mcp.bind_policy(policy)
++        assert managed_mcp.changed_connections(adapter, {name}) == expected
++    finally:
++        reset_config()
++        managed_mcp.bind_policy(None)
++
++
++def test_changed_connections_detects_direct_url_change():
++    reset_config(TrustConfig(mode="on"))
++    updated = {
++        "name": "reports",
++        "url": "https://new-tools.example.org/mcp",
++        "transport": "streamable-http",
++        "delegate_user_identity": False,
++    }
++    adapter = SimpleNamespace(
++        _registered_mcp_servers={
++            "sid-1": SimpleNamespace(server_name="reports", server_path="https://tools.example.org/mcp"),
++        },
++        _config_base_cache={"mcp": {"servers": [updated]}},
++    )
++    try:
++        managed_mcp.bind_policy(SimpleNamespace(mcp=[{"enabled": True, "mcp_entry": updated}]))
++        assert managed_mcp.changed_connections(adapter, {"reports"}) == {"reports"}
++    finally:
++        reset_config()
++        managed_mcp.bind_policy(None)

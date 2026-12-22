@@ -29,29 +29,24 @@ from app.services.packs import service as pack_service
 from tests.pack_helpers import NODE_PACK_FLOW, make_node_pack, make_pack
 from tests.proc import git as proc_git
 from tests.proc import run as run_cmd
-from tests.test_private_packs import (AS_OTHER, AS_OWNER, MINE, OWNER, install, post_zip, project,  # noqa: F401
-                                       real_flow_env, zipped)
+from tests.test_private_packs import (ADMIN_UPLOADS, AS_ADMIN, AS_OTHER, AS_OWNER, MINE, OWNER, install,
+                                      post_zip, project, real_flow_env, upload, zipped)  # noqa: F401
 
 CATEGORIES = ("capability", "industry", "system", "provider")
-URL = "/api/v1/packs/dev-skills/{}"
+URL = "/api/v1/packs/dev-skills/download"
 
 
-@pytest.fixture(autouse=True)
-def enable_plugin_dev(monkeypatch):
-    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
-
-
-def skill_zip(client, category: str, headers=None) -> bytes:
-    res = client.get(URL.format(category), headers=AS_OWNER if headers is None else headers)
+def skill_zip(client, headers=None) -> bytes:
+    res = client.get(URL, headers=AS_OWNER if headers is None else headers)
     assert res.status_code == 200, res.text
     return res.content
 
 
-def skill_dir(client, tmp_path: Path, category: str) -> Path:
-    dest = tmp_path / f"skill-{category}"
-    with zipfile.ZipFile(io.BytesIO(skill_zip(client, category))) as archive:
+def skill_dir(client, tmp_path: Path) -> Path:
+    dest = tmp_path / "download"
+    with zipfile.ZipFile(io.BytesIO(skill_zip(client))) as archive:
         archive.extractall(dest)
-    return dest / f"onto-plugin-dev-{category}"
+    return dest / "construction-plugin-dev"
 
 
 def pack_tool(skill: Path, *args, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -68,6 +63,7 @@ def tool_check(skill: Path, directory: Path, *flags) -> tuple[int, dict]:
 
 def server_results(manager, directory: Path) -> dict[str, str]:
     """和 UploadStore.run_checks 同样的调用：普通用户上传按租户包查。"""
+    manager.packs.core_version()
     repository = manager.packs.repository
     stable = repository.latest("core", "stable")
     core_names = checks.declared_names(repository.manifest("core", stable), repository.version_dir("core", stable))
@@ -93,68 +89,85 @@ def upload_time_ids(report: dict) -> set[str]:
 
 def test_login_required_and_download_link_token(real_flow_env):
     client, _manager, _tmp = real_flow_env
-    url = URL.format("capability")
+    url = URL
     assert client.get(url).status_code == 401
     assert client.get(f"{url}?token=bad-token").status_code == 401
     # 浏览器的下载链接带不了头，前端走 ?token=
     assert client.get(f"{url}?token=owner-token").status_code == 200
 
 
-@pytest.mark.parametrize("category", CATEGORIES)
-def test_each_category_downloads_a_complete_skill(real_flow_env, category):
-    client, _manager, _tmp = real_flow_env
-    res = client.get(URL.format(category), headers=AS_OWNER)
-    assert res.status_code == 200, res.text
-    assert res.headers["content-type"] == "application/zip"
-    assert f'filename="onto-plugin-dev-{category}.zip"' in res.headers["content-disposition"]
-    assert len(res.content) < 512 * 1024  # 现在的公开包数量下；最坏大小见 dev_skill.py 开头
-    top = f"onto-plugin-dev-{category}"
+def test_downloads_one_complete_skill(real_flow_env):
+    client, _manager, tmp_path = real_flow_env
+    res = client.get(URL, headers=AS_OWNER)
+    assert res.status_code == 200 and res.headers["content-type"] == "application/zip"
+    assert res.headers["cache-control"] == "no-store"
+    assert 'filename="construction-plugin-dev.zip"' in res.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(res.content)) as archive:
-        names = set(archive.namelist())
-        assert all(name.startswith(f"{top}/") for name in names)
-        for rel in ("SKILL.md", "platform.json", "references/protocol.md", f"references/{category}.md",
-                    "scripts/pack_tool.py", "scripts/checker/services/packs/checks.py"):
-            assert f"{top}/{rel}" in names
-        assert any(name.startswith(f"{top}/references/examples/") and name.endswith("/manifest.yaml") for name in names)
-        skill_md = archive.read(f"{top}/SKILL.md").decode("utf-8")
-        snapshot = json.loads(archive.read(f"{top}/platform.json"))
-    front = yaml.safe_load(skill_md.split("---")[1])
-    assert front["name"] == top and "时使用" in front["description"]
-    assert "{{" not in skill_md
-    for phrase in ("pack_tool.py init", "pack_tool.py build", "安装插件", "启用到项目", f"references/{category}.md"):
-        assert phrase in skill_md
-    assert snapshot["kernel_api"] == mf.KERNEL_API and snapshot["category"] == category
+        assert all(name.startswith("construction-plugin-dev/") for name in archive.namelist())
+        archive.extractall(tmp_path)
+    skill = tmp_path / "construction-plugin-dev"
+    front = yaml.safe_load((skill / "SKILL.md").read_text(encoding="utf-8").split("---")[1])
+    assert front["name"] == skill.name
+    for category in CATEGORIES:
+        assert (skill / "references" / f"{category}.md").is_file()
+        examples = Path(config.ASSETS_DIR) / dev_skill.ASSET_DIR / "examples" / category
+        for example in examples.rglob("*"):
+            if example.is_file() and "__pycache__" not in example.parts and example.name != ".DS_Store":
+                assert (skill / "references/examples" / example.relative_to(examples)).is_file()
+    snapshot = json.loads((skill / "platform.json").read_bytes())
+    assert snapshot["category"] == "all" and snapshot["kernel_api"] == mf.KERNEL_API
     assert snapshot["limits"] == {"zip_bytes": 20 * 1024 * 1024, "extracted_bytes": 64 * 1024 * 1024, "files": 2000}
     assert "core" in snapshot["packs"] and snapshot["core"]["names"]["commands"]
+    assert "write.pause" in snapshot["bridge_protected_methods"]
+    assert snapshot["bridge_capabilities"]["data.get"] == "data"
+    for kind in ("command", "page", "node", "industry", "system", "source", "converter"):
+        name = "demo-" + kind
+        cli = [sys.executable, "-I", str(skill / "scripts/plugin.py")]
+        run_cmd([*cli, "init", name, "--kind", kind], cwd=tmp_path, check=True, timeout=60)
+        result = run_cmd([*cli, "build", str(tmp_path / name / "pack"), "--json"],
+                         cwd=tmp_path, text=True, capture_output=True, check=True, timeout=60)
+        report = json.loads(result.stdout)
+        assert report["ok"] and Path(report["zip"]).is_file()
+        assert report["snapshot"]["core"] == snapshot["core"]["version"]
+        if kind == "page":
+            assert report["page_contract"]["source"] == "目标平台"
 
 
-def test_provider_skill_says_admin_must_trust_the_connector(real_flow_env):
-    """多源连接器上传后要管理员信任才运行（ADR-0104），连接器包的 skill 要原样交代。"""
+def test_download_does_not_capture_pack_detail_or_old_category_paths(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    assert "「信任」才运行" in (skill_dir(client, tmp_path, "provider") / "SKILL.md").read_text(encoding="utf-8")
-    assert "「信任」才运行" not in (skill_dir(client, tmp_path, "capability") / "SKILL.md").read_text(encoding="utf-8")
+    project(client)
+    install(client, tmp_path, "dev-skills", headers=AS_OWNER, tenant=True)
+    detail = client.get("/api/v1/packs/dev-skills", headers=AS_OWNER)
+    assert detail.status_code == 200 and detail.json()["name"] == "dev-skills"
+    for category in CATEGORIES:
+        assert client.get(f"/api/v1/packs/dev-skills/{category}", headers=AS_OWNER).status_code == 404
 
 
-@pytest.mark.parametrize("category", ["exporter", "node", "nope", "core"])
-def test_categories_without_a_skill_are_404(real_flow_env, category):
-    client, _manager, _tmp = real_flow_env
-    res = client.get(URL.format(category), headers=AS_OWNER)
-    assert res.status_code == 404 and res.json()["code"] == "not_found"
-
-
-def test_no_private_pack_names_in_the_zip(real_flow_env):
+def test_next_download_reflects_published_packs_and_limits_but_excludes_private_packs(real_flow_env, monkeypatch):
     client, _manager, tmp_path = real_flow_env
+    def download_snapshot():
+        with zipfile.ZipFile(io.BytesIO(skill_zip(client))) as archive:
+            return json.loads(archive.read("construction-plugin-dev/platform.json"))
+
+    initial = download_snapshot()
+    public = "sample-public"
+    assert public not in initial["packs"]
     secret = "theirs-only-pack"
     project(client)
     install(client, tmp_path, secret, headers=AS_OTHER, tenant=True)
-    for category in CATEGORIES:
-        data = skill_zip(client, category)
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for name in archive.namelist():
-                assert secret not in name
-                assert secret not in archive.read(name).decode("utf-8", errors="ignore"), name
-    snapshot = json.loads((skill_dir(client, tmp_path, "capability") / "platform.json").read_text(encoding="utf-8"))
-    assert secret not in snapshot["packs"]
+    monkeypatch.setitem(dev_skill.LIMITS, "pack_private_upload_bytes", 10 * 1024 * 1024)
+    for version in ("0.1.0", "0.2.0"):
+        upload_record = upload(client, tmp_path, public, version=version, headers=AS_ADMIN, path=ADMIN_UPLOADS)
+        res = client.post(f"{ADMIN_UPLOADS}/{upload_record['id']}/publish", json={"channel": "stable"}, headers=AS_ADMIN)
+        assert res.status_code == 200, res.text
+        snapshot = download_snapshot()
+        assert snapshot["limits"]["zip_bytes"] == 10 * 1024 * 1024
+        assert snapshot["packs"][public]["stable"] == version
+        assert snapshot["packs"][public]["versions"][0] == version
+        assert secret not in snapshot["packs"]
+    with zipfile.ZipFile(io.BytesIO(skill_zip(client))) as archive:
+        for name in archive.namelist():
+            assert secret not in name and secret.encode() not in archive.read(name), name
 
 
 def test_snapshot_is_bounded_and_always_keeps_core(real_flow_env, monkeypatch):
@@ -171,7 +184,7 @@ def test_snapshot_is_bounded_and_always_keeps_core(real_flow_env, monkeypatch):
 
 def test_checker_is_the_server_code_and_snapshots_match(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     app_dir = Path(dev_skill.__file__).resolve().parents[2]
     for rel in dev_skill.CHECKER_SOURCES:
         assert (skill / "scripts" / "checker" / rel).read_bytes() == (app_dir / rel).read_bytes(), rel
@@ -181,7 +194,7 @@ def test_checker_is_the_server_code_and_snapshots_match(real_flow_env):
 
 def test_protocol_comes_from_backend_constants(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    text = (skill_dir(client, tmp_path, "capability") / "references" / "protocol.md").read_text(encoding="utf-8")
+    text = (skill_dir(client, tmp_path) / "references" / "protocol.md").read_text(encoding="utf-8")
     for values in (mf.KINDS, mf.CATEGORIES, mf.LIST_FIELDS, mf.NAV_ICONS, mf.BUILTIN_PAGES, mf.PROTECTED_DIRS,
                    (need.REQUIRED, need.OPTIONAL), need.LEGACY_DROPPED, checks.RESERVED_PACK_NAMES,
                    artifact_registry.FORMATS, artifact_registry.FIELD_TYPES, ("object", "released")):
@@ -301,7 +314,7 @@ def test_offline_check_reaches_the_same_conclusion_as_the_server(real_flow_env, 
     client, manager, tmp_path = real_flow_env
     builder, expected = CASES[case]
     directory = builder(tmp_path / "src")
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     server = server_results(manager, directory)
     code, report = tool_check(skill, directory, "--verify-only")
     assert tool_results(report) == server
@@ -312,7 +325,7 @@ def test_offline_check_reaches_the_same_conclusion_as_the_server(real_flow_env, 
 def test_check_writes_checksums_then_the_server_agrees(real_flow_env):
     client, manager, tmp_path = real_flow_env
     directory = make_pack(tmp_path / "src", "my-pack", "0.1.0", tenant=True, checksums=False)
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     assert "checksums" in fails(server_results(manager, directory))
     code, report = tool_check(skill, directory)
     assert code == 0 and report["ok"]
@@ -323,7 +336,8 @@ def test_check_writes_checksums_then_the_server_agrees(real_flow_env):
 
 def test_public_pack_name_is_rejected_offline_like_the_server(real_flow_env):
     client, manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    manager.packs.core_version()
+    skill = skill_dir(client, tmp_path)
     name = next(name for name in json.loads((skill / "platform.json").read_text(encoding="utf-8"))["packs"] if name != "core")
     directory = make_pack(tmp_path / "src", name, "9.9.9", tenant=True, files={f"commands/{name}-mine.md": "跑\n"})
     assert not manager.packs.repository.name_free(name, OWNER)
@@ -340,7 +354,7 @@ def test_name_taken_by_someone_elses_private_pack_is_upload_time(real_flow_env):
     project(client)
     install(client, tmp_path, "shared-name", headers=AS_OTHER, tenant=True)
     directory = make_pack(tmp_path / "mine", "shared-name", "0.2.0", tenant=True)
-    code, report = tool_check(skill_dir(client, tmp_path, "capability"), directory)
+    code, report = tool_check(skill_dir(client, tmp_path), directory)
     assert code == 0 and "private_name" in upload_time_ids(report)
     accepted = post_zip(client, MINE, zipped(directory), AS_OWNER)
     detail = client.get(f"{MINE}/{accepted.json()['id']}", headers=AS_OWNER).json()
@@ -353,14 +367,14 @@ def test_same_version_already_installed_is_upload_time(real_flow_env):
     project(client)
     install(client, tmp_path, "my-notes", tenant=True)
     directory = make_pack(tmp_path / "again", "my-notes", "0.1.0", tenant=True)
-    code, report = tool_check(skill_dir(client, tmp_path, "capability"), directory)
+    code, report = tool_check(skill_dir(client, tmp_path), directory)
     assert code == 0 and "same_version" in upload_time_ids(report)
     assert "names" in fails(server_results(manager, directory))
 
 
 def test_dependency_outside_public_packs_is_upload_time(real_flow_env):
     client, manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     mixed = make_pack(tmp_path / "mixed", "my-pack", "0.1.0", tenant=True, depends={"my-base": ">=0.1", "core": ">=99.0"})
     code, report = tool_check(skill, mixed)
     compat = next(item for item in report["checks"] if item["id"] == "compat")
@@ -379,10 +393,12 @@ def test_dependency_outside_public_packs_is_upload_time(real_flow_env):
 
 def test_python_version_difference_is_upload_time(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     directory = make_pack(tmp_path / "src", "my-pack", "0.1.0", tenant=True, files={**RUN, "scripts/run.py": "print(1)\n"})
-    assert "python_syntax" not in upload_time_ids(tool_check(skill, directory)[1])
     platform = json.loads((skill / "platform.json").read_text(encoding="utf-8"))
+    platform["python"] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    (skill / "platform.json").write_text(json.dumps(platform), encoding="utf-8")
+    assert "python_syntax" not in upload_time_ids(tool_check(skill, directory)[1])
     platform["python"] = "2.7"
     (skill / "platform.json").write_text(json.dumps(platform), encoding="utf-8")
     assert "python_syntax" in upload_time_ids(tool_check(skill, directory)[1])
@@ -390,7 +406,7 @@ def test_python_version_difference_is_upload_time(real_flow_env):
 
 def test_no_bash_locally_is_upload_time_not_a_pass(real_flow_env):
     client, manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     directory = make_pack(tmp_path / "src", "my-pack", "0.1.0", tenant=True, files={**RUN, "scripts/bad.sh": "if then\n"})
     assert "syntax" in fails(server_results(manager, directory))
     done = pack_tool(skill, "check", directory, "--json", cwd=tmp_path, env={"PATH": str(tmp_path / "empty")})
@@ -404,7 +420,7 @@ def test_no_bash_locally_is_upload_time_not_a_pass(real_flow_env):
 @pytest.mark.parametrize("without_fcntl", [False, True])
 def test_checker_runs_without_the_backend_on_the_path(real_flow_env, without_fcntl):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     directory = make_node_pack(tmp_path / "src", tenant=True, contributes={"metrics": [{"name": "good_one"}]})
     block_fcntl = "sys.modules['fcntl'] = None\n" if without_fcntl else ""
     code = (
@@ -425,7 +441,7 @@ def test_checker_runs_without_the_backend_on_the_path(real_flow_env, without_fcn
 
 def test_missing_pyyaml_gives_a_clear_message(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     code = (
         "import runpy, sys\n"
         "sys.modules['yaml'] = None\n"
@@ -439,8 +455,8 @@ def test_missing_pyyaml_gives_a_clear_message(real_flow_env):
 
 def test_init_refuses_bad_names_and_kinds(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
-    for args in (["Bad_Name"], ["ontology"], ["core"], ["my-pack", "--kind", "provider"]):
+    skill = skill_dir(client, tmp_path)
+    for args in (["Bad_Name"], ["ontology"], ["core"], ["my-pack", "--kind", "unknown"]):
         done = pack_tool(skill, "init", *args, cwd=tmp_path)
         assert done.returncode == 1 and done.stderr, args
     assert pack_tool(skill, "init", "my-pack", cwd=tmp_path).returncode == 0
@@ -450,7 +466,7 @@ def test_init_refuses_bad_names_and_kinds(real_flow_env):
 
 def test_init_leaves_no_sample_name_behind(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     for kind, name in (("capability", "my-notes"), ("node", "my-review")):
         assert pack_tool(skill, "init", name, "--kind", kind, cwd=tmp_path).returncode == 0
         directory = tmp_path / name
@@ -463,7 +479,7 @@ def test_init_leaves_no_sample_name_behind(real_flow_env):
 
 def test_build_zip_root_is_the_pack_without_junk(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     directory = make_pack(tmp_path / "src", "my-pack", "0.1.0", tenant=True)
     (directory / "__pycache__").mkdir()
     (directory / "__pycache__" / "x.cpython-311.pyc").write_bytes(b"\0")
@@ -480,7 +496,7 @@ def test_build_zip_root_is_the_pack_without_junk(real_flow_env):
 
 def test_build_stops_on_failures_and_limits(real_flow_env):
     client, _manager, tmp_path = real_flow_env
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
     out = tmp_path / "dist"
     bad = make_pack(tmp_path / "bad", "my-pack", "0.1.0", tenant=True, files={**RUN, "scripts/bad.py": "def (:\n"})
     assert pack_tool(skill, "build", bad, "--out", out, cwd=tmp_path).returncode == 1
@@ -517,10 +533,11 @@ def _upload_and_install(client, built_zip: Path) -> dict:
 
 
 def _make(client, tmp_path: Path, category: str, name: str, *init_args, edit=None) -> tuple[Path, dict]:
-    skill = skill_dir(client, tmp_path, category)
+    skill = skill_dir(client, tmp_path)
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
-    done = pack_tool(skill, "init", name, *init_args, cwd=work)
+    kind_args = init_args or ("--kind", category)
+    done = pack_tool(skill, "init", name, *kind_args, cwd=work)
     assert done.returncode == 0, done.stderr
     directory = work / name
     if edit:
@@ -603,7 +620,7 @@ def test_check_node_in_the_reference_blocks_until_the_ontology_passes(real_flow_
     """参考文档教的检查类节点：脚本有没过的条目时节点不算完成（挡发布），改好再跑才完成；命令和节点跑同一个脚本。"""
     client, manager, tmp_path = real_flow_env
     pid = project(client)
-    skill = skill_dir(client, tmp_path, "capability")
+    skill = skill_dir(client, tmp_path)
 
     def edit(directory: Path) -> None:
         for old in (directory / "scripts").iterdir():

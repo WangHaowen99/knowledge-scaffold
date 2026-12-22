@@ -9,6 +9,15 @@ x-fga: &fga
     OPENFGA_LOG_LEVEL: warn
 
 services:
+  weknora-adapter:
+    profiles: [weknora]
+    env_file: !reset []
+    environment:
+      WEKNORA_AUTHZ_SYNC_ENABLED: "false"
+      WEKNORA_TENANT_KEYS: ""
+      WEKNORA_ADMIN_TENANT_KEYS: ""
+      WEKNORA_AUTHZ_ADMIN_KEY: ""
+
   dap-postgres:
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, deepanalyze, -d, deepanalyze]
@@ -46,6 +55,7 @@ services:
       AUTHZ_DATABASE_URL: postgres://authz:${AUTHZ_DB_PASSWORD:?missing authz database password}@authz-postgres:5432/authz?sslmode=disable
       AUTHZ_OPENFGA_URL: http://openfga:8080
       AUTHZ_ENTERPRISE: "true"
+      AUTHZ_ENABLED_BACKENDS: ${KBS_AUTHZ_ENABLED_BACKENDS:-dap,ojw}
       AUTHZ_IDENTITY_URL: ${AUTHZ_IDENTITY_URL:-http://identity:8770}
       AUTHZ_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
       AUTHZ_KEYS: gateway=AUTHZ_ACCESS_KEY:access;admin=AUTHZ_ADMIN_KEY:admin
@@ -61,7 +71,7 @@ services:
 
   authz-admin:
     image: kb-suite/authz-admin:${KBS_AUTHZ_TAG:-knowledge}
-    networks: [enterprise]
+    networks: [default, enterprise]
     ports: !reset []
     env_file: !reset []
     build: !reset null
@@ -74,6 +84,8 @@ services:
       AUTHZ_ADMIN_MANAGER_URL: ${AUTHZ_ADMIN_MANAGER_URL:-http://manager:8765}
       AUTHZ_ADMIN_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
       AUTHZ_ADMIN_PLATFORM_ROLE_IDS: platform_admin
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:-}
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:+${KBGW_WEKNORA_ADAPTER_KEY:-}}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
       interval: 3s
@@ -84,7 +96,7 @@ services:
     image: kb-suite/kb-gateway:${KBS_AUTHZ_TAG:-knowledge}
     environment:
       KBGW_ENTERPRISE: "true"
-      KBGW_AUTHZ_MODE: enforce
+      KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-enforce}
       KBGW_AUTHZ_URL: http://authz:8080
       KBGW_AUTHZ_KEY: ${AUTHZ_ACCESS_KEY:?missing gateway key}
       KBGW_TRUST_MODE: required

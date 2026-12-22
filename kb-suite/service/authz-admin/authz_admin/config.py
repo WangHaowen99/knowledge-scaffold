@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     authz_admin_key: SecretStr = SecretStr("")
     authz_access_key: SecretStr = SecretStr("")
     weknora_adapter_url: str = ""
+    weknora_adapter_key: SecretStr = SecretStr("")
     weknora_adapter_admin_key: SecretStr = SecretStr("")
     kb_auth_jwks_url: str = ""
     kb_auth_issuer: str = "kb-auth"

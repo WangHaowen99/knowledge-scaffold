@@ -1,11 +1,13 @@
 import gzip
 import hashlib
+import ipaddress
 from io import BytesIO
 import os
 from pathlib import Path
 import re
 import tarfile
 import tempfile
+from urllib.parse import urlparse, urlsplit
 from urllib.request import urlopen
 
 from enterprise_cli import run
@@ -19,6 +21,8 @@ SHA256 = '5ee5f305bc67d7230a04c87d9dea90eaa0347592b20556ac71315c0279db3081'
 SERVICES = ('hub-init', 'hub-credentials', 'hub-mysql', 'hub-redis', 'hub-objects',
             'hub-backend', 'hub-edge', 'hub-frontend')
 VOLUMES = ('database', 'objects', 'signing', 'bundle', 'tls', 'trust')
+ADAPTER = ('combined.py', 'enterprise_market.py', 'enterprise_policy.py', 'enterprise_sso.py',
+           'identity_extensions/workswarm/__init__.py', 'edge.conf')
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 MAX_TAR_BYTES = 32 * 1024 * 1024
 
@@ -33,6 +37,34 @@ def select_port(current, *, first_install=False):
     if not 1024 <= port <= 65535:
         raise ValueError('KBS_SKILLHUB_PORT must be between 1024 and 65535')
     return port
+
+
+def site(port, origin='', bind=''):
+    """Browser origin and listen address of the Hub site.
+
+    KBS_SKILLHUB_ORIGIN / KBS_SKILLHUB_BIND win, then the recorded values passed in, then loopback.
+    The origin is the address browsers use (directly or through a TLS gateway that keeps the Host header);
+    Hub sign-in callbacks and links are built from it, so other host names are redirected to it.
+    """
+    origin = (os.getenv('KBS_SKILLHUB_ORIGIN', '').strip() or origin).rstrip('/') or f'http://127.0.0.1:{port}'
+    address = urlsplit(origin)
+    try:
+        address_port = address.port
+    except ValueError:
+        address_port = -1
+    valid_authority = bool(address.hostname) and address_port != -1
+    extra_parts = (address.username, address.password, address.path, address.query, address.fragment)
+    if address.scheme not in ('http', 'https') or not valid_authority or any(extra_parts):
+        raise ValueError('KBS_SKILLHUB_ORIGIN must be an origin such as https://hub.example.com')
+    host = f'[{address.hostname}]' if ':' in address.hostname else address.hostname
+    default = 443 if address.scheme == 'https' else 80
+    authority = host + (f':{address_port}' if address_port and address_port != default else '')
+    try:
+        listen = ipaddress.ip_address((os.getenv('KBS_SKILLHUB_BIND', '').strip() or bind or '127.0.0.1').strip('[]'))
+    except ValueError:
+        raise ValueError('KBS_SKILLHUB_BIND must be an IP address such as 127.0.0.1 or 0.0.0.0') from None
+    return {'origin': f'{address.scheme}://{authority}', 'authority': authority, 'bind': str(listen),
+            'secure': address.scheme == 'https'}
 
 
 def read_archive():
@@ -69,25 +101,51 @@ def connect(command, directory, port, preview):
     if not port:
         return command
     gallery = directory / f'gallery-{port}.conf'
-    if not gallery.exists():
-        template = HERE / 'gallery.conf'
+    template = HERE / 'gallery.conf'
+    recorded = releases.load(directory / 'installation.json') or {}
+    origin = site(port, recorded.get('site', ''))['origin']
+    text = template.read_text(encoding='utf-8').replace('__GALLERY_ORIGIN__', origin)
+    current = gallery.read_text(encoding='utf-8') if gallery.exists() else None
+    if current != text:
         if preview:
-            gallery = template
+            gallery = gallery if current is not None else template
         else:
+            # Rewrite on upgrade so User Web picks up new routes such as the Hub sign-in page.
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            text = template.read_text(encoding='utf-8').replace('__GALLERY_PORT__', str(port))
             gallery.write_text(text, encoding='utf-8', newline='\n')
     os.environ.update(KBS_HUB_ADAPTER=HERE.as_posix(), KBS_HUB_GALLERY_CONF=gallery.as_posix(),
                       KBS_HUB_PROJECT=os.getenv('KBS_ENTERPRISE_PROJECT', 'jiuwenswarm-enterprise') + '-skills')
     return command + ['-f', str(HERE / 'connect.yaml')]
 
 
-def stack(api, directory, project, port, origin):
+def adapter_revision():
+    """The backend and edge load bind-mounted files once, so a change must recreate them."""
+    digest = hashlib.sha256()
+    for name in ADAPTER:
+        digest.update(name.encode() + b'\0' + (HERE / name).read_bytes().replace(b'\r\n', b'\n'))
+    return digest.hexdigest()[:16]
+
+
+def stack(api, directory, project, port, origin, user_origin='', hub_origin='', bind=''):
     command = api.compose_command() + ['-p', project, '-f', str(HERE / 'stack.yaml')]
+    hub = site(port, hub_origin, bind)
+    listen = f"[{hub['bind']}]" if ':' in hub['bind'] else hub['bind']
     settings = dict(os.environ, HUB_PORT=str(port), HUB_SOURCE=(directory / ('skillhub-' + REVISION)).as_posix(),
-                    HUB_MANAGER_ORIGIN=origin,
+                    HUB_ORIGIN=hub['origin'], HUB_AUTHORITY=hub['authority'], HUB_BIND=listen,
+                    HUB_COOKIE_SECURE='true' if hub['secure'] else 'auto',
+                    HUB_MANAGER_ORIGIN=origin, HUB_USER_ORIGIN=user_origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
+    index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    if index:
+        host = urlparse(index).hostname or ''
+        settings.setdefault('HUB_PIP_TRUSTED_HOST_EXTRA', host)
+        settings.setdefault('HUB_PIP_INDEX_URL', index)
+        settings.setdefault('HUB_PIP_TRUSTED_HOST', host)
+        apt = os.getenv('KBS_APT_MIRROR', '').strip()
+        if apt:
+            # SkillHub 的 Dockerfile 只替换 deb.debian.org 主机名，不能带协议头
+            settings.setdefault('HUB_APT_MIRROR', urlparse(apt).hostname or apt)
     storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
     if storage:
         settings['HUB_STORAGE_IMAGE'] = storage
@@ -126,23 +184,55 @@ def prepare(api, directory, platform, port):
     if platform['networks']['skillhub']['name'] != project + '_link' or project == os.getenv('KBS_PROJECT', 'kb-suite'):
         raise ValueError('SkillHub project does not match the enterprise project')
     origin = api.frontend_url(platform, 'manager-web')
-    if f'http://127.0.0.1:{port}' in (origin, api.frontend_url(platform, 'user-web')):
-        raise ValueError('Choose a separate KBS_SKILLHUB_PORT')
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = directory / 'installation.json'
     state = releases.load(marker)
+    hub = site(port, (state or {}).get('site', ''), (state or {}).get('bind', ''))
+    # The site's WorkSwarm sign-in page is served by User Web, at the address browsers use for it.
+    user_origin = user_web_origin(api, directory, platform)
+    idp_ports = platform['services'].get('identity', {}).get('ports', [])
+    if (f'http://127.0.0.1:{port}' in (origin, user_origin)
+            or any(str(p['published']) == str(port) for p in idp_ports)):
+        raise ValueError('Choose a separate KBS_SKILLHUB_PORT')
+    if not _loopback(hub['origin']) and _loopback(user_origin):
+        api.LOG.warning('KBS_SKILLHUB_ORIGIN is reachable from other machines, but User Web is not; '
+                        'set IDENTITY_DESKTOP_SERVER_ORIGIN so WorkSwarm sign-in works for them')
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     verify_project(api.docker_path(), project, state)
     if not state:
-        releases.save(marker, {'project': project, 'ready': False, 'port': port, 'origin': origin})
+        releases.save(marker, {'project': project, 'ready': False, 'port': port, 'origin': origin,
+                               'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
     source(directory)
-    command, env = stack(api, directory, project, port, origin)
+    command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
     for role, image in (('hub-init', 'HUB_BACKEND_IMAGE'), ('hub-frontend', 'HUB_FRONTEND_IMAGE')):
         if run(api.docker_path(), 'image', 'inspect', '--format', '{{.Id}}', '--', env[image],
                capture=True, check=False).returncode:
             run(*command, 'build', role, env=env)
     run(*command, 'up', '-d', '--no-build', '--wait', '--wait-timeout', str(api.start_timeout(True)), env=env)
-    releases.save(marker, {'project': project, 'ready': True, 'port': port, 'origin': origin})
-    api.LOG.info('Private SkillHub ready: http://127.0.0.1:%s', port)
+    releases.save(marker, {'project': project, 'ready': True, 'port': port, 'origin': origin,
+                           'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
+    api.LOG.info('Private SkillHub ready: %s (listening on %s:%s)', hub['origin'], hub['bind'], port)
+
+
+def _loopback(origin):
+    host = urlsplit(origin).hostname or ''
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def user_web_origin(api, directory, platform):
+    """Prefer the public User Web address (IDENTITY_DESKTOP_SERVER_ORIGIN) over the local port."""
+    # Built-in installations keep enterprise.env next to skillhub/, external packages under deploy/.
+    for settings in (directory.parent / 'enterprise.env', directory.parent / 'deploy/enterprise.env'):
+        if settings.is_file():
+            endpoint = api.desktop_tls.read_endpoint(settings)
+            if endpoint:
+                return endpoint.origin
+            break
+    return api.frontend_url(platform, 'user-web')
 
 
 def stop(api, directory, platform_name):
@@ -151,5 +241,6 @@ def stop(api, directory, platform_name):
         return
     if state['project'] != platform_name + '-skills':
         raise ValueError('Use the original SkillHub project')
-    command, env = stack(api, directory, state['project'], state['port'], state['origin'])
+    command, env = stack(api, directory, state['project'], state['port'], state['origin'],
+                         state.get('user_origin', ''), state.get('site', ''), state.get('bind', ''))
     run(*command, 'stop', env=env)

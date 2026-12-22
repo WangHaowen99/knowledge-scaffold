@@ -3,10 +3,12 @@
 import importlib.util
 import json
 import os
+import subprocess
 import time
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode, urljoin, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+import employee
 from enterprise_cli import run
 from first_install import NATIVE, add_values, private_write, values
 
@@ -50,14 +52,19 @@ def configure_dap(kb, model, *, preserve_existing=False):
 
 def configure_weknora(kb, settings):
     config = settings / "weknora.env"
-    if values(config).get("WEKNORA_DISABLE_REGISTRATION") != "true":
+    current = values(config)
+    registration_disabled = current.get("WEKNORA_DISABLE_REGISTRATION") == "true"
+    required = ("WEKNORA_API_KEY", "WEKNORA_CHAT_MODEL_ID", "WEKNORA_EMBEDDING_MODEL_ID")
+    if not registration_disabled or not all(current.get(key) for key in required):
+        endpoint = urlunsplit(("http", "weknora-app:8080", "", "", ""))
         uid = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name != "nt" else ["--user", "0:0"]
         run(*kb, "run", "--rm", "--no-deps", "-T", *uid, "--entrypoint", "python",
             "-v", f"{COMPOSE / 'weknora/bootstrap.py'}:/bootstrap.py:ro", "-v", f"{config}:/weknora.env",
             "--env-from-file", str(settings / "secrets.env"), "--env-from-file", str(config),
-            "-e", "WEKNORA_URL=http://weknora-app:8080", "-e", "WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com",
+            "-e", f"WEKNORA_URL={endpoint}", "-e", "WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com",
             "kb-gateway", "/bootstrap.py", "/weknora.env")
-        add_values(config, {"WEKNORA_DISABLE_REGISTRATION": "true"})
+        if not registration_disabled:
+            add_values(config, {"WEKNORA_DISABLE_REGISTRATION": "true"})
     # Only the first launch changes the registration switch. Re-read env after provisioning.
     run(*kb, "up", "-d", "--no-deps", "--wait", "weknora-app")
 
@@ -68,25 +75,35 @@ def initialize_knowledge(kb, settings, model, start, timeout):
         start(kb, ("dap-postgres",), timeout)
         configure_dap(kb, model)
         private_write(directory / "dap.ready", "1\n")
-    if not (directory / "weknora.ready").exists():
+    weknora = not employee.authz_enabled() or "weknora" in employee.knowledge_backends()
+    if weknora and not (directory / "weknora.ready").exists():
         start(kb, ("weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app"), timeout)
         configure_weknora(kb, settings)
         private_write(directory / "weknora.ready", "1\n")
 
 
+def _admin_token(app, directory, script, group, local_user):
+    # Identity seeding is idempotent, so repeat the installation's organization and local-user choice.
+    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
+                "organization_id": group, "local_user": local_user}
+    result = run(*app, "exec", "-T", "identity", "python", "-c", script,
+                 data=json.dumps(identity).encode(), capture=True)
+    return json.loads(result.stdout)
+
+
 def initialize_manager(app, settings, platform, model):
     directory = settings / "enterprise"
+    group = organization(settings)
     if (directory / "manager.ready").exists():
         return
     services = platform["services"]
     gateway = services["user-web"]["environment"]["GATEWAY_URL"]
     script = (NATIVE / "seed.py").read_text(encoding="utf-8")
-    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"]}
+    local_user = employee.local_user_enabled()
     # Keep the admin password in Identity and the model key in Manager. Only
     # the launcher's private pipes carry the short-lived grant between them.
-    result = run(*app, "exec", "-T", "identity", "python", "-c", script,
-                 data=json.dumps(identity).encode(), capture=True)
-    seed = {"access_token": json.loads(result.stdout), "gateway": gateway,
+    seed = {"access_token": _admin_token(app, directory, script, group, local_user), "gateway": gateway,
+            "organization_id": group, "local_user": local_user,
             "base": model["KBS_LLM_BASE_URL"], "key": model["KBS_LLM_API_KEY"],
             "name": model.get("DA_KB_CHAT_MODEL") or "qwen-plus",
             "image": services["agentserver"]["image"]}
@@ -98,13 +115,48 @@ def initialize_manager(app, settings, platform, model):
         "-d", "manager", "-c", "UPDATE instance_info SET runtime_host = '' WHERE cluster_id = 'workswarm' "
         "AND runtime_host IN ('https://runtime-disabled.invalid', 'http://runtime-disabled:8080')")
     run(*command, data=json.dumps(dict(seed, phase="grant")).encode())
-    private_write(directory / "manager.ready", "1\n")
+    private_write(directory / "manager.ready", group + "\n")
+
+
+HUB_SOURCE_MARKERS = {"skill": "skill-source.ready", "connector": "connector-source.ready"}
+
+
+def connect_hub_sources(app, settings, platform, log):
+    """Offer each managed SkillHub catalog on the default assistant once; the administrator owns it afterwards."""
+    directory = settings / "enterprise"
+    pending = [kind for kind, name in HUB_SOURCE_MARKERS.items() if not (directory / name).exists()]
+    if not pending or "skillhub" not in platform.get("networks", {}):
+        return
+    script = (NATIVE / "seed.py").read_text(encoding="utf-8")
+    state = "1\n"
+    try:
+        token = _admin_token(app, directory, script, organization(settings), employee.local_user_enabled())
+        run(*app, "exec", "-T", "manager", "python", "-c", script,
+            data=json.dumps({"phase": "sources", "kinds": pending, "access_token": token}).encode())
+    except (subprocess.SubprocessError, OSError, KeyError, ValueError):
+        if not (directory / "access.ready").exists():
+            raise
+        # The initial admin password may have changed since installation. Try once, never lock the account.
+        log.warning("Enterprise marketplace sources not configured automatically; add them in Manager "
+                    "as described in private-hub/README.md.")
+        state = "manual\n"
+    for kind in pending:
+        private_write(directory / HUB_SOURCE_MARKERS[kind], state)
 
 
 def verify_first_access(settings, user_url, timeout):
     """Exercise the real user login and grant once. Later passwords belong to the user."""
     directory = settings / "enterprise"
     marker = directory / "access.ready"
+    if employee.uses_oauth2() and employee.federation_only_enabled(internal=True):
+        employee.check_entry(user_url, employee.preflight(settings))
+        if not marker.exists():
+            private_write(marker, "1\n")
+        return
+    if employee.external_oauth2():
+        if not marker.exists():
+            private_write(marker, "1\n")
+        return
     if marker.exists():
         return
     password = values(directory / "enterprise.env")["USER_PASSWORD"]
@@ -130,3 +182,31 @@ def verify_first_access(settings, user_url, timeout):
         with client.open(logout, timeout=15):
             pass
     private_write(marker, "1\n")
+
+
+def organization(settings):
+    return employee.preflight(settings)["organization_id"] if employee.uses_oauth2() else "workswarm"
+
+
+def initialize_authorization(kb, settings):
+    """Make the configured organization manageable before the first employee visits a library."""
+    if not employee.authz_enabled():
+        return
+    marker = settings / "enterprise/authz.ready"
+    if marker.exists():
+        return
+    group = organization(settings)
+    # Match Enterprise.session's first-visit defaults. Never create an employee,
+    # issue an artificial session, grant access or reset a customer's policy.
+    sql = """
+        INSERT INTO enterprise_tenants(tenant_id, group_id)
+        VALUES (:'org', :'org') ON CONFLICT DO NOTHING;
+        INSERT INTO enterprise_spaces(tenant_id, space_id, backend_id, name)
+        VALUES (:'org', 'dap_default', 'dap', '默认空间') ON CONFLICT DO NOTHING;
+    """
+    run(  # NOSONAR(S4721) Fixed Compose command, psql quotes the organization as a SQL literal.
+        *kb, "exec", "-T", "authz-postgres", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+        "-v", "org=" + group, "-U", "authz", "-d", "authz", "--single-transaction", "-f", "-",
+        data=sql.encode(), capture=True,
+    )
+    private_write(marker, group + "\n")

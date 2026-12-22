@@ -19,7 +19,7 @@ ASSETS_DIR = Path(_env("ONTO_WEB_ASSETS_DIR"))
 HOST = _env("ONTO_WEB_HOST")
 PORT = _env("ONTO_WEB_PORT")
 
-# 插件开发暂不开放；部署时显式启用，重启后生效。
+# 工作台插件开发默认关闭，重启后生效。插件中心下载开发 Skill 不受此开关影响。
 PLUGIN_DEV_ENABLED = _env("ONTO_WEB_PLUGIN_DEV_ENABLED")
 
 # canUseTool 确认卡等待前端答复的超时；超时按拒绝处理，避免会话永久挂起

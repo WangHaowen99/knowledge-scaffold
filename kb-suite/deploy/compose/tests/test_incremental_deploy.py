@@ -91,3 +91,134 @@ def test_release_records_only_managed_data_volumes():
                            {"type": "volume", "source": "store", "target": "/data"}]}
     project = {"services": {"selected": service, "other": service}, "volumes": {"store": {"name": "project_store"}}}
     assert releases.volumes(project, ["selected"]) == {"selected:/data": "project_store"}
+
+
+def test_failed_shared_port_switch_restores_original_port_owner(tmp_path, monkeypatch):
+    previous = {"version": "original", "images": {"user-web": "demo"}}
+    candidate = {"version": "next", "images": {"user-web": "demo", "desktop-https": "nginx"}}
+    activation = Mock(side_effect=[ValueError("gateway unavailable"), None])
+    monkeypatch.setattr(releases, "activate", activation)
+    with pytest.raises(ValueError, match="previous release restored"):
+        releases.switch(start, tmp_path, previous, candidate, set())
+    assert [call.args[2] for call in activation.call_args_list] == [candidate, previous]
+    assert all(call.args[3] == {"desktop-https", "user-web"} for call in activation.call_args_list)
+    assert not (tmp_path / "pending.json").exists()
+
+
+@pytest.mark.parametrize("authz", [False, True])
+def test_build_inputs_and_sources_follow_knowledge_mode(tmp_path, monkeypatch, authz):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "1" * 40)
+    if not authz:
+        refs["ojw-knora"] = {"sha": "1" * 40}
+    inputs = build_plan.inputs(refs, authz=authz)
+    assert ("authz" in inputs) is authz
+    assert ("authz-admin" in inputs) is authz
+    assert ("ojw-knora" in inputs) is not authz
+    assert ("weknora-adapter" in inputs) is not authz
+    for name, prefix in build_plan.SOURCES.items():
+        monkeypatch.setenv(prefix + "_URL", f"https://source.example.net/{name}")
+        monkeypatch.setenv(prefix + "_BRANCH", "main")
+        monkeypatch.delenv(prefix + "_REF", raising=False)
+    monkeypatch.setenv("KBS_CACHE_PATH", str(tmp_path))
+    git = Mock(return_value="1" * 40)
+    monkeypatch.setattr(build_plan, "git", git)
+    monkeypatch.setattr(build_plan, "solution_trees", lambda *args: refs["solution"]["trees"])
+    selected = build_plan.sources({}, True, Mock(), authz=authz)
+    assert ("ojw-knora" in selected) is not authz
+    assert git.call_count == (3 if authz else 4)
+
+
+
+def test_retried_first_install_reuses_built_images_with_matching_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(start, "docker_path", lambda: "/usr/bin/docker")
+    root = tmp_path / "releases"
+    root.mkdir()
+    candidate = {
+        "version": "v2",
+        "images": {"da-engine": "kb-suite/deepanalyze-java:current",
+                   "agentserver": "workswarm-enterprise/execution:local",
+                   "user-web": "workswarm-enterprise/user-web:local"},
+        "inputs": {"deepanalyze-java": "same", "execution": "same", "user-web": "changed"},
+        "ids": {},
+    }
+    releases.save(releases.build_cache_path(root), {
+        "deepanalyze-java": {"inputs": "same", "image": "sha256:da"},
+        "execution": {"inputs": "same", "image": "sha256:exec"},
+        "user-web": {"inputs": "old", "image": "sha256:web-old"},
+    })
+    calls = []
+
+    ids = {"sha256:da": "sha256:da", "sha256:exec": "sha256:exec", "sha256:web-old": "sha256:web-old"}
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        if len(args) >= 3 and args[1] == "image" and args[2] == "inspect":
+            out = "\n".join(ids.get(a, "sha256:" + a.split(":")[-1]) for a in args[args.index("--") + 1:])
+            return subprocess.CompletedProcess(args, 0, stdout=(out + "\n").encode())
+        return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+    monkeypatch.setattr(releases, "run", run)
+    releases.reuse_built_images("/usr/bin/docker", root, candidate)
+    tagged = {call[-1]: call[-2] for call in calls if call[1] == "image" and call[2] == "tag"}
+    assert tagged == {"kb-suite/deepanalyze-java:current": "sha256:da",
+                      "workswarm-enterprise/execution:local": "sha256:exec"}
+    assert candidate["ids"] == {"da-engine": "sha256:da", "agentserver": "sha256:exec"}
+
+
+def test_failed_build_records_images_that_were_built(tmp_path, monkeypatch):
+    monkeypatch.setattr(start, "docker_path", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(start, "check_storage", Mock())
+    root = tmp_path / "releases"
+    root.mkdir()
+    candidate = {"version": "v1", "images": {"da-engine": "kb-suite/deepanalyze-java:current"},
+                 "inputs": {"deepanalyze-java": "fp"}, "ids": {}, "refs": {}}
+
+    def run(*args, **kwargs):
+        if len(args) >= 3 and args[1] == "image" and args[2] == "inspect":
+            n = len(args) - args.index("--") - 1
+            return subprocess.CompletedProcess(args, 0, stdout=("sha256:da\n" * n).encode())
+        return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+    monkeypatch.setattr(releases, "run", run)
+    monkeypatch.setattr(releases, "pin", Mock())
+
+
+    def failing_build(targets, refs, tag, spec):
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(releases.build_plan, "build", failing_build)
+    with pytest.raises(ValueError, match="build failed"):
+        releases.materialize(start, candidate, {"deepanalyze-java"}, root / "v1", tmp_path / "spec.json")
+    cache = json.loads(releases.build_cache_path(root).read_text())
+    assert cache == {"deepanalyze-java": {"inputs": "fp", "image": "sha256:da"}}
+
+
+def test_preloaded_authz_images_are_reused_without_rebuilding(tmp_path):
+    spec = tmp_path / "knowledge-service.json"
+    spec.touch()
+    refs = {"authz": "kb-suite/authz:knowledge", "authz-admin": "kb-suite/authz-admin:knowledge",
+            "kb-gateway": "kb-suite/kb-gateway:knowledge"}
+    inputs = {"authz": "a", "authz-admin": "b", "kb-gateway": "c"}
+    candidate = {"images": refs, "inputs": inputs, "ids": {}}
+    local = {"kb-suite/authz:knowledge": "sha256:authz", "kb-suite/authz-admin:knowledge": "sha256:admin",
+             "kb-suite/kb-gateway:knowledge": "sha256:gw"}
+    assert releases.select({}, candidate, local, spec) == set()
+    assert candidate["ids"] == {"authz": "sha256:authz", "authz-admin": "sha256:admin", "kb-gateway": "sha256:gw"}
+
+
+def test_offline_sources_skip_network_resolution(tmp_path, monkeypatch):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "2" * 40)
+    path = tmp_path / "offline.json"
+    path.write_text(json.dumps(refs))
+    monkeypatch.setenv("KBS_OFFLINE_SOURCES", str(path))
+    monkeypatch.setattr(build_plan, "git", Mock(side_effect=AssertionError))
+    assert build_plan.sources({}, False, Mock(), authz=True) == refs
+    assert build_plan.inputs(refs, authz=True, backends=("dap", "weknora"))
+    refs.pop("core")
+    path.write_text(json.dumps(refs))
+    with pytest.raises(ValueError, match="KBS_OFFLINE_SOURCES"):
+        build_plan.sources({}, False, Mock(), authz=True)

@@ -863,10 +863,10 @@ def test_project_progress_follows_receipt(
     pytest.param(_legacy_report, "pending", id="旧项目无回执"),
     pytest.param(_failed_report, "failed", id="报告未通过"),
 ])
-def test_unaccepted_report_stops_blocking_once_objects_exist(workspace, toolkit, setup, status):
-    """验收只管进入对象提取之前。对象一旦提取，资料分析按已越过处理：进度照常往后
-    计，只留待核验的状态供界面提醒——否则旧项目升级后进度整体归零、导出入口消失，
-    界面还会与命令行"已到达的最高阶段优先"的口径相反。"""
+def test_unaccepted_candidates_do_not_count_object_extraction_as_complete(workspace, toolkit, setup, status):
+    """保留资料分析的历史进度；未验收的对象候选仍须完成核验与提取（#474）。"""
+    from tests.test_changesets import obj
+
     checker, _ = toolkit
     setup(workspace, checker)
     objects = workspace / "ontology" / "object"
@@ -877,7 +877,15 @@ def test_unaccepted_report_stops_blocking_once_objects_exist(workspace, toolkit,
 
     assert progress["research_review"]["status"] == status  # 提醒仍在
     assert progress["research_review"]["blocking"] is False
-    assert progress["stages_done"] == 2  # 资料分析、提取对象；提取操作还没做，流程图是可选阶段
+    assert progress["stages_done"] == 1  # 保留资料分析，单个无关对象不能证明候选全部完成。
+
+    write_report(workspace, make_report(GOOD_ROWS))
+    assert checker.run_check(workspace)["status"] == "passed"
+    for entry in GOOD_ROWS:
+        (objects / f"{entry.name}.md").write_text(obj(entry.name, "合成对象"), encoding="utf-8")
+    completed = WorkspaceManager._project_progress(workspace)
+    assert completed["research_review"]["status"] == "passed"
+    assert completed["stages_done"] == 2
 
 
 def test_objects_alone_do_not_count_research_as_done(workspace, toolkit):

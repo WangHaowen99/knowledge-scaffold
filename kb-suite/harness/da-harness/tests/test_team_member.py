@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from openjiuwen.harness_protocol import HarnessCapability, McpServerConfig, McpTransport
+from openjiuwen.harness_protocol import (
+    HarnessCapability,
+    HarnessInput,
+    McpServerConfig,
+    McpTransport,
+    ResumePolicy,
+    TurnEventKind,
+    TurnLifecycleEvent,
+)
 
 from deepanalyze_harness import DeepAnalyzeConfig, DeepAnalyzeHarness, DeepAnalyzeHarnessProvider
 from deepanalyze_harness.bridge import McpBridge
 
-from test_harness import TEXT_TURN, FakeDA, context, run_turn, sse
+from test_harness import TEXT_TURN, FakeDA, context, payloads, run_turn, sse
 
 TEAM_ENV = {
     "DA_BASE_URL": "https://da.example.com/",
@@ -178,3 +187,97 @@ async def test_host_mounted_mcp_tools_are_approved_others_denied(monkeypatch: py
     await run_turn(harness)
     assert fake.posted("answer") == [{"answer": "允许", "toolCallId": "p1"}, {"answer": "拒绝", "toolCallId": "p2"}]
     await harness.stop()
+
+
+async def test_team_prompt_is_preserved_after_kb_scope_rejection_and_sent_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    fake.run_stream = [sse(TEXT_TURN), sse(TEXT_TURN)]
+    env_no_catalog = {k: v for k, v in TEAM_ENV.items() if k != "DA_KB_CATALOG_URL"}
+    harness = member(fake, monkeypatch, env=env_no_catalog, require_kb_scope=True)
+    await harness.start(context(system_prompt="SYNTHETIC_ROLE_MARKER"))
+
+    # First turn rejected locally because no KB scope is available
+    first_events = await run_turn(harness, "无知识库的首轮请求")
+    first_terminal = payloads(first_events, TurnLifecycleEvent)[-1]
+    assert first_terminal.kind is TurnEventKind.FAILED
+    assert first_terminal.result.error is not None and first_terminal.result.error.code == "KB_SCOPE_REQUIRED"
+    assert not any(path.endswith("/run-stream") for _, path, _, _ in fake.calls)
+
+    # Second turn provides explicit KB scope: must include role marker once
+    receipt2 = await harness.send(HarnessInput(content="有效首轮请求", metadata={"kb_ids": ["kb-a"]}))
+    events2 = [event async for event in harness.turn_events(receipt2.turn_id)]
+    assert payloads(events2, TurnLifecycleEvent)[-1].kind is TurnEventKind.FINISHED
+
+    # Third turn is a regular follow-up: must NOT repeat role marker
+    receipt3 = await harness.send(HarnessInput(content="普通追问", metadata={"kb_ids": ["kb-a"]}))
+    events3 = [event async for event in harness.turn_events(receipt3.turn_id)]
+    assert payloads(events3, TurnLifecycleEvent)[-1].kind is TurnEventKind.FINISHED
+
+    runs = [body["input"] for _, path, body, _ in fake.calls if path.endswith("/run-stream")]
+    assert len(runs) == 2
+    assert runs[0].count("SYNTHETIC_ROLE_MARKER") == 1
+    assert runs[0].endswith("\n\n---\n\n有效首轮请求")
+    assert runs[1] == "普通追问"
+    await harness.stop()
+
+
+async def test_team_prompt_is_preserved_after_engine_http_400_and_not_repeated_on_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    reject_once = True
+    original = fake.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal reject_once
+        if request.url.path.endswith("/run-stream") and reject_once:
+            reject_once = False
+            body = json.loads(request.content) if request.content else {}
+            fake.calls.append((request.method, request.url.path, body, dict(request.headers)))
+            return httpx.Response(400, json={"error": "invalid parameter"})
+        return original(request)
+
+    fake.run_stream = [sse(TEXT_TURN), sse(TEXT_TURN)]
+    for var in ("DA_ENGINE_SECRET", "DA_BASE_URL", "DA_TENANT_ID", "DA_KB_IDS", "DA_KB_CATALOG_URL",
+                "DA_KB_CATALOG_KEY_ENV", "DA_MCP_BRIDGE_HOST"):
+        monkeypatch.delenv(var, raising=False)
+    harness = DeepAnalyzeHarness(
+        DeepAnalyzeConfig.from_mapping(team_config()),
+        transport=httpx.MockTransport(handler),
+    )
+    await harness.start(context(system_prompt="SYNTHETIC_ROLE_MARKER"))
+
+    first_events = await run_turn(harness, "首轮被拒请求")
+    assert payloads(first_events, TurnLifecycleEvent)[-1].kind is TurnEventKind.FAILED
+
+    second_events = await run_turn(harness, "修正后的有效请求")
+    assert payloads(second_events, TurnLifecycleEvent)[-1].kind is TurnEventKind.FINISHED
+
+    third_events = await run_turn(harness, "后续普通追问")
+    assert payloads(third_events, TurnLifecycleEvent)[-1].kind is TurnEventKind.FINISHED
+
+    runs = [body["input"] for _, path, body, _ in fake.calls if path.endswith("/run-stream")]
+    assert len(runs) == 3
+    assert runs[0].count("SYNTHETIC_ROLE_MARKER") == 1
+    assert runs[1].count("SYNTHETIC_ROLE_MARKER") == 1
+    assert runs[1].endswith("\n\n---\n\n修正后的有效请求")
+    assert runs[2] == "后续普通追问"
+
+    # Resumed session from checkpoint does not re-inject role prompt
+    checkpoint = await harness.export_checkpoint()
+    await harness.stop()
+
+    fake2 = FakeDA()
+    fake2.run_stream = sse(TEXT_TURN)
+    resumed = member(fake2, monkeypatch)
+    await resumed.start(context(
+        system_prompt="SYNTHETIC_ROLE_MARKER",
+        resume_policy=ResumePolicy.REQUIRE_RESUME,
+        checkpoint=checkpoint,
+    ))
+    await run_turn(resumed, "恢复会话后的追问")
+    resumed_runs = [body["input"] for _, path, body, _ in fake2.calls if path.endswith("/run-stream")]
+    assert resumed_runs == ["恢复会话后的追问"]
+    await resumed.stop()

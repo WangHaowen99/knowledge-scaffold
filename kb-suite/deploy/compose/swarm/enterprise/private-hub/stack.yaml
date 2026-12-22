@@ -3,6 +3,11 @@ x-backend: &backend
   build:
     context: ${HUB_SOURCE}
     dockerfile: docker/Dockerfile.skillhub-backend
+    args:
+      INDEX_URL: ${HUB_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+      TRUSTED_HOST: ${HUB_PIP_TRUSTED_HOST:-pypi.tuna.tsinghua.edu.cn}
+      TRUSTED_HOST_EXTRA: ${HUB_PIP_TRUSTED_HOST_EXTRA:-files.pythonhosted.org}
+      APT_MIRROR: ${HUB_APT_MIRROR:-}
 
 x-database-files: &database-files
   driver: local
@@ -88,11 +93,13 @@ services:
       - objects:/data
       - object-auth:/run/skillhub/s3:ro,nocopy
     entrypoint: [/bin/sh, -ec]
+    # SeaweedFS grows volumes per collection. Its internal _meta collection takes several
+    # slots at startup, so a small -volume.max leaves none for the bucket. Empty volumes take almost no disk.
     command:
       - |
         export AWS_ACCESS_KEY_ID="$$(cat /run/skillhub/s3/access-key)"
         export AWS_SECRET_ACCESS_KEY="$$(cat /run/skillhub/s3/secret-key)"
-        exec weed mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 -bucket=enterprise-skills -volume.max=4 -admin.ui=false
+        exec weed mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 -bucket=enterprise-skills -volume.max=16 -admin.ui=false
     healthcheck:
       test: [CMD, wget, -qO-, 'http://127.0.0.1:9333/cluster/status']
       interval: 5s
@@ -102,6 +109,8 @@ services:
     restart: unless-stopped
     group_add: ['999', '19991']
     command: [python, -m, uvicorn, combined:app, --app-dir, /adapter, --host, 0.0.0.0, --port, '8100']
+    labels:
+      kbs.adapter-revision: ${HUB_ADAPTER_REVISION:?missing adapter revision}
     depends_on:
       hub-mysql: {condition: service_healthy}
       hub-redis: {condition: service_healthy}
@@ -109,11 +118,32 @@ services:
     volumes:
       - ./combined.py:/adapter/combined.py:ro
       - ./enterprise_market.py:/adapter/enterprise_market.py:ro
+      - ./enterprise_policy.py:/adapter/enterprise_policy.py:ro
+      - ./enterprise_sso.py:/adapter/enterprise_sso.py:ro
+      - ./identity_extensions:/adapter/identity_extensions:ro
+      # Reviewer list and sign-in key. /app/data is owned by the image user, so a new volume inherits it.
+      - state:/app/data
       - db-app:/run/skillhub/mysql-app:ro,nocopy
       - object-auth:/run/skillhub/s3:ro,nocopy
     environment:
       ENTERPRISE_MANAGER_ORIGIN: ${HUB_MANAGER_ORIGIN}
+      ENTERPRISE_USER_ORIGIN: ${HUB_USER_ORIGIN}
       ENTERPRISE_MANAGER_URL: http://hub-edge:8000
+      ENTERPRISE_HUB_ORIGIN: ${HUB_ORIGIN:?missing Hub origin}
+      # WorkSwarm account sign-in: the User Web serves the authorization page and the Hub callback receives the code.
+      ENTERPRISE_SSO_CALLBACK: ${HUB_ORIGIN}/api/v1/auth/oauth/workswarm/callback
+      MARKET_IDENTITY_EXTENSIONS_ENABLED: 'true'
+      MARKET_IDENTITY_EXTENSIONS_CONFIG_YAML: |
+        providers:
+          workswarm:
+            enabled: true
+            adapter: workswarm
+            display_name: WorkSwarm 账号
+            settings:
+              authorize_url: ${HUB_USER_ORIGIN}/hub-sso/authorize
+              redirect_uri: ${HUB_ORIGIN}/api/v1/auth/oauth/workswarm/callback
+      # Platform administrators are added on sign-in; the Hub reloads the file when it changes.
+      MARKET_REVIEW_ADMIN_USERNAMES_FILE: /app/data/review-admins
       DB_TYPE: mysql
       DB_HOST: hub-mysql
       DB_USER: skillhub
@@ -127,7 +157,9 @@ services:
       MARKET_S3_REGION: us-east-1
       MARKET_S3_USE_SSL: 'false'
       MARKET_BUCKET_NAME: enterprise-skills
-      MARKET_OAUTH_FRONTEND_ORIGIN: http://127.0.0.1:${HUB_PORT}
+      MARKET_OAUTH_FRONTEND_ORIGIN: ${HUB_ORIGIN}
+      # An https origin usually ends at a TLS gateway, so mark the session cookie Secure explicitly.
+      MARKET_SESSION_COOKIE_SECURE: ${HUB_COOKIE_SECURE:-auto}
       MARKET_GITHUB_OAUTH_ENABLED: 'false'
       MARKET_GITCODE_OAUTH_ENABLED: 'false'
       OPENBLAS_NUM_THREADS: '1'
@@ -139,7 +171,15 @@ services:
   hub-edge:
     image: nginx:alpine
     restart: unless-stopped
-    ports: ['127.0.0.1:${HUB_PORT}:8080']
+    # The browser site listens on loopback unless KBS_SKILLHUB_BIND opens it to other machines.
+    ports: ['${HUB_BIND:-127.0.0.1}:${HUB_PORT}:8090']
+    labels:
+      kbs.adapter-revision: ${HUB_ADAPTER_REVISION:?missing adapter revision}
+    environment:
+      # Rendered into the edge configuration; other host names for the site are redirected to this origin.
+      HUB_ORIGIN: ${HUB_ORIGIN}
+      HUB_AUTHORITY: ${HUB_AUTHORITY:?missing Hub authority}
+      NGINX_ENVSUBST_FILTER: ^HUB_
     depends_on:
       hub-backend: {condition: service_healthy}
     networks:
@@ -147,7 +187,7 @@ services:
       link:
         aliases: [enterprise-market, skills.example.org]
     volumes:
-      - ./edge.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./edge.conf:/etc/nginx/templates/default.conf.template:ro
       - tls:/tls:ro
     healthcheck:
       test: [CMD, wget, -qO-, 'http://127.0.0.1:8080/api/health']
@@ -175,6 +215,7 @@ volumes:
   bundle: {}
   tls: {}
   trust: {}
+  state: {}
   db-root: *database-files
   db-app: *database-files
   object-auth:

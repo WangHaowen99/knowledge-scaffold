@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import ImageInfo, { type ImageInfoData } from './ImageInfo';
 import Markdown from './Markdown';
 import { useKbScope, type ViewDecl } from './backend';
+import { isManagedBackend } from './permissions';
 import { startPolling } from './polling';
 import { rpc } from './rpc';
 import { errorText } from './toast';
@@ -201,8 +202,8 @@ export function ViewPane({
 }) {
   const [state, setState] = useState<{ content: unknown } | { error: string } | null>(null);
   const key = 'doc_id' in target ? target.doc_id : target.kb_id;
-  const backend = useKbScope()?.kb.backend;
-  const aggregate = rpc.enterprise && 'kb_id' in target && backend?.id === 'dap';
+  const kb = useKbScope()?.kb;
+  const aggregate = rpc.enterprise && 'kb_id' in target && isManagedBackend(kb);
   useEffect(() => {
     let alive = true;
     setState(null);
@@ -214,7 +215,7 @@ export function ViewPane({
         if (view.renderer === 'text') onLabel?.(textOf(res.content)?.label ?? null);
       })
       .catch((err) => alive && setState({ error: errorText(err) }));
-    // A newly restricted DA library may retain the same role but lose its aggregate views.
+    // A newly restricted library may retain the same role but lose its aggregate views.
     const polling = aggregate ? startPolling(load, () => 15000) : null;
     if (!polling) void load();
     else window.addEventListener('focus', polling.refresh);

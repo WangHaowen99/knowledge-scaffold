@@ -1,5 +1,6 @@
 """Historical construction regressions, using only synthetic isolated resources."""
 
+from tests.studio_client import draft_request
 import importlib.util
 import json
 from pathlib import Path
@@ -28,11 +29,11 @@ def test_invalid_frontmatter_is_rejected_by_both_save_paths(api, header):
     assert result.status_code == 422, result.text
     assert result.json()["code"] == "check_rejected"
     assert path.read_bytes() == before and git(root, "rev-parse", "HEAD") == head
-    draft = client.put(f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={
+    draft = draft_request(client, "PUT", f"/api/v1/projects/{pid}/studio/entries/object:门店/draft", json={
         "content": content, "base_revision": current["revision"],
     })
     assert draft.status_code == 200
-    rejected = client.post(f"/api/v1/projects/{pid}/studio/entries/object:门店/submit", json={})
+    rejected = draft_request(client, "POST", f"/api/v1/projects/{pid}/studio/entries/object:门店/submit", json={})
     assert rejected.json()["result"] == "rejected"
     assert path.read_bytes() == before
 
@@ -85,7 +86,7 @@ def test_operation_support_object_survives_native_form_save_and_reopen(api):
     form["relations"].append("object:区域")
     saved = put_form(client, pid, current["id"], form, current["revision"])
     assert saved.status_code == 200, saved.text
-    result = client.post(f"/api/v1/projects/{pid}/studio/entries/{current['id']}/submit", json={})
+    result = draft_request(client, "POST", f"/api/v1/projects/{pid}/studio/entries/{current['id']}/submit", json={})
     assert result.json()["result"] == "committed", result.text
     reopened = studio_form.form_from_entry(entry(client, pid, current["id"]))
     assert {"object:门店", "object:区域"} <= set(reopened["relations"])
@@ -192,6 +193,11 @@ def test_trace_writer_records_the_reference_fingerprint(tmp_path, monkeypatch):
                         "- **输入**：\n  - `value` = `1`\n- **预期路径**：完成\n- **数据来源**：合成\n", encoding="utf-8")
     results = Path("results.json")
     results.write_text(json.dumps([{"scenario_id": "1", "reached_end": True}]), encoding="utf-8")
+    with pytest.raises(ValueError, match="实际初始输入"):
+        module.record(testcase, results)
+    assert not module.SCENARIOS_INDEX.exists()
+    results.write_text(json.dumps([{"scenario_id": "1", "reached_end": True, "initial_inputs": {"value": 1},
+                                    "source_sha256": module.parse_source(testcase)["source_sha256"]}]), encoding="utf-8")
     module.record(testcase, results)
     row = json.loads(module.SCENARIOS_INDEX.read_text(encoding="utf-8"))
     assert row["reference_fingerprints"] == {"operation:operation_demo": index.sha(operation.read_bytes())}

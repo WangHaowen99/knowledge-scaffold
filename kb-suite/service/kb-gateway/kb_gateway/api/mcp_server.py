@@ -211,7 +211,7 @@ async def list_knowledge_bases() -> str:
     if registry().default.enterprise:
         readable = []
         for kb in items:
-            if not registry().route(kb["id"]).enterprise_da or "read" in kb["access"]["actions"]:
+            if not registry().route(kb["id"]).enterprise_managed or "read" in kb["access"]["actions"]:
                 readable.append(kb)
         items = readable
     groups: dict[str, list[dict]] = {}
@@ -275,7 +275,8 @@ async def search_knowledge(query: str, kb_ids: list[str] | None = None, top_k: i
         if h.get("chunk_type") == "wiki_page":
             blocks.append(
                 f"[{i}] Wiki 页面《{h.get('title')}》（{h.get('context_header') or ''}，kb_id={h['kb_id']}, "
-                f"slug={h.get('wiki_slug')}；整理自 {len(h.get('wiki_sources') or [])} 篇文档，用 read_wiki_page 读全文）\n"
+                f"slug={h.get('wiki_slug')}；整理自 {len(h.get('wiki_sources') or [])} 篇文档，"
+                "用 read_wiki_page 读全文）\n"
                 f"知识库：{_kb_label(h['kb_id'])}\n"
                 f"{h.get('content')}"
             )
@@ -331,7 +332,10 @@ async def search_wiki(query: str, kb_ids: list[str] | None = None, limit: int = 
 @mcp.tool()
 @_within_budget
 async def read_wiki_page(kb_id: str, slug: str) -> str:
-    """读取一个 Wiki 页面全文，附带它链接到的页面、链接到它的页面和来源文档。slug 形如 entity/xxx、summary/<doc_id>、index。"""
+    """读取一个 Wiki 页面全文，附带它链接到的页面、链接到它的页面和来源文档。
+
+    slug 形如 entity/xxx、summary/<doc_id>、index。
+    """
 
     _scope([kb_id])
     backend = registry().route(kb_id)
@@ -366,7 +370,10 @@ async def read_wiki_page(kb_id: str, slug: str) -> str:
 @mcp.tool()
 @_within_budget
 async def list_documents(kb_id: str, limit: int = 50) -> str:
-    """列出某个知识库的文档（标题、类型、状态、摘要）。no_text=true 的文件没有可识别的文字（扫描件或图片），内容查不到。"""
+    """列出某个知识库的文档（标题、类型、状态、摘要）。
+
+    no_text=true 的文件没有可识别的文字（扫描件或图片），内容查不到。
+    """
 
     _scope([kb_id])
     await ops.require_kb(registry(), _caller(), kb_id, VIEW)
@@ -497,7 +504,10 @@ def _plain(text: str) -> CallToolResult:
 )
 @_within_budget  # on timeout the result is the budget's plain-text note, which FastMCP passes on as text
 async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str | None = None) -> CallToolResult:
-    """给用户展示一条出处的原文（文档、章节、页码和前后文）。参数取自 search_knowledge 结果里的 doc_id、chunk_seq，有 anchor_id 时一并传入。"""
+    """给用户展示一条出处的原文（文档、章节、页码和前后文）。
+
+    参数取自 search_knowledge 结果里的 doc_id、chunk_seq，有 anchor_id 时一并传入。
+    """
 
     principal = _caller()
     await ops.require_end_user(principal, registry().route(doc_id), VIEW)
@@ -516,7 +526,7 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
             if source and registry().route(doc_id).enterprise:
                 if source.get("doc_id") != doc_id or source.get("kb_id") != doc["kb_id"]:
                     raise AuthzNotFound()
-                if registry().route(doc_id).enterprise_da and source.get("anchor_id", anchor_id) != anchor_id:
+                if registry().route(doc_id).enterprise_managed and source.get("anchor_id", anchor_id) != anchor_id:
                     raise AuthzNotFound()
         if source is None and chunk_seq is not None:
             source = await _chunk_source(doc, int(chunk_seq))
@@ -530,7 +540,8 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
     source.setdefault("title", doc.get("title"))
     source.setdefault("file_name", doc.get("file_name"))
     return CallToolResult(
-        content=[TextContent(type="text", text=(revisions + "\n" if revisions else "") + _source_text(source))], structuredContent={"source": source}
+        content=[TextContent(type="text", text=(revisions + "\n" if revisions else "") + _source_text(source))],
+        structuredContent={"source": source},
     )
 
 

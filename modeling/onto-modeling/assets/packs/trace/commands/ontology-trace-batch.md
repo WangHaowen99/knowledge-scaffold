@@ -45,7 +45,7 @@ If `KNOWLEDGE_BLOCK` equals `（暂无相关业务知识）`, set it to an empty
 List `ontology/data-mock/`. Compute `MISSING_MOCK` = objects in `ALL_REF_OBJECTS` without corresponding mock files.
 
 If `MISSING_MOCK` not empty: 不问用户，说一句「{list} 还没有测试数据，先补上」，按 `.claude/commands/ontology-mock.md` 的「由追踪带起」方式只给这些对象生成，
-然后继续。用户在 `$ARGUMENTS` 或这条消息里说了不要测试数据时才跳过：set `MOCK_DATA_DIR = empty`。
+然后继续。例外优先：主任务、本次或此前消息限制数据来源、禁止生成测试数据时，跳过生成，设 `MOCK_DATA_DIR = empty`，仅用获准资料和明确标注的不落库假设。
 
 ### Step B2.5: Ask about saved testcase reuse
 
@@ -94,6 +94,7 @@ Read `.claude/agents/trace-agent.md`. Dispatch 一次，prompt 形如：
 {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
 
 OPERATION_JOBS = {上面组装好的 JSON 数组}
+SOURCE_SCOPE = 本项目获准资料、定义、本轮产物及通用模板；禁止搜索或参考其他项目、成品包及网络。{在此逐字附上用户的资料、联网和数据修改限制，所有下级任务继承}
 OBJECTS_DIR = ontology/object/
 OPERATION_DIR = ontology/operation/
 MOCK_DATA_DIR = {Step B2 决议出的值，可能为空}

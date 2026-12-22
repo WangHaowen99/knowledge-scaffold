@@ -1,6 +1,7 @@
 import { Button } from 'antd';
 import { useMemo, useState } from 'react';
 import { ROLE_SCOPE, SOURCES, actionLabels } from './access.js';
+import { BACKEND } from './management.js';
 import { accessIndex, accessPage } from './overview.js';
 import { Panel, Person, Search } from './Controls.jsx';
 import ManagementTable from './ManagementTable.jsx';
@@ -61,6 +62,7 @@ export default function AccessOverview(props) {
           <ResourceLabel type="library" className="resource-link" iconSize={14}>{names.kb(library.kb_id)}</ResourceLabel>
         </button>
         <small className="library-space-sub">
+          <span className="count">{BACKEND[library.backend_id]}</span>
           <ResourceLabel type="space" className="resource-subtle" iconSize={12}>{names.space(library.space_id)}</ResourceLabel>
         </small>
       </div>
@@ -80,9 +82,9 @@ export default function AccessOverview(props) {
   );
   return (
     <Panel className="access-overview" title="成员权限汇总" count={total + ' 条'}
-      tools={<Search label="搜索成员、知识库或空间" value={search}
+      tools={<Search label="搜索成员、库、空间或后端" value={search}
         onChange={(value) => { setSearch(value); setPage(1); }} />}
-      footer={<span>每位成员在每个 DA 知识库中显示一条记录，单独设置的访问例外仍生效。点击库名管理授权。</span>}>
+      footer={<span>每位成员在每个受管知识库中显示一条记录，单独设置的访问例外仍生效。点击库名管理授权。</span>}>
       <ManagementTable columns={columns} width={720} dataSource={rows}
         pagination={{ current: page, pageSize, total, onChange: setPage, showSizeChanger: false }}
         rowKey={({ user, library }) => JSON.stringify([user, library.kb_id])}

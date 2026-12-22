@@ -173,7 +173,7 @@ export function heroActions(d, o = {}) {
       ? { primary: { label: '信任', icon: 'shieldok', action: 'trust' } }
       : { primary: { label: '撤销信任', icon: 'ban', kind: '', action: 'untrust' } };
   }
-  if (!o.hasProject && d?.category !== 'provider') return { hint: '先在「我的项目」里建一个项目，才能启用到项目。' };
+  if (!o.hasProject && d?.category !== 'provider') return { hint: '请先在插件中心选择项目，才能管理该项目的插件。' };
   switch (st) {
     case 'required': return { menu: { label: '必装 · 已启用', icon: 'lock' } };
     case 'enabled': return { menu: { label: '已启用到本项目', icon: 'check' } };

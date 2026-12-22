@@ -38,7 +38,7 @@ List `ontology/data-mock/`. Extract the object names referenced by this operatio
 
 **If mock data is missing for any referenced object:**
 不问用户，说一句「{对象} 还没有测试数据，先补上」，按 `.claude/commands/ontology-mock.md` 的「由追踪带起」方式只给缺的对象生成，完成后进入 Step 3。
-用户在 `$ARGUMENTS` 或这条消息里说了不要测试数据时才跳过：set MOCK_DATA_DIR = empty, proceed to Step 3.
+例外优先：主任务、本次或此前消息限制数据来源、禁止生成测试数据时，跳过生成，设 MOCK_DATA_DIR = empty，仅用获准资料和明确标注的不落库假设，进入 Step 3。
 
 **If all referenced objects have mock data:** set MOCK_DATA_DIR = `ontology/data-mock/`
 
@@ -177,6 +177,7 @@ Read `.claude/agents/trace-agent.md`. Dispatch it as a subagent with:
 {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
 
 - OPERATION_PATH = the operation file path
+- SOURCE_SCOPE = 本项目获准资料、定义、本轮产物及通用模板；禁止搜索或参考其他项目、成品包及网络。{在此逐字附上用户的资料、联网和数据修改限制，所有下级任务继承}
 - TESTCASE_PATH = confirmed testcase file
 - INPUTS_PATH = `tmp/trace-inputs.json`（包含修订与完整 scenarios，不得转抄）
 - OBJECTS_DIR = `ontology/object/`

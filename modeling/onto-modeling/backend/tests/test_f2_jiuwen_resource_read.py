@@ -23,9 +23,10 @@ pytest.importorskip("openjiuwen")
 
 from openjiuwen.core.common.exception.codes import StatusCode  # noqa: E402
 from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode, SysOperationCard  # noqa: E402
-from openjiuwen.core.sys_operation.cwd import set_cwd  # noqa: E402
+from openjiuwen.core.sys_operation.cwd import get_cwd, set_cwd  # noqa: E402
 from openjiuwen.core.sys_operation.sys_operation import SysOperation  # noqa: E402
 
+from app.governance import agent_identity, project_scope  # noqa: E402
 from app.kernel.changesets import worktree  # noqa: E402
 from app.services.engines import jiuwen_sandbox  # noqa: E402
 
@@ -33,7 +34,7 @@ OK = StatusCode.SUCCESS.code
 
 
 @pytest.fixture()
-def layout(tmp_path):
+def layout(tmp_path, jiuwen_shell):
     data = tmp_path / "data"
     main = data / "workspaces" / "p1"
     (main / "resource" / "others").mkdir(parents=True)
@@ -53,8 +54,12 @@ def layout(tmp_path):
     card = SysOperationCard(id="f2-sandbox", mode=OperationMode.LOCAL, work_config=LocalWorkConfig(
         shell_allowlist=None, restrict_to_sandbox=True, sandbox_root=[str(copy), str(shadow)]))
     jiuwen_sandbox.install()
+    previous = get_cwd()
     set_cwd(str(copy))
-    return SysOperation(card), main, copy, outside
+    try:
+        yield SysOperation(card), main, copy, outside
+    finally:
+        set_cwd(previous)
 
 
 def test_file_tools_read_the_resource_link_target_but_nothing_else(layout):
@@ -94,6 +99,44 @@ def test_grep_reads_the_resource_link_target(layout):
         hit = await tool.invoke({"pattern": "补货阈值", "path": "resource", "output_mode": "files_with_matches"})
         assert hit.success, hit.error
         assert "合成制度.md" in str(hit.data)
+
+    asyncio.run(scenario())
+
+
+def test_grep_with_private_binary_stays_in_resource(layout, monkeypatch):
+    from openjiuwen.harness.tools import filesystem
+
+    op, _main, _copy, outside = layout
+    monkeypatch.setattr(filesystem, "resolve_rg_binary", lambda: str(outside / "rg"))
+    tool = filesystem.GrepTool(op)
+
+    async def scenario():
+        hit = await tool.invoke({"pattern": "补货阈值|别处", "path": "resource"})
+        assert hit.success, hit.error
+        assert "补货阈值" in hit.data["stdout"] and "别处" not in hit.data["stdout"]
+        denied = await tool.invoke({"pattern": "别处", "path": "resource/others/escape"})
+        assert not denied.success
+
+    asyncio.run(scenario())
+
+
+def test_isolated_grep_distinguishes_refusal_from_no_match(layout):
+    from openjiuwen.harness.tools.filesystem import GrepTool
+
+    op, main, _copy, outside = layout
+    assert agent_identity.install_jiuwen_shell_isolation()
+    tool = GrepTool(op)
+
+    async def scenario():
+        if project_scope.supports_landlock():
+            hit = await tool.invoke({"pattern": "补货阈值", "path": "resource"})
+            assert hit.success and "补货阈值" in hit.data["stdout"]
+            empty = await tool.invoke({"pattern": "未命中", "path": "resource"})
+            assert empty.success and empty.data["exit_code"] == 1
+        (main / ".git").symlink_to(outside)
+        denied = await tool.invoke({"pattern": "补货阈值", "path": "resource"})
+        assert not denied.success and "项目文件隔离无法启用" in denied.error
+        assert denied.data["exit_code"] == 126 and not denied.data["stdout"]
 
     asyncio.run(scenario())
 

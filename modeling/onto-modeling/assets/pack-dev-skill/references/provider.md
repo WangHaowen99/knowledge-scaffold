@@ -10,7 +10,7 @@
 
 ## 1. 包结构
 
-骨架是 `references/examples/sample-convert/`（`.kvtxt` 键值文本 → 两列表格，只用标准库）。`pack_tool.py init <名字>` 复制它并改名。
+骨架是 `references/examples/sample-convert/`（`.kvtxt` 键值文本 → 两列表格，只用标准库）。`pack_tool.py init <名字> --kind provider` 复制它并改名。
 
 ```
 <名字>/

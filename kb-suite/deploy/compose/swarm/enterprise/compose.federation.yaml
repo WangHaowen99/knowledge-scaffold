@@ -1,0 +1,27 @@
+services:
+  identity:
+    environment:
+      IDENTITY_USER1_PASSWORD: ${USER_PASSWORD:-}
+      IDENTITY_SEED_USER1: ${KBS_IDENTITY_SEED_USER1:-false}
+      IDENTITY_FEDERATION_DEMO_ENABLED: "false"
+      IDENTITY_FEDERATION_CONFIG_FILE: /run/enterprise-federation/connections.json
+    volumes:
+      - type: bind
+        source: ${KBS_EMPLOYEE_CONNECTION_DIR:-${KBS_SECRETS_DIR:?missing settings directory}/federation}
+        target: /run/enterprise-federation
+        read_only: true
+        bind:
+          create_host_path: false
+  web-server:
+    environment:
+      UVICORN_ACCESS_LOG: "false"
+  user-web:
+    configs:
+      - source: login_privacy
+        target: /etc/nginx/optional-upstreams/zz-login-privacy.conf
+
+# Nginx's combined format includes query strings and referrers.
+configs:
+  login_privacy:
+    content: |
+      access_log off;

@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh            start the enterprise platform, engines and all three knowledge backends
+#   ./kbsuite.sh            start the enterprise platform, engines and DA knowledge authorization by default
 #   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
 #   ./kbsuite.sh build-enterprise  build identity, management, execution and both web interfaces
+#   ./kbsuite.sh bootstrap-enterprise-authz  prepare credentials for an external knowledge permission bundle
+#   ./kbsuite.sh build-manager     build the management backend and console only
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
+#   ./kbsuite.sh trust-jwks [output-file]  export the running enterprise stack public JWKS
 #   ./kbsuite.sh plan       preview enterprise service changes without installing or building
 #   ./kbsuite.sh rollback   restore the preceding successful built-in enterprise deployment
 #   ./kbsuite.sh up         same as no arguments; waits for both enterprise consoles
@@ -62,8 +65,6 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export KBS_SECRETS_DIR="${KBS_SECRETS_DIR:-$HOME/.config/kb-suite}"
 SECRETS="$KBS_SECRETS_DIR/secrets.env"
 
-PROJECT="${KBS_PROJECT:-kb-suite}"
-export KBS_PROJECT="$PROJECT"
 ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env onto.env deploy.env)
 
 compose() {
@@ -89,6 +90,10 @@ gen_env() {
   for var in "$@"; do
     if ! grep -q "^$var=." "$file"; then
       value="$(openssl rand -hex 16)"
+      # Match WeKnora's password policy: 8-32 chars, at least one letter and one number.
+      if [ "$cmd" = bootstrap-enterprise-authz ] && [ "$var" = WEKNORA_ADMIN_PASSWORD ]; then
+        value="Aa1!$(openssl rand -hex 12)"
+      fi
       printf '%s=%s\n' "$var" "$value" >>"$file"
     fi
   done
@@ -110,6 +115,106 @@ env_export() {
     esac
     export "$var=$line"
   done
+}
+
+# deploy.env settings read before any command dispatch: project names and ports are needed by
+# both the legacy Compose path and the enterprise launcher (platform and knowledge projects
+# must agree on network names). Environment and command-line options still take priority.
+if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  for setting in KBS_PROJECT KBS_ENTERPRISE_PROJECT DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX \
+                 KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE \
+                 KBS_USER_PORT KBS_MANAGER_PORT KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
+                 KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ORIGIN KBS_SKILLHUB_BIND KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
+                 KBS_APT_MIRROR KBS_PGDG_MIRROR \
+                 KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_S3_IMAGE KBS_MINERU_SSRF_ALLOW KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS \
+                 KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT \
+                 KBS_AUTHZ_CONSOLE_PORT KBS_AUTHZ_ADMIN_PORT ONTOHUB_PORT ONTODATA_PORT \
+                 KBS_START_TIMEOUT KBS_DOCKER_DATA_DIR KBS_SOURCE_CACHE KBS_OFFLINE_SOURCES WORK_ORIGIN KBS_AGENTSERVER_INSTANCES; do
+    [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+  done
+fi
+# Default package mirrors for networks where upstream pypi.org / apt.postgresql.org are slow or
+# unreachable (deploy.env / environment above override them).
+: "${KBS_PYPI_INDEX:=https://pypi.tuna.tsinghua.edu.cn/simple}"
+: "${KBS_PGDG_MIRROR:=http://mirrors.aliyun.com/postgresql/repos/apt}"
+: "${KBS_APT_MIRROR:=http://mirrors.huaweicloud.com}"
+export KBS_PYPI_INDEX KBS_PGDG_MIRROR KBS_APT_MIRROR
+
+PROJECT="${KBS_PROJECT:-kb-suite}"
+export KBS_PROJECT="$PROJECT"
+
+
+# First built-in enterprise install on an interactive terminal: explain and ask for the login
+# and knowledge authorization choices instead of silently using defaults. Explicit --auth /
+# --authz options, environment variables and deploy.env values are kept without asking.
+prompt_enterprise_modes() {
+  [ -t 0 ] || return 0
+  [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ] || return 0
+  [ ! -e "$KBS_SECRETS_DIR/enterprise/login-mode" ] || return 0
+  if [ -z "${KBS_AUTH_MODE+x}" ]; then
+    {
+      echo '请选择登录认证方式：'
+      echo '  1) local        企业版原生认证：使用 Swarm 自带账号（首次初始化 user1），不依赖外部认证服务'
+      echo '  2) oauth2       企业统一认证（真实外部 OAuth 2.0）：登录跳转到企业认证，需先用 ./kbsuite.sh configure-login 配置'
+      echo '  3) oauth2-demo  模拟企业统一认证：本机模拟 IdP，保留原生账号，用于外网/演示验证；内网请选 2'
+    } >&2
+    while true; do
+      printf '请输入 1/2/3（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_AUTH_MODE=local; break ;;
+        2) export KBS_AUTH_MODE=oauth2; break ;;
+        3) export KBS_AUTH_MODE=oauth2-demo; break ;;
+        *) echo '请输入 1、2 或 3。' >&2 ;;
+      esac
+    done
+  fi
+  if [ -z "${KBS_KNOWLEDGE_AUTHZ+x}" ]; then
+    {
+      echo '请选择知识权限管理体系：'
+      echo '  1) on   启动 OpenFGA + authz + authz-admin 知识权限栈（网关 enforce）'
+      echo '  2) off  不启动权限栈，使用旧版 WeKnora + DA + OJW 与原生服务密钥'
+    } >&2
+    while true; do
+      printf '请输入 1/2（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_KNOWLEDGE_AUTHZ=on; break ;;
+        2) export KBS_KNOWLEDGE_AUTHZ=off; break ;;
+        *) echo '请输入 1 或 2。' >&2 ;;
+      esac
+    done
+  fi
+  if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ] && [ -z "${KBS_KNOWLEDGE_BACKENDS+x}" ]; then
+    {
+      echo '请选择权限栈下的知识库后端：'
+      echo '  1) dap             仅 DA 知识管线（默认）'
+      echo '  2) weknora         仅 WeKnora'
+      echo '  3) dap,weknora     同时启用 DA 与 WeKnora'
+    } >&2
+    while true; do
+      printf '请输入 1/2/3（默认 1）：' >&2
+      IFS= read -r answer || answer=''
+      case "${answer:-1}" in
+        1) export KBS_KNOWLEDGE_BACKENDS=dap; break ;;
+        2) export KBS_KNOWLEDGE_BACKENDS=weknora; break ;;
+        3) export KBS_KNOWLEDGE_BACKENDS=dap,weknora; break ;;
+        *) echo '请输入 1、2 或 3。' >&2 ;;
+      esac
+    done
+  fi
+  {
+    case "${KBS_AUTH_MODE:-local}" in
+      local) echo '本次部署形态：认证=local（企业版原生认证）' ;;
+      oauth2) echo '本次部署形态：认证=oauth2（真实企业统一认证，OAuth 2.0）' ;;
+      oauth2-demo) echo '本次部署形态：认证=oauth2-demo（模拟企业统一认证）' ;;
+    esac
+    if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ]; then
+      echo "              权限=on（OpenFGA 知识权限栈，知识库后端=${KBS_KNOWLEDGE_BACKENDS:-dap}）"
+    else
+      echo '              权限=off（旧版 WeKnora + DA + OJW，原生服务密钥）'
+    fi
+  } >&2
 }
 
 trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
@@ -216,6 +321,11 @@ bootstrap() {
   gen_env keys.env KBS_PLUGIN_KEY KBS_MCP_KEY KBS_DA_KEY
 }
 
+bootstrap_weknora() {
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
+  gen_env weknora.env WEKNORA_DB_PASSWORD WEKNORA_REDIS_PASSWORD WEKNORA_AES_KEY WEKNORA_JWT_SECRET WEKNORA_ADMIN_PASSWORD
+}
+
 # Only the retired services in this Compose project are removed on upgrade.
 # Leave named volumes and other profiles alone.
 retire_old_backend() {
@@ -239,31 +349,84 @@ load_sources() {
   source_defaults
 }
 
+validate_auth() {
+  case "$1" in
+    local|oauth2|oauth2-demo) ;;
+    *) echo '--auth / KBS_AUTH_MODE requires local, oauth2 or oauth2-demo' >&2; exit 1 ;;
+  esac
+}
+
+# Global switches may precede or follow the command and service names.
+remaining=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --auth)
+      [ "$#" -ge 2 ] || { echo '--auth requires local, oauth2 or oauth2-demo' >&2; exit 1; }
+      validate_auth "$2"
+      export KBS_AUTH_MODE="$2"; shift 2 ;;
+    --auth=*) validate_auth "${1#--auth=}"; export KBS_AUTH_MODE="${1#--auth=}"; shift ;;
+    --authz) export KBS_KNOWLEDGE_AUTHZ=on; shift ;;
+    --no-authz) export KBS_KNOWLEDGE_AUTHZ=off; shift ;;
+    --backends)
+      [ "$#" -ge 2 ] || { echo '--backends requires dap, weknora or dap,weknora' >&2; exit 1; }
+      export KBS_KNOWLEDGE_BACKENDS="$2"; shift 2 ;;
+    --backends=*) export KBS_KNOWLEDGE_BACKENDS="${1#--backends=}"; shift ;;
+    *) remaining+=("$1"); shift ;;
+  esac
+done
+set -- "${remaining[@]}"
+if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  # Reject the obsolete setting even when a replacement is also present.
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_LOGIN_MODE
+fi
+if [ "${KBS_LOGIN_MODE+x}" ]; then
+  echo 'KBS_LOGIN_MODE is retired; use --auth or KBS_AUTH_MODE: local, oauth2, oauth2-demo' >&2
+  exit 1
+fi
+if [ "${KBS_AUTH_MODE+x}" ]; then
+  case "$KBS_AUTH_MODE" in
+    local|oauth2|oauth2-demo) ;;
+    *) echo '--auth / KBS_AUTH_MODE requires local, oauth2 or oauth2-demo' >&2; exit 1 ;;
+  esac
+fi
+if [ "${KBS_KNOWLEDGE_BACKENDS+x}" ]; then
+  case "$KBS_KNOWLEDGE_BACKENDS" in
+    dap|weknora|dap,weknora) ;;
+    *) echo '--backends / KBS_KNOWLEDGE_BACKENDS requires dap, weknora or dap,weknora' >&2; exit 1 ;;
+  esac
+fi
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
+python_bin="${PYTHON:-python3}"
+if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
+  python_bin=python
+fi
+# The native enterprise launcher needs tarfile data filters (Python 3.11.4+); fail before any build.
+check_enterprise_python() {
+  "$python_bin" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)' 2>/dev/null && return 0
+  echo "需要 Python 3.11.4 或更高版本（$python_bin 为 $("$python_bin" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo 未知)）；请设置 PYTHON 指向合适的解释器后重试" >&2
+  exit 1
+}
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
-  up|plan|rollback|status|stop|down|logs|restart)
+  trust-jwks)
+    if [ -f "$KBS_SECRETS_DIR/deploy.env" ] && [ -z "${KBS_ENTERPRISE_PROJECT+x}" ]; then
+      env_export "$KBS_SECRETS_DIR/deploy.env" KBS_ENTERPRISE_PROJECT
+    fi
+    exec "${PYTHON:-python3}" -B "$HERE/swarm/enterprise/trust_jwks.py" "$@" ;;
+  up|plan|rollback|status|stop|down|logs|restart|configure-login)
     if [ "${KBS_EDITION:-enterprise}" != release ]; then
       [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
       if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
         echo "Unexpected argument for $cmd" >&2; exit 1
       fi
-      python_bin="${PYTHON:-python3}"
-      if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
-        python_bin=python
-      fi
+      check_enterprise_python
       export PYTHON="$python_bin"
       [ "$cmd" != down ] || cmd=stop
+      [ "$cmd" != up ] || prompt_enterprise_modes
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
       if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
-        if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
-          for setting in KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE \
-                         KBS_SKILLHUB_BACKEND_IMAGE KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE; do
-            [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
-          done
-        fi
         if [ "$cmd" = up ] || [ "$cmd" = plan ]; then
           load_sources
           export KBS_BASH KBS_CACHE_PATH
@@ -361,10 +524,21 @@ build_enterprise_authz() (
 # Standard images are derived from the same checked archives as the integration patches.
 # No retired developer image or locally prepared native tag is required.
 build_native() {
-  local stage="$1" image="$2"
+  local stage="$1" image="$2" extra=()
+  case "$stage" in
+    management|manager-web)
+      if [ ! -d "$work/manager-sources" ]; then
+        "$python_bin" -B "$integration/prepare_manager.py" --archives "$work/archives" \
+          --checkout "$work/manager-sources"
+      fi
+      extra+=(--build-context "manager-sources=$work/manager-sources")
+      ;;
+  esac
   image_build -f "$integration/native/Dockerfile" --target "$stage" \
+    --build-arg "PIP_INDEX_URL=${KBS_PYPI_INDEX}" \
+    --build-arg "UV_DEFAULT_INDEX=${KBS_PYPI_INDEX}" \
     --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
-    --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
+    "${extra[@]}" --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
 }
 
 image_matches() {
@@ -388,7 +562,11 @@ build_enterprise() (
   plugin_dir="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
   case "$plugin_dir" in /*) ;; *) plugin_dir="$HERE/$plugin_dir" ;; esac
   local role
-  bash "$integration/prepare_sources.sh" "$work/archives"
+  if selected execution || selected user-web; then
+    bash "$integration/prepare_sources.sh" "$work/archives"
+  else
+    bash "$integration/prepare_sources.sh" "$work/archives" --manager-only
+  fi
   for role in management manager-web user-web execution; do
     selected "$role" || continue
     input_label="$("$python_bin" -B "$integration/enterprise_images.py" "$role")"
@@ -402,6 +580,7 @@ build_enterprise() (
         "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
         image_build -f "$integration/Dockerfile.user-web" --build-arg "NATIVE_IMAGE=workswarm-enterprise/user-web-base:$tag" \
           --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
+          --build-context "user-web-config=$work/web/docker/jiuwenswarm-ee" \
           --label "$input_label" --label org.workswarm.enterprise.role=user-web \
           -t "workswarm-enterprise/user-web:$tag" "$integration"
         ;;
@@ -411,6 +590,7 @@ build_enterprise() (
         "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
         image_build -f "$integration/Dockerfile.execution" --build-arg "NATIVE_IMAGE=workswarm-enterprise/execution-base:$tag" \
           --build-context "enterprise-sources=$work/archives" \
+          --build-context "desktop-adapter=$ROOT/desktop-enterprise/server" \
           --build-context "da-harness=$ROOT/harness/da-harness" \
           --build-context "lf-harness=$ROOT/harness/lf-harness" \
           --build-context "application-plugins=$plugin_dir" \
@@ -426,6 +606,14 @@ build_enterprise() (
 selected() { [ -z "${KBS_BUILD_TARGETS:-}" ] || [[ " $KBS_BUILD_TARGETS " == *" $1 "* ]]; }
 
 build_gateway() {
+  if [ -n "${KBS_BUILD_TARGETS:-}" ]; then
+    if selected authz; then
+      image_build -t "kb-suite/authz:${KBS_BUILD_TAG:-knowledge}" "$ROOT/../authz"
+    fi
+    if selected authz-admin; then
+      image_build -t "kb-suite/authz-admin:${KBS_BUILD_TAG:-knowledge}" "$ROOT/service/authz-admin"
+    fi
+  fi
   if selected kb-gateway; then
     image_build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
   fi
@@ -439,8 +627,7 @@ build_gateway() {
 
 up_weknora() {
   require_secrets
-  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
-  gen_env weknora.env WEKNORA_DB_PASSWORD WEKNORA_REDIS_PASSWORD WEKNORA_AES_KEY WEKNORA_JWT_SECRET WEKNORA_ADMIN_PASSWORD
+  bootstrap_weknora
   compose --profile weknora up -d weknora-postgres weknora-redis weknora-docreader weknora-app
   wait_healthy weknora-app
   (
@@ -493,6 +680,7 @@ build_dap() (
   # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
   # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
   image_build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
+    ${KBS_PGDG_MIRROR+--build-arg "PGDG_MIRROR=$KBS_PGDG_MIRROR"} \
     --label kb-suite.schema-source="agent-solution:$short" \
     -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-$short}" -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-current}" "$ctx/pg"
 )
@@ -601,14 +789,24 @@ case "$cmd" in
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
   build-enterprise) build_enterprise ;;
+  build-manager) KBS_BUILD_TARGETS="management manager-web" build_enterprise ;;
   build-enterprise-plugins) KBS_BUILD_TARGETS="execution user-web" ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
   build-enterprise-authz) build_enterprise_authz ;;
   bootstrap-enterprise-authz)
+    backends="${KBS_KNOWLEDGE_BACKENDS:-}"
+    if [ -f "$KBS_SECRETS_DIR/enterprise-start.json" ]; then
+      backends="$("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR" knowledge-backends)"
+    elif [ -z "$backends" ] && [ -f "$KBS_SECRETS_DIR/enterprise/backends-mode" ]; then
+      backends="$(tr -d '\r\n' < "$KBS_SECRETS_DIR/enterprise/backends-mode")"
+    fi
     mkdir -p "$KBS_SECRETS_DIR"
     bootstrap
     gen_env enterprise-authz.env AUTHZ_DB_PASSWORD AUTHZ_MEMBERSHIP_KEY AUTHZ_ACCESS_KEY AUTHZ_ADMIN_KEY
     gen_env da-platform.env DAP_DB_PASSWORD
     gen_env gateway.env KBGW_DAP_ADAPTER_KEY KBGW_OJW_ADAPTER_KEY
+    if [[ ",$backends," == *,weknora,* ]]; then
+      bootstrap_weknora
+    fi
     ;;
   build-swarm-dev) echo 'Personal development builds retired; use ./kbsuite.sh build-enterprise.' >&2; exit 1 ;;
   up)

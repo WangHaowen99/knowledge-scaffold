@@ -1,5 +1,6 @@
 """Studio 表单、草稿原文及高级原文保存必须核对数据表；全部资料为人工合成。"""
 
+from tests.studio_client import draft_request
 import json
 
 import pytest
@@ -45,14 +46,15 @@ def test_missing_table_attribute_save_preserves_revision_and_draft(api, mode, ed
         form["fields"] = [field for field in form["fields"] if field["column"] != "review_note"]
         saved = put_form(client, pid, current["id"], form, current["revision"])
     else:
-        saved = client.put(f"{url}/draft", json={"content": content, "base_revision": current["revision"]})
+        saved = draft_request(client, "PUT", f"{url}/draft", json={"content": content, "base_revision": current["revision"]})
     assert saved.status_code == 200, saved.text
     if editor == "raw":
         response = client.put(f"/api/v1/projects/{pid}/files/content", json={
             "path": current["path"], "content": content, "base_revision": current["revision"],
+            "expected_draft_update_tag": saved.json()["draft"]["draft_update_tag"],
         })
     else:
-        response = client.post(f"{url}/submit", json={})
+        response = draft_request(client, "POST", f"{url}/submit", json={})
 
     if mode == "schema":
         body = response.json()
@@ -69,9 +71,9 @@ def test_missing_table_attribute_save_preserves_revision_and_draft(api, mode, ed
         assert draft is not None and "review_note" not in draft["content"]
         # 补齐后可继续保存；其他对象的未绑定状态不影响当前对象。
         corrected = baseline.replace("合成备注", "合成补充备注")
-        fixed = client.put(f"{url}/draft", json={"content": corrected, "base_revision": current["revision"]})
+        fixed = draft_request(client, "PUT", f"{url}/draft", json={"content": corrected, "base_revision": current["revision"]})
         assert fixed.status_code == 200, fixed.text
-        result = client.post(f"{url}/submit", json={})
+        result = draft_request(client, "POST", f"{url}/submit", json={})
         assert result.json()["result"] == "committed", result.text
         assert path.read_text(encoding="utf-8") == corrected
         assert git(root, "rev-parse", "HEAD") != head

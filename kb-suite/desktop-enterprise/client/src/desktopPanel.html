@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkSwarm 企业版</title>
+  <link rel="stylesheet" href="./desktopPanel.css">
+</head>
+<body>
+  <dialog id="mode" aria-labelledby="mode-title" aria-describedby="mode-hint">
+    <button class="close" aria-label="关闭" type="button" data-cancel>
+      <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+    <h1 id="mode-title">执行模式</h1>
+    <p class="subtitle">选择 Jiuwen 主 Agent 在哪里运行</p>
+    <fieldset aria-label="执行模式">
+      <label>
+        <input type="radio" name="mode" value="enterprise">
+        <span class="icon">
+          <svg viewBox="0 0 24 24"><path d="M7 19a5 5 0 0 1-.8-9.94A6.5 6.5 0 0 1 19 10a4.5 4.5 0 0 1-.5 9Z"/><path d="M12 16v-5m-2 2 2-2 2 2"/></svg>
+        </span>
+        <span><strong>云端主 Agent <small>当前</small></strong><span class="description">在企业服务器执行任务，使用云端工作空间。</span></span>
+      </label>
+      <label>
+        <input type="radio" name="mode" value="hybrid">
+        <span class="icon">
+          <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3M6 9l2 2-2 2m5 0h3"/></svg>
+        </span>
+        <span><strong>本地主 Agent <small>当前</small></strong><span class="description">在本机执行任务，可选择本地项目目录。</span></span>
+      </label>
+    </fieldset>
+    <label class="prestart">
+      <input type="checkbox" id="prestart" aria-describedby="prestart-hint">
+      <span>
+        <strong>登录后预启动本地主 Agent</strong>
+        <span id="prestart-hint" class="description">切回云端时保留本地服务，切换更快，会占用额外内存。</span>
+      </span>
+    </label>
+    <p id="runtime-status" role="status" hidden></p>
+    <p class="note" id="mode-hint">两种模式使用相同的企业模型和知识库。DeepAnalyze 始终在云端运行。</p>
+    <p id="notice"></p>
+    <p id="error" role="alert" hidden></p>
+    <footer>
+      <button type="button" data-cancel>取消</button>
+      <button type="button" id="apply" disabled>确认切换</button>
+    </footer>
+  </dialog>
+  <section id="loading" role="status" aria-live="polite" aria-atomic="true" hidden>
+    <div class="orbit" aria-hidden="true"><img src="../assets/logo.ico" width="34" height="34" alt=""></div>
+    <h1 id="stage"></h1>
+    <p id="detail"></p>
+    <div class="track" aria-hidden="true"></div>
+  </section>
+</body>
+</html>

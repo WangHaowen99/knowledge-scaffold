@@ -70,7 +70,8 @@ def test_legacy_names_survive_mapping_and_safe_graph_plan(name, graph):
         data = {table: {'columns': ['id', 'fk'], 'rows': [['synthetic_1', 'synthetic_1']]}
                 for table in ('items', 'others')}
         _, queries = GraphImports.plan(scope, data, mapping, preview['relations'])
-        assert f'[:`{name.replace(chr(96), chr(96) * 2)}`]' in queries[0]
+        escaped = name.replace(chr(96), chr(96) * 2)
+        assert f'[r:`{escaped}` {{`workspace_id`:$workspace,`ontology_id`:$ontology}}]' in queries[0]
     derived = packages.derive(raw, mapping, '0.1.2')
     files, _ = packages.unpack(derived)
     assert name in files['objects/item.md'].decode()

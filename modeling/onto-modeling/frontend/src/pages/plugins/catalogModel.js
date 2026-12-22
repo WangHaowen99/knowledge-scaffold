@@ -52,10 +52,10 @@ export function catOf(query) {
   return c && (PACK_CATEGORIES[c] || c === 'inst' || c === 'upd') ? c : 'all';
 }
 
-// 开发 skill（PL-27）按分类下载；全部、已启用、可更新不是分类，导出器没有 skill
+// 四个分类按钮共用 PL-27 下载地址。
 const DEV_SKILL_CATEGORIES = ['capability', 'industry', 'system', 'provider'];
 export const devSkillOf = (cat) => (DEV_SKILL_CATEGORIES.includes(cat)
-  ? { path: `/packs/dev-skills/${cat}`, filename: `onto-plugin-dev-${cat}.zip` }
+  ? { path: '/packs/dev-skills/download', filename: 'construction-plugin-dev.zip' }
   : null);
 
 // ---------- 卡片 ----------
@@ -144,7 +144,7 @@ export function cardFoot(p, o = {}) {
     case 'offline': return { left: chip('离线部署不可用', 'gray', 'ban'), right: { type: 'button', label: '启用', disabled: true, title: '离线部署不可用' } };
     case 'not_applicable': return { left: chip('本项目不适用', 'gray'), note: p.usage_note || null, noteClass: 'xs faint ell grow', right: detail };
     case 'platform_installed': return { left: chip('平台已安装', 'teal', 'check'), note: p.usage_note || null, noteClass: 'xs muted ell grow', right: detail };
-    default: return { note: '先建一个项目才能启用', noteClass: 'xs faint ell grow', right: detail };
+    default: return { note: '先选择项目才能启用', noteClass: 'xs faint ell grow', right: detail };
   }
 }
 
@@ -236,8 +236,8 @@ export function updateRoute(p, compat) {
 }
 
 const later = (res) => (res?.effective === 'immediate' ? '，现读即生效' : '，下一条消息生效');
-export function enableToast(p, res) {
-  return `已启用 ${p.label}${res?.version_label ? `，保存为版本 ${res.version_label}` : ''}`;
+export function enableToast(p, res, projectName) {
+  return `已将${p.label}启用到「${projectName}」${res?.version_label ? `，保存为版本 ${res.version_label}` : ''}`;
 }
 export function updateToast(p, to, res, viaDialog) {
   return viaDialog ? `已更新到 ${p.name} ${to}${later(res)}` : `已更新${p.label}到 ${to}${later(res)}`;
