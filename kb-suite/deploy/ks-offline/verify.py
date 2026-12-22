@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.append(str(ROOT / 'kb-suite/deploy/compose/swarm/enterprise'))
 from enterprise_cli import executable, run
 
-LOG = logging.getLogger(__name__)
+LOG = logging.Logger('ks_offline.verify', level=logging.INFO)
 MANIFEST = json.loads((ROOT / 'images.json').read_bytes())
 STATE = Path(os.environ['KBS_SECRETS_DIR'])
 PORTS = {'KBS_USER_PORT': 15199, 'KBS_MANAGER_PORT': 15200, 'KBS_SKILLHUB_PORT': 9002,
@@ -121,7 +121,7 @@ def services():
 
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
+    LOG.addHandler(logging.StreamHandler(sys.stdout))
     try:
         {'--configure': configure, '--images': images, '--services': services}[sys.argv[1]]()
     except (OSError, ValueError, KeyError, HTTPException, subprocess.CalledProcessError) as error:

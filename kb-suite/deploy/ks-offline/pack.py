@@ -24,7 +24,7 @@ from enterprise_cli import run
 import skillhub
 import start
 
-LOG = logging.getLogger(__name__)
+LOG = logging.Logger('ks_offline.pack', level=logging.INFO)
 
 
 def docker(*args, data=None):
@@ -100,7 +100,10 @@ async def export_images(manifest, output):
             start.docker_path(), 'image', 'save', '--', *ids, stdout=asyncio.subprocess.PIPE,
         )
         try:
-            while chunk := await process.stdout.read(1024 * 1024):
+            while True:
+                chunk = await process.stdout.read(1024 * 1024)
+                if not chunk:
+                    break
                 compressed.write(chunk)
         finally:
             if not process.stdout.at_eof() and process.returncode is None:
@@ -206,7 +209,7 @@ def main():
 
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
+    LOG.addHandler(logging.StreamHandler(sys.stdout))
     try:
         main()
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
