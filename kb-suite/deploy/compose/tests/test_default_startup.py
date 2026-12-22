@@ -436,10 +436,12 @@ def test_deploy_file_project_names_reach_enterprise_launcher(startup, tmp_path):
 
 
 
-def test_interactive_prompt_selects_modes(startup, tmp_path):
+def test_interactive_prompt_selects_modes(startup, tmp_path, monkeypatch):
     import pty
     import select
     import time
+    for key in ('KBS_AUTH_MODE', 'KBS_KNOWLEDGE_AUTHZ', 'KBS_KNOWLEDGE_BACKENDS'):
+        monkeypatch.delenv(key, raising=False)
     planner = tmp_path / "deployment/swarm/enterprise/start.py"
     planner.write_text(
         'import json, os\n'

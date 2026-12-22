@@ -45,6 +45,11 @@ services:
       - agent-home:/home/app
   user-web:
     image: workswarm-enterprise/user-web:${ENTERPRISE_TAG:-local}
+    volumes:
+      - ../http-uuid.conf:/etc/nginx/optional-upstreams/http-uuid.conf:ro
+  manager-web:
+    volumes:
+      - ../http-uuid.conf:/etc/nginx/enterprise-market/http-uuid.conf:ro
 
 networks:
   knowledge:

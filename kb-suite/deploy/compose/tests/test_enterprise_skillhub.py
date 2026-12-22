@@ -224,7 +224,7 @@ def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
 
     before = settings()['HUB_ADAPTER_REVISION']
     market = tmp_path / 'enterprise_market.py'
-    market.write_bytes(market.read_bytes().replace(b'\n', b'\r\n'))
+    market.write_bytes(market.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
     assert settings()['HUB_ADAPTER_REVISION'] == before
     market.write_bytes(market.read_bytes() + b'# changed\n')
     assert settings()['HUB_ADAPTER_REVISION'] != before

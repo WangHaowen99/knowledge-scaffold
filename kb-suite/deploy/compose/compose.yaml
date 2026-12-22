@@ -137,7 +137,7 @@ services:
     restart: unless-stopped
 
   kbs-redis:
-    image: redis:7
+    image: ${KBS_BOOTSTRAP_REDIS_IMAGE:-redis:7}
     volumes:
       - kbs-redis:/data
     restart: unless-stopped
