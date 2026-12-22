@@ -74,7 +74,8 @@ def test_data_binding_alone_is_not_a_readiness_problem(manager):
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "test: synthetic fixture")
     check = publish_service.package_binding_check(manager, pid)
-    assert next(gate for gate in check["gates"] if gate["id"] == "data_binding")["blocking"]
+    binding = next(gate for gate in check["gates"] if gate["id"] == "data_binding")
+    assert binding['blocking'] is False
     assert readiness.findings_at(manager, pid, "HEAD") == []
     assert readiness.mainline_findings(manager, pid) == []
 

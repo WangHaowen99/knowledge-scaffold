@@ -120,7 +120,8 @@ def test_publish_packs_head_and_tags_release(manager, tmp_path, synthetic_hub):
     assert _git(root, "cat-file", "-t", f"release/{version}").strip() == "tag"  # 注释标签
     assert _git(root, "rev-parse", f"release/{version}^{{commit}}").strip() == head
     message = _git(root, "tag", "--list", "--format=%(contents)", f"release/{version}")
-    assert f"发布 {version}" in message and "发布人：operator_a" in message and "降级发布：否" in message
+    assert f"发布 {version}" in message and "发布人：operator_a" in message and "导出格式：业务定义" in message
+    assert '降级发布' not in message
     assert f"Hub：{record['ontology_id']} {record['release_id']}" in message
     stored = manager.get_project(pid)["last_package_publish"]
     # 发布结果另带共享授权同步状态（hub_members），不写进项目元数据
@@ -135,9 +136,7 @@ def test_degraded_publish_is_marked_in_tag(manager, tmp_path):
     write_object(root, "客户", "T_CLIENT", ["CUSTOMER_ID"])
     commit_all(root)
     record = _publish(manager, pid, tmp_path / "pkg.zip", allow_unbound=True, author="operator_a")
-    assert record["degraded"] is True and record["unbound_objects"] == ["客户"]
-    message = _git(root, "tag", "--list", "--format=%(contents)", record["tag"])
-    assert "降级发布：是（1 个对象未绑定数据表）" in message
+    assert record['degraded'] is False and not record['unbound_objects']
 
 
 def test_request_replay_keeps_version_and_new_request_gets_next_hub_version(manager, tmp_path, synthetic_hub):
@@ -253,11 +252,10 @@ def test_check_and_publish_agree_on_head_tree(manager, tmp_path):
     commit_all(root)
     write_object(root, "客户", "T_ORDER", ["ORDER_ID"])  # 工作区修好但没提交
 
-    assert publish_service.package_binding_check(manager, pid)["blocking"] == 1
-    with pytest.raises(WorkspaceError) as blocked:
-        _publish(manager, pid, tmp_path / "pkg.zip")
-    assert blocked.value.code == "binding_problems"
-    assert release_tags(root) == [] and manager.get_project(pid).get("last_package_publish") is None
+    assert not publish_service.package_binding_check(manager, pid)['blocking']
+    _publish(manager, pid, tmp_path / 'pkg.zip')
+    doc = package_files(tmp_path / 'pkg.zip')[f'{hub_packages.ontology_id(pid)}/objects/客户.md']
+    assert b'CUSTOMER_ID' in doc and b'T_MISSING' not in doc
 
 
 # ---- 回归：只读树导出与干净工作区导出逐字节一致 ----
@@ -303,11 +301,10 @@ def test_graph_variant_maps_objects_by_key(manager, tmp_path):
     pid, _root = rich_project(manager)
     publish_service.export_package_zip(manager, pid, tmp_path / "plain.zip")
     publish_service.export_package_zip(manager, pid, tmp_path / "graph.zip", graph=True)
-    plain = json.loads(package_files(tmp_path / "plain.zip")[f"{pid}/mappings/object-data-mappings.json"])
-    graph = json.loads(package_files(tmp_path / "graph.zip")[f"{pid}/mappings/object-data-mappings.json"])
-    assert plain["objects"]["订单"]["resource"] == "T_ORDER"
-    assert graph["objects"]["订单"]["resource"] == "订单"
-    assert graph["objects"]["订单"]["sources"][0]["resource"] == "T_ORDER"
+    for filename in ('plain.zip', 'graph.zip'):
+        files = package_files(tmp_path / filename)
+        assert f'{pid}/mappings/object-data-mappings.json' not in files
+        assert b'source_intent:' in files[f'{pid}/objects/订单.md']
 
 
 # ---- 只读树的安全与完整性 ----
@@ -370,8 +367,9 @@ def test_upload_commits_only_its_own_paths(manager, tmp_path):
     write_text_versions(root, commit=True)
     manager.write_file(pid, "ontology/object/客户.md", object_doc("T_CUSTOMER", ["CUSTOMER_ID", "NAME"]))
     _publish(manager, pid, tmp_path / "pkg.zip")
-    mappings = json.loads(package_files(tmp_path / "pkg.zip")[f"{hub_packages.ontology_id(pid)}/mappings/object-data-mappings.json"])
-    assert "客户" in mappings["objects"]
+    files = package_files(tmp_path / 'pkg.zip')
+    path = f'{hub_packages.ontology_id(pid)}/mappings/object-data-mappings.json'
+    assert path not in files and b'CUSTOMER_ID' in files[f'{hub_packages.ontology_id(pid)}/objects/客户.md']
 
     manager.set_resource_directive(pid, "resource/excel/客户[1].xlsx", "evidence", author="operator_a")
     assert _head_files(root) == {"resource/materials.json"}
@@ -448,7 +446,7 @@ def test_publish_route_requires_login(manager, monkeypatch):
     assert manager.get_project(pid).get("last_package_publish") is None
 
 
-def test_publish_route_blocks_on_gates_and_allows_degrade(manager, monkeypatch, hub_login):
+def test_publish_route_treats_missing_bindings_as_advisory(manager, monkeypatch, hub_login):
     from app.api import deps
 
     monkeypatch.setattr(deps, "workspaces", manager)
@@ -458,14 +456,9 @@ def test_publish_route_blocks_on_gates_and_allows_degrade(manager, monkeypatch, 
     commit_all(root)
     client = TestClient(app, headers=hub_login)
     check = client.get(f"/api/v1/projects/{pid}/publish/check").json()
-    assert check["blocking_count"] == 1 and check["degradable"] is True
-    assert check["binding"]["issues"][0]["object"]["id"] == "object:客户"
-    blocked = client.post(f"/api/v1/projects/{pid}/releases", json={})
-    assert blocked.status_code == 422 and blocked.json()["code"] == "gate_blocked"
-    assert [gate["id"] for gate in blocked.json()["details"]["gates"]] == ["data_binding"]
-    degraded = client.post(f"/api/v1/projects/{pid}/releases", json={"degrade": True})
-    assert degraded.status_code == 201
-    assert degraded.json()["gates"] == {"all_passed": False, "degraded": True, "unbound_objects": ["客户"]}
+    assert check['blocking_count'] == 0 and not check['degradable']
+    released = client.post(f'/api/v1/projects/{pid}/releases', json={})
+    assert released.status_code == 201 and not released.json()['gates']['degraded']
 
 
 def test_release_tree_helper_is_read_only_copy(manager):
@@ -562,4 +555,3 @@ def test_pending_validation_report_blocks_publish_until_resolved(manager, monkey
     assert not any(gate["id"] == "modeling_stages" for gate in check_after["gates"])
     released = client.post(f"/api/v1/projects/{pid}/releases", json={})
     assert released.status_code == 201
-

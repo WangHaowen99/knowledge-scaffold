@@ -1,142 +1,131 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { api } from './api.js';
-import { scopeErrors, scopeOf } from './domain.js';
+import { graphProvider, scopeErrors, scopeOf } from './domain.js';
+import { Button, Field } from './ui.jsx';
 import { WorkspaceBinding } from './WorkspaceBinding.jsx';
-import { Alert, Badge, Button, Field, Skeleton, useAction } from './ui.jsx';
 
-const STATUS = {
-  ready: ['green', '已保存'],
-  dirty: ['amber', '修改未保存'],
-  missing: ['amber', '待填写'],
-};
-
-// 新建评测中选中外部连接数据源后显示隔离范围，工作空间选择决定保存的隔离值。
-// 保存到该数据源（PUT /data-sources/{id}/scope），之后选择它的评测沿用；onStatus 告诉向导能否进入下一步。
-export function SourceScope({ sourceId, revision, packageRef, initialWorkspaceId, onSaved, onStatus }) {
-  const [record, setRecord] = useState(null),
-    [values, setValues] = useState(null),
-    [loadError, setLoadError] = useState(''),
-    [showErrors, setShowErrors] = useState(false),
-    [workspaceStatus, setWorkspaceStatus] = useState('loading');
-  const { busy, error, act } = useAction();
-  const node = useRef(null);
-  const initialChoice = useRef(initialWorkspaceId);
+function WorkspaceValue({ value, change, busy, error }) {
+  const list = useId();
+  const input = useRef(null);
+  const [items, setItems] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [active, setActive] = useState(-1);
+  useEffect(() => {
+    if (open) document.getElementById(list)?.scrollIntoView({ block: 'nearest' });
+  }, [list, open, items]);
   useEffect(() => {
     let live = true;
-    setLoadError('');
-    api(`/data-sources/${sourceId}`)
-      .then((item) => {
-        if (!live) return;
-        setRecord(item);
-        const values = scopeOf(item);
-        const initial = initialChoice.current;
-        if (initial) values[item.provider === 'neo4j' ? 'workspace_value' : 'evaluation_workspace_id'] = initial;
-        setValues(values);
-        setShowErrors(false);
-      })
-      .catch((e) => live && setLoadError(e.message));
-    return () => {
-      live = false;
-    };
-  }, [sourceId, revision]);
-  const graph = record?.provider === 'neo4j';
-  const workspaceKey = graph ? 'workspace_value' : 'evaluation_workspace_id';
-  const saved = record ? scopeOf(record) : null;
-  const errors = values ? scopeErrors(record, values) : {};
-  const dirty = !!values && Object.keys(values).some((key) => values[key].trim() !== saved[key]);
-  const status = !record ? 'loading' : dirty ? 'dirty' : Object.keys(errors).length ? 'missing' : 'ready';
-  useEffect(() => {
-    onStatus(loadError ? 'error' : status === 'ready' && workspaceStatus !== 'ready' ? workspaceStatus : status);
-  }, [status, loadError, workspaceStatus]);
-  const shown = !!record && !!values;
-  useEffect(() => {
-    // 选中数据源后展开的隔离范围整块露出来：靠近页面底部时滚到操作栏上方，已经完整可见时不滚动
-    if (shown) node.current?.scrollIntoView({ block: 'nearest' });
-  }, [shown]);
-  async function save() {
-    setShowErrors(true);
-    if (workspaceStatus !== 'ready' || Object.keys(errors).length) throw new Error('请先修正隔离范围中的问题');
-    const body = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()]));
-    const result = await api(`/data-sources/${sourceId}/scope`, { revision: record.revision, ...body }, 'PUT');
-    initialChoice.current = '';
-    setRecord(result);
-    setValues(scopeOf(result));
-    setShowErrors(false);
-    await onSaved(result);
+    api('/workspaces').then((result) => { if (live) setItems(result.items); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, []);
+  function closeOptions() {
+    setOpen(false);
+    setActive(-1);
   }
-  if (loadError) return <div className="source-scope"><Alert tone="red">读取数据源配置失败：{loadError}</Alert></div>;
-  if (!record || !values) return <div className="source-scope"><Skeleton /></div>;
-  const [tone, label] = STATUS[status];
-  const field = (key, title, hint, input = {}) => (
-    <Field label={title} hint={hint} error={(showErrors || values[key]) && errors[key]}>
-      <input
-        value={values[key]}
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-        onKeyDown={(e) => e.key === 'Enter' && dirty && act(save)}
-        {...input}
-      />
+  function choose(id) {
+    change('workspace_value', id);
+    closeOptions();
+    input.current?.focus({ preventScroll: true });
+  }
+  function keyDown(event) {
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeOptions();
+    } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && items.length) {
+      event.preventDefault();
+      setOpen(true);
+      setActive((current) => {
+        const index = event.key === 'ArrowDown' ? (current + 1) % items.length : (current <= 0 ? items.length : current) - 1;
+        requestAnimationFrame(() => document.getElementById(`${list}-${index}`)?.scrollIntoView({ block: 'nearest' }));
+        return index;
+      });
+    } else if (open && active >= 0 && event.key === 'Enter') {
+      event.preventDefault();
+      choose(items[active].id);
+    }
+  }
+  return <div className="graph-value" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) closeOptions();
+  }} onKeyDown={keyDown}>
+    <Field label="Workspace 隔离值 *" error={error} hint={failed ? '无法加载工作空间列表，仍可输入已授权的图库隔离值。' : '输入图库中的值或选择空间 ID。留空无法生成 Mapping 或评测。'}>
+      <input ref={input} role="combobox" aria-expanded={open} aria-controls={open ? list : undefined} aria-activedescendant={open && active >= 0 ? `${list}-${active}` : undefined}
+        placeholder="输入图库中的隔离值" value={value} autoComplete="off" spellCheck={false} disabled={busy}
+        onChange={(event) => choose(event.target.value)} />
     </Field>
-  );
-  return (
-    <div className="source-scope" aria-label="评测隔离范围" ref={node}>
-      <div className="source-scope-head">
-        <div>
-          <strong>评测隔离范围</strong>
-          <small>
-            {graph
-              ? '评测按工作空间范围筛选图数据。启用 Ontology 隔离后，还会按当前知识包筛选。'
-              : '评测在所选工作空间内运行，该空间须能访问对应的 Scene'}
-          </small>
-        </div>
-        <Badge tone={tone}>{label}</Badge>
-      </div>
-      {error && <Alert tone="red">{error}</Alert>}
-      <div className="form-grid">
-        {graph ? (
-          <>
-            {field('workspace_property', 'Workspace 隔离字段 *', '图库里标记所属空间的属性名，例如 d2o_workspace_id')}
-            {field(
-              'ontology_property',
-              `Ontology 隔离字段${record.import_data ? ' *' : '（可选）'}`,
-              '图库里标记所属知识包的属性名',
-            )}
-            {values.ontology_property.trim() && <Field label="Ontology 隔离值" hint="由本轮选择的知识包自动带入">
-              <input readOnly value={packageRef?.ontology_id || ''} placeholder="选择知识包后自动带入" />
-            </Field>}
-          </>
-        ) : null}
-      </div>
-      <WorkspaceBinding
-        value={values[workspaceKey]}
-        onChange={(value) => {
-          setWorkspaceStatus('loading');
-          setValues((current) => ({ ...current, [workspaceKey]: value }));
-        }}
-        onStatus={setWorkspaceStatus}
-        workspaceProperty={graph ? values.workspace_property : undefined}
-        savedScopeValue={graph ? saved.workspace_value : ''}
-        usingSavedScope={graph && status === 'ready' && workspaceStatus === 'ready'}
-        locked={busy}
-      />
-      <div className="source-scope-foot">
-        <span>
-          {status === 'ready'
-            ? '已随数据源保存，之后选择该数据源的评测沿用。'
-            : '填写后保存到该数据源，之后选择它的评测沿用。'}
-        </span>
-        {dirty && (
-          <div className="actions">
-            <Button variant="text" disabled={busy} onClick={() => { initialChoice.current = ''; setValues(saved); }}>
-              撤销修改
-            </Button>
-            <Button variant="primary" busy={busy} disabled={workspaceStatus !== 'ready'} onClick={() => act(save)}>
-              保存隔离范围
-            </Button>
-          </div>
-        )}
-      </div>
+    <button type="button" aria-label="从已有工作空间选取 ID" className="scope-toggle" disabled={busy}
+      aria-expanded={open} onClick={() => { input.current?.focus(); setOpen(!open); setActive(-1); }}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 6l5 5 5-5" stroke="currentColor" strokeWidth="1.6" fill="none" /></svg></button>
+    {open && <div className="scope-options" id={list} role="listbox" aria-label="已有工作空间">
+      <small>{items.length ? '已有工作空间 · 仅填入隔离值' : '暂无可选空间，可直接输入隔离值'}</small>
+      {items.map((item, index) => <button type="button" key={item.id} id={`${list}-${index}`} role="option" tabIndex={-1}
+        aria-selected={value === item.id} className={active === index ? 'highlighted' : ''}
+        onClick={() => choose(item.id)}>{item.name !== item.id && <span>{item.name}</span>}<code>{item.id}</code></button>)}
+    </div>}
+  </div>;
+}
+
+export function SourceScope({ form, change, busy, onStatus, onImport, submitted }) {
+  const values = form.connection;
+  const errors = scopeErrors(form, values);
+  const importing = form.import_data;
+  const enabled = !!values.ontology_property?.trim();
+  const field = (key, label, hint) => <Field label={label} hint={hint} error={errors[key]}>
+    <input value={values[key] ?? ''} autoComplete="off" spellCheck={false} disabled={busy}
+      onChange={(event) => change(key, event.target.value)} />
+  </Field>;
+  return <section className="connection-scope" aria-label="数据隔离">
+    <div className="section-title"><h3>数据隔离</h3>
+      {onImport && <div className="scope-modes">
+        <label><input type="radio" name="graph-mode" disabled={busy} checked={!importing} onChange={() => onImport(false)} />查询已有数据</label>
+        <label><input type="radio" name="graph-mode" disabled={busy} checked={!!importing} onChange={() => onImport(true)} />导入业务数据</label>
+      </div>}
     </div>
-  );
+    <div className={`graph-pairs${importing ? ' import-pair' : ''}`}>
+      {field('workspace_property', 'Workspace 隔离字段 *', importing ? '图节点上存放工作空间 ID 的属性名。' : '图节点上标记数据所属范围的属性名。')}
+      {importing ? <WorkspaceBinding value={values.workspace_value} onChange={(value) => change('workspace_value', value)}
+        onStatus={onStatus} workspaceProperty={values.workspace_property ?? ''} propertyError={errors.workspace_property}
+        valueError={submitted && errors.workspace_value} savedScopeValue={form.connection_view?.workspace_value} locked={busy} />
+        : <WorkspaceValue value={values.workspace_value || ''} change={change} busy={busy} error={(submitted || values.workspace_value) && errors.workspace_value} />}
+    </div>
+    <div className="graph-pairs">
+      {field('ontology_property', `Ontology 隔离字段${importing ? ' *' : '（可选）'}`, importing ? '导入时必须按知识包隔离。' : '图中没有此属性时，请留空。')}
+      <Field label="Ontology 隔离值" error={errors.ontology_value} hint={importing ? null : !enabled ? '仅按 Workspace 筛选。' : values.ontology_value?.trim() ? '固定使用此值，不随知识包变化。' : '留空按当前知识包 ID 筛选；不筛选请清空隔离字段。'}>
+        <input value={importing || !enabled ? '' : values.ontology_value || ''} autoComplete="off" readOnly={importing} disabled={busy || !enabled}
+          placeholder={importing ? '使用当前知识包 ID' : enabled ? '默认使用当前知识包 ID' : '不按知识包筛选'}
+          onChange={(event) => change('ontology_value', event.target.value)} />
+      </Field>
+    </div>
+  </section>;
+}
+
+function ReferenceScope({ reference }) {
+  const [scope, setScope] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    api('/workspace-graph-scope', JSON.parse(reference)).then((result) => {
+      if (live) setScope(result);
+    }, (reason) => { if (live) setError(reason.message); });
+    return () => { live = false; };
+  }, [reference]);
+  if (!scope) return <small role="status">{error || '正在读取来源工作空间的隔离配置…'}</small>;
+  return <ScopeConditions scope={scope} reference />;
+}
+
+function ScopeConditions({ scope, reference, importing, ontologyId }) {
+  const line = (field, value, hint) => <div className="scope-condition"><code>{field}</code><span>=</span><code>{value}</code><small>{hint}</small></div>;
+  return <>
+    {line(scope.workspace_property, scope.workspace_value || '未配置', reference ? '来源工作空间' : importing ? '导入工作空间' : '来自数据源')}
+    {scope.ontology_property ? line(scope.ontology_property, scope.ontology_value || ontologyId || '选择知识包后自动带入', reference ? '来源工作空间' : scope.ontology_value ? '固定值' : '当前知识包 ID') : <small>不按 Ontology 筛选</small>}
+  </>;
+}
+
+export function ScopeSummary({ source, ontologyId, onEdit }) {
+  if (!source || !graphProvider(source.provider || source.target?.provider_id)) return null;
+  const reference = source.mode === 'workspace' && JSON.stringify(source.workspace_ref);
+  return <section className="scope-summary" aria-label="生效的数据隔离范围">
+    <div><strong>{source.import_data ? '导入范围' : '数据隔离'}</strong>{onEdit && !reference && <Button variant="text" onClick={onEdit}>编辑数据源</Button>}</div>
+    {reference ? <ReferenceScope key={reference} reference={reference} /> : <ScopeConditions scope={scopeOf(source)} ontologyId={ontologyId} importing={source.import_data} />}
+  </section>;
 }

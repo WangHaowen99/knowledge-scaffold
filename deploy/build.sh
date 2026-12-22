@@ -47,6 +47,11 @@ fi
 VERSION="$1"
 ARCH="${2:-$(detect_arch)}"
 
+if [ ! -f "${REPO_ROOT}/consumer/backend/agent/tools/business_data/mapping_binding.py" ]; then
+    echo 'Independent mapping requires the dual-read consumer. Build the agent-solution consumer and standalone service packages instead.' >&2
+    exit 1
+fi
+
 case "${ARCH}" in
     amd)
         RELEASE_ARCH="amd64"

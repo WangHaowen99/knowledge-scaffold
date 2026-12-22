@@ -1,6 +1,7 @@
 """Identify Consumer workspaces and possibly overlapping Neo4j scopes before dispatch."""
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from .source_config import ontology_filter
 
 
 @dataclass
@@ -53,7 +54,7 @@ def graph_range(source, config, workspace, package):
     if workspace:
         filters[workspace_property] = workspace
     if config.get('ontology_property'):
-        filters[config['ontology_property']] = package
+        filters[config['ontology_property']] = ontology_filter(config, package, source.get('import_data'))
     return GraphRange(endpoint, filters, bool(source.get('import_data')))
 
 
@@ -62,6 +63,7 @@ def run_resources(store, owner, run):
     config = connection_config(store, source)
     package = run['package_ref']['ontology_id']
     configured = configured_workspace(source, config)
-    workspace = (run.get('workspace_binding') or {}).get('id') or run.get('workspace') or configured
+    binding = '' if source.get('independent_mapping') and not source.get('import_data') else configured
+    workspace = (run.get('workspace_binding') or {}).get('id') or run.get('workspace') or binding
     graph = graph_range(source, config, configured or (workspace if config.get('workspace_property') != 'workspace_name' else ''), package)
     return RunResources((owner, package), workspace, graph)

@@ -34,7 +34,7 @@ def preview_result(client, query, deps, instances, relationships=None):
     return result
 
 
-def preview_input(client, deps, rows, value_type='string', target_type='string', targets=None):
+def preview_input(client, deps, rows, value_type='string', target_type='string', targets=None, *, single=False):
     document = ('# item\n\n# 数据来源\nitems\n\n# 字段\n\n'
                 '| 英文名称 | 中文名称 | 类型 | 主键 |\n| --- | --- | --- | --- |\n'
                 '| id | 合成编号 | string | 是 |\n'
@@ -49,7 +49,7 @@ def preview_input(client, deps, rows, value_type='string', target_type='string',
         files['knowledge_package_demo/objects/target.md'] = (
             '# target\n\n# 数据来源\ntargets\n\n# 字段\n\n'
             '| 英文名称 | 中文名称 | 类型 | 主键 |\n| --- | --- | --- | --- |\n'
-            f'| id | 合成编号 | {target_type} | 是 |\n').encode()
+            f'| id | 合成编号 | {target_type} | 是 |\n' + ('' if single else '| label | 合成标签 | string | 否 |\n')).encode()
     package = io.BytesIO()
     with zipfile.ZipFile(package, 'w') as archive:
         for name, content in files.items():
@@ -65,10 +65,12 @@ def preview_input(client, deps, rows, value_type='string', target_type='string',
     tables = {'items': {'columns': ['id', 'value'], 'rows': rows}}
     if targets is not None:
         sheet = book.create_sheet('targets')
-        sheet.append(['id'])
-        for value in targets:
-            sheet.append([value])
-        tables['targets'] = {'columns': ['id'], 'rows': [[value] for value in targets]}
+        columns = ['id'] if single else ['id', 'label']
+        target_rows = [[value] if single else [value, 'sample'] for value in targets]
+        sheet.append(columns)
+        for row in target_rows:
+            sheet.append(row)
+        tables['targets'] = {'columns': columns, 'rows': target_rows}
     content = io.BytesIO()
     book.save(content)
     book.close()
@@ -84,6 +86,14 @@ def preview_input(client, deps, rows, value_type='string', target_type='string',
     query = {'data_source_id': saved.json()['id'],
              'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}
     return query, tables
+
+
+def test_single_field_relation_needs_explicit_resource_in_independent_mode(environment, monkeypatch):
+    client, _, deps, _ = environment
+    query, _ = preview_input(client, deps, [[1, 'A']], targets=['A'], single=True)
+    response = client.post(f'{API}/data-source-previews', json=query)
+    assert response.status_code == 422
+    assert response.json()['details']['issues'] == [{'code': 'unmatched_resource', 'object': 'target'}]
 
 
 def test_preview_counts_relations_after_conversion_without_graph_access(environment, monkeypatch):
@@ -144,7 +154,7 @@ def test_preview_temporal_excel_values_match_import(environment, declared, value
     query, tables = preview_input(client, deps, [[1, value]], declared, declared, [normalized])
     objects, edges = import_plan(deps, tables)
     assert objects[0][1] == [{'id': '1', 'value': normalized}]
-    assert objects[1][1] == [{'id': normalized}]
+    assert objects[1][1] == [{'id': normalized, 'label': 'sample'}]
     assert len(edges) == 1
     preview_result(client, query, deps, 2, 1)
 
@@ -155,7 +165,7 @@ def test_preview_reference_and_normalized_duplicates_match_import(environment, r
     query, tables = preview_input(client, deps, [[1, '1001'], ['1', 1001]], reference, 'integer', [1001])
     objects, edges = import_plan(deps, tables)
     assert objects[0][1] == [{'id': '1', 'value': 1001}] * 2
-    assert objects[1][1] == [{'id': 1001}]
+    assert objects[1][1] == [{'id': 1001, 'label': 'sample'}]
     assert len(edges) == 1
     preview_result(client, query, deps, 2, 1)
 
@@ -213,7 +223,7 @@ def test_preview_rejects_invalid_stored_connections_without_graph_access(environ
     assert response.json()['code'] == caught.value.code == code
 
 
-def test_preview_missing_declared_table_is_a_mapping_failure(environment):
+def test_preview_missing_declared_table_only_blocks_legacy_mapping(environment, monkeypatch):
     client, app, deps, cfg = environment
     query, tables = preview_input(client, deps, [[1, 'synthetic_value']])
     uploaded = client.post(f'{API}/inputs', files={'file': ('other_items.csv', b'id,value\n1,synthetic_value\n')})
@@ -223,9 +233,7 @@ def test_preview_missing_declared_table_is_a_mapping_failure(environment):
     source = store.get(owner, query['data_source_id'], 'data-sources')
     source['input_ids'] = [uploaded.json()['id']]
     store.save(owner, source['id'], source, source['revision'])
-    response = client.post(f'{API}/data-source-previews', json=query)
-    assert response.status_code == 422, response.text
-    assert response.json()['code'] == 'mapping_conflict'
+    assert preview_result(client, query, deps, 1)['objects'][0]['table'] == 'other_items'
 
 
 def test_preview_does_not_convert_query_only_graph_values(environment, monkeypatch):

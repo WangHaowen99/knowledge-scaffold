@@ -156,7 +156,8 @@ def gated_project(manager: WorkspaceManager) -> tuple[str, Path]:
 def test_binding_check_returns_fix_handles(manager):
     pid, root = gated_project(manager)
     check = publish_service.package_binding_check(manager, pid)
-    assert check["blocking"] == 1 and check["objects"] == 2 and check["bound_objects"] == 1
+    assert check["blocking"] == 0
+    assert check["objects"] == 2 and check["bound_objects"] == 1
     [issue] = check["issues"]
     assert issue["object"] == "客户" and issue["path"] == "ontology/object/客户.md"
     assert issue["revision"] and issue["candidates"][0]["table"] == "T_CUSTOMER"
@@ -165,23 +166,35 @@ def test_binding_check_returns_fix_handles(manager):
     assert check["truncated"] is False and check["last_publish"] is None
 
 
-def test_strict_publish_blocks_and_degraded_publish_is_audited(manager, tmp_path):
-    pid, _ = gated_project(manager)
-    with pytest.raises(WorkspaceError) as blocked:
-        _publish(manager, pid, tmp_path / "strict.zip", author="alice")
-    assert blocked.value.code == "binding_problems" and "T_CLIENT" in str(blocked.value)
-    assert manager.get_project(pid).get("last_package_publish") is None
+def test_independent_release_freezes_export_mode_and_ignores_missing_physical_table(manager, tmp_path, monkeypatch):
+    from app.services import hub_packages, knowledge_hub
 
-    dest = tmp_path / "degraded.zip"
-    _publish(manager, pid, dest, allow_unbound=True, author="alice")
-    with zipfile.ZipFile(dest) as zf:
-        mapping_name = next(n for n in zf.namelist() if n.endswith("object-data-mappings.json"))
-        mappings = json.loads(zf.read(mapping_name))
-    assert "订单" in mappings["objects"] and "客户" not in mappings["objects"]
-    audit = manager.get_project(pid)["last_package_publish"]
-    assert audit["by"] == "alice" and audit["degraded"] is True
-    assert audit["unbound_count"] == 1 and audit["unbound_objects"] == ["客户"]
-    assert publish_service.package_binding_check(manager, pid)["last_publish"]["degraded"] is True
+    pid, root = gated_project(manager)
+    value, digest = knowledge_hub.source_state(manager, pid, False)
+    assert digest == knowledge_hub.source_state(manager, pid, True, binding={'problems': ['unbound']})[1]
+    assert value['independent_mapping'] and not value['binding']['objects']
+    dest = tmp_path / 'independent.zip'
+    record = _publish(manager, pid, dest, request_id='independent_demo')
+    assert not record['degraded'] and not record['unbound_objects']
+    with zipfile.ZipFile(dest) as archive:
+        assert not any(name.endswith('object-data-mappings.json') for name in archive.namelist())
+        doc = next(name for name in archive.namelist() if name.endswith('objects/客户.md'))
+        assert 'source_intent:' in archive.read(doc).decode()
+    task = knowledge_hub.load(hub_packages.directory(pid, 'scope_a') / 'requests/independent_demo/task.json')
+    assert task['independent_mapping'] and task['payload']['input_digest'] == digest
+    retry = tmp_path / 'retry.zip'
+    hub_packages.render(manager, pid, root, task, record['version'], retry, record['ontology_id'])
+    with zipfile.ZipFile(retry) as archive:
+        assert 'source_intent:' in archive.read(doc).decode()
+
+
+def test_degrade_argument_never_reactivates_old_writes(manager, tmp_path):
+    pid, _ = gated_project(manager)
+    dest = tmp_path / 'package.zip'
+    result = _publish(manager, pid, dest, allow_unbound=True)
+    assert not result['degraded'] and not result['unbound_objects']
+    with zipfile.ZipFile(dest) as archive:
+        assert not any(name.endswith('object-data-mappings.json') for name in archive.namelist())
 
 
 def test_degraded_publish_still_enforces_script_contract(manager, tmp_path):

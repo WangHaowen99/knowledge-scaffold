@@ -108,12 +108,10 @@ def test_publish_check_lists_relation_structure_problem(manager):
     assert single["summary"] == "「订单」关系端点「不存在的对象」不存在"
 
 
-def test_binding_gate_does_not_claim_unbound_objects_are_bound():
+def test_binding_gate_does_not_claim_unbound_objects_are_bound(monkeypatch):
     """一个对象都没绑表、也没声明不落库时，数据绑定不能说「都已绑定」：给提醒（不挡发布）。"""
     objects = {"订单": {"table": "", "declared_none": False}, "附注": {"table": "", "declared_none": True},
                "客户": {"table": "T_CLIENT", "declared_none": False}}
-    gate = gates.gate_chain([], {"enabled": False}, [], objects=objects)[0]
-    assert gate["id"] == "data_binding" and gate["status"] == "warn" and not gate["blocking"]
-    assert gate["summary"] == "1 个对象没有绑定数据表，数据问答查不到它们"
-    bound = gates.gate_chain([], {"enabled": False}, [], objects={"客户": objects["客户"], "附注": objects["附注"]})[0]
-    assert bound["status"] == "pass" and bound["summary"] == "对象都已绑定数据表或声明不落库"
+    independent = gates.gate_chain([], {'enabled': False}, [], objects=objects)[0]
+    assert not independent['blocking'] and not independent['degradable'] and '评测端' in independent['summary']
+    assert independent['status'] == 'pass' and independent['id'] == 'data_binding'

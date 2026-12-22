@@ -633,7 +633,7 @@ def test_original_package_is_preserved_for_fidelity(
         )
 
 
-def test_object_data_mapping_survives_import(manager: WorkspaceManager, tmp_path: Path):
+def test_object_data_mapping_survives_import(manager: WorkspaceManager, tmp_path: Path, monkeypatch):
     """绑定了真实表的包：mappings 与 sources frontmatter 都要还能找回。"""
     openpyxl = pytest.importorskip("openpyxl")
 
@@ -662,7 +662,11 @@ def test_object_data_mapping_survives_import(manager: WorkspaceManager, tmp_path
         encoding="utf-8",
     )
 
-    archive = _export_package(manager, source["id"], tmp_path / "pkg.zip")
+    from app.services.publish.ontology_package import ADAPTER
+    from app.services.publish.spi import ReleaseSource
+    archive = tmp_path / 'pkg.zip'
+    ADAPTER.render(ReleaseSource(project_id=source['id'], commit='', tree=root, meta=source,
+                                 version='0.1.1', state_root=root, legacy_replay=True), archive)
     imported = manager.import_package_zip("绑定回导", archive)
     preserved = manager.project_root(imported["id"]) / IMPORTED_PACKAGE_DIR
 

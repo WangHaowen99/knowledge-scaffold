@@ -36,6 +36,9 @@ def select_only(sql):
             raise ValueError()
         if tree.find(exp.Parameter) or tree.find(exp.SessionParameter):
             raise ValueError()
+        limit = tree.args.get('limit')
+        if limit is not None and isinstance(limit.expression, exp.Literal) and limit.expression.is_int:
+            return tree.limit(min(1000, int(limit.expression.this))).sql(dialect='mysql')
         return tree.limit(1000).sql(dialect='mysql')
     except (ValueError,ParseError) as exc:
         raise Failure('unsafe_query','只允许当前评测库的受限只读查询',422,'data_query') from exc
@@ -45,9 +48,9 @@ class QueryService:
     def __init__(self,config,http,judge_settings,storage=None):
         self.config,self.http,self.judge_settings,self.storage=config,http,judge_settings,storage
 
-    def query(self,body,token,direct=False):
+    def query(self,body,token,direct=False, *, metadata=False):
         scene=body.get('scene','')
-        if not re.fullmatch(r'eval_[a-f0-9]{32}',scene) or not hmac.compare_digest(token,scene_token(self.config,scene)):
+        if not isinstance(scene, str) or not re.fullmatch(r'eval_[a-f0-9]{32}',scene) or not hmac.compare_digest(token,scene_token(self.config,scene)):
             raise Failure('query_forbidden','数据查询权限不足',403,'data_query')
         import pymysql
         try:
@@ -56,10 +59,17 @@ class QueryService:
                 with connection.cursor() as cursor:
                     cursor.execute('SHOW TABLES')
                     tables=[row[0] for row in cursor.fetchall()]
+                    if metadata and len(tables) > 500:
+                        raise Failure('schema_limit', '超过 500 张表', 413)
                     schema=[]
                     for table in tables:
                         cursor.execute('SHOW COLUMNS FROM `'+table.replace('`','``')+'`')
                         schema.append(dict(table=table,columns=[row[0] for row in cursor.fetchall()]))
+                    if metadata:
+                        if any(len(item['columns']) > 256 for item in schema):
+                            raise Failure('schema_limit', '每张表最多 256 列', 413)
+                        return dict(tables=[dict(name=item['table'], columns=item['columns']) for item in schema],
+                                    completeness='complete', truncated=False)
                     sql=body.get('sql','') if direct else self.generate(body.get('question',''),schema)
                     sql=select_only(sql)
                     # Disallow identifiers naming any schema outside this run, even inside subqueries.

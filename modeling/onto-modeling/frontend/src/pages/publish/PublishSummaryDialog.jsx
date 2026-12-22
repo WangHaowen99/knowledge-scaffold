@@ -14,7 +14,7 @@ export function buildSummaryPayload(mode, text) {
 }
 
 export default function PublishSummaryDialog({
-  open, versionLabel = '', degrade = false, busy = false, onClose, onConfirm,
+  open, versionLabel = '', busy = false, onClose, onConfirm,
 }) {
   const [mode, setMode] = useState('manual');
   const [text, setText] = useState('');
@@ -40,7 +40,7 @@ export default function PublishSummaryDialog({
       icon="upload"
       w={540}
       title="发布知识包"
-      sub={versionLabel ? `源版本 ${versionLabel}${degrade ? ' · 将按降级方式发布' : ''}` : (degrade ? '将按降级方式发布' : '确认发布并记录本次变更摘要')}
+      sub={versionLabel ? `源版本 ${versionLabel}` : '确认发布并记录本次变更摘要'}
       foot={(
         <>
           <Button kind="ghost" disabled={busy} onClick={() => submit('rule')}>跳过摘要</Button>

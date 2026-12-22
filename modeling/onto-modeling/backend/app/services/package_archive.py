@@ -503,7 +503,10 @@ def materialize(workspace_root: Path, archive_path: Path, package_root: str) -> 
             if workspace_rel.endswith(".md"):
                 # 去掉包契约字段，保留业务原名；发布时重新注入包契约
                 try:
+                    no_source = key == 'objects' and data.startswith(b'---\n') and _front_field(data, 'source_intent') == 'none'
                     data = _workspace_document(data.decode("utf-8")).encode("utf-8")
+                    if no_source:
+                        data += '\n\n# 数据来源\n无\n'.encode()
                 except UnicodeDecodeError:
                     pass
             _write(workspace_root / workspace_rel, data)

@@ -294,8 +294,7 @@ def expire(state, current_release, current_committed=''):
             waiting = run['status'] == 'waiting_evaluation' or (
                 run['status'] == 'blocked' and run['reason'] in evaluation.RETRY)
             if waiting and _superseded(run, current_release, current_committed):
-                run.update(status='published', reason='')
-                store.note(run, '跳过评测', '项目已有更新的正式版本，不再评测这个版本。', 'wait')
+                evaluation.skip(run, superseded=True)
             continue
         if is_feedback(run) and not run.get('candidate'):
             continue  # 用户反馈不随版本过期：优化时按最新版本核对

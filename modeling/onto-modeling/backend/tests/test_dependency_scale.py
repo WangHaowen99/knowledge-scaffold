@@ -54,13 +54,13 @@ def matrix(tmp_path, monkeypatch):
                 tx.write('ontology/' + rel,text)
             tx.commit('test: synthetic ontology corpus')
 
-    def publish(pid, version, release):
+    def publish(pid, version, release, *, legacy_replay=False):
         root=manager.project_root(pid)
         commit=_git(root,'rev-parse','HEAD').strip()
         ontology='package_' + pid
         archive=tmp_path / (release + '.zip')
         ADAPTER.render(ReleaseSource(project_id=pid,commit=commit,tree=root,state_root=root,
-            meta={'id':ontology,'name':'workspace_demo'},version=version),archive)
+            meta={'id':ontology,'name':'workspace_demo'},version=version,legacy_replay=legacy_replay),archive)
         digest=hashlib.sha256(archive.read_bytes()).hexdigest()
         ref={'ontology_id':ontology,'release_id':release,'version':version,'digest':'sha256:' + digest,'source_project_id':pid,'pack':PACK}
         release_store.save(manager.data_dir,pid,version,archive,{'commit':commit,'ontology_id':ontology,'release_id':release,'package_digest':digest})

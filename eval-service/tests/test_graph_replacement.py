@@ -5,9 +5,9 @@ import time
 import pytest
 from neo4j.exceptions import ServiceUnavailable
 
-from evaluation.core import Failure, Identity
+from evaluation.core import Failure, Identity, digest
 from evaluation.data_sources import DataSources
-from evaluation.graph_import import GraphImports, graph_scope, import_state
+from evaluation.graph_import import GraphImports, graph_scope, import_state, import_field_receipt, scope_target
 from test_evaluation import environment, wait
 
 
@@ -26,6 +26,23 @@ def _classify_scoped_edges(edges, scoped):
         elif left_in != right_in:
             boundary.add(key)
     return internal, boundary
+
+
+@pytest.mark.parametrize('database', [None, '', ' ', ' neo4j '])
+def test_default_database_uses_the_same_import_receipt(database):
+    connection = dict(uri='bolt://example', workspace_property='ws', workspace_value='demo',
+                      ontology_property='ontology', ontology_value='orders')
+    assert scope_target(dict(connection, database=database)) == scope_target(dict(connection, database='neo4j'))
+    assert scope_target(dict(connection, database='other')) != scope_target(connection)
+
+
+def test_field_receipt_excludes_missing_required_key_and_partially_filled_columns():
+    mapping = {'objects': {'Item': {'primary_key': ['id'], 'fields': {
+        'id': {}, 'required': {'required': True}, 'empty': {}, 'absent': {}, 'partial': {}}}}}
+    rows = [dict(id=None, required=None, empty=None, partial=value) for value in (None, 0)]
+    assert import_field_receipt(mapping, {'Item': rows}) == {
+        'mapping_digest': digest(mapping), 'empty_fields': [digest(['Item', 'empty'])]}
+    assert import_field_receipt(mapping, {'Item': []})['empty_fields'] == []
 
 
 class Graph:
@@ -96,17 +113,21 @@ class Graph:
                     graph.lose_commit = False
                     raise ServiceUnavailable('Synthetic lost acknowledgement')
             def run(self, query, **params):
+                if query == 'RETURN 1 AS ok':
+                    return Result([{'ok': 1}])
                 graph.calls.append((query, params))
                 if 'SET m.graph_snapshot' in query:
                     self.marker = {**self.marker, 'snapshot': params['snapshot']}
                     self.bookkeeping = True
                     return Result()
                 if 'SET m.run_id' in query and 'MATCH (m:' in query:
+                    assert 'm.empty_import_fields=$empty_fields' in query and params['mapping_digest']
                     self.marker = {**self.marker, 'run_id': params['run_id']}
                     return Result()
                 if 'MATCH (m:' in query:
                     return Result([self.marker] if self.marker else [])
                 if 'MERGE (m:' in query:
+                    assert 'm.empty_import_fields=$empty_fields' in query and params['mapping_digest']
                     self.marker = {'run_id': params['run_id'], 'fingerprint': params['fingerprint'],
                                    'data_fingerprint': params['data_fingerprint'],
                                    'type_rule_version': params['type_rule_version']}
@@ -167,7 +188,7 @@ def graph(monkeypatch):
     return value
 
 
-def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'):
+def graph_source(client, content=b'id,value\nitem_0001,2\n'):
     connection = {'uri': 'bolt://service.example.net:7687', 'database': 'neo4j', 'username': 'operator_a',
                   'password': 'synthetic-invalid-password', 'workspace_property': 'evaluation_scope',
                   'workspace_value': 'workspace_demo', 'ontology_property': 'knowledge_package_id'}
@@ -177,8 +198,20 @@ def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'
         'import_data': True, 'input_ids': [uploaded['id']],
     }).json()
     ref = {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}
+    return source, ref
+
+
+def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'):
+    from test_workspace_sources import run_check
+    source, ref = graph_source(client, content)
+    path = '/evaluation/api/mapping-drafts'
+    draft = client.post(path, json=dict(package_ref=ref, family_name=name, request_id=name,
+        schema_source=dict(kind='connection', data_source_id=source['id']))).json()
+    saved = run_check(client, path + '/' + draft['id'], draft['revision'])
+    assert saved['checks']['trial']['state'] == 'passed'
     response = client.post('/evaluation/api/package-preparations', json={
         'request_id': name, 'workspace_id': 'workspace_demo', 'package_ref': ref, 'data_source_id': source['id'],
+        'draft_id': saved['id'], 'draft_revision': saved['revision'],
     })
     assert response.status_code == 200, response.text
     prep = response.json()
@@ -191,7 +224,23 @@ def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'
 def consumer(deps):
     original = deps.json
     calls = []
+    contexts = {}
     def request(method, base, path, **kwargs):
+        if path == '/agentic/evaluation-contexts':
+            context = kwargs['json']
+            snapshot = 'snap_' + context['run_id']
+            contexts[snapshot] = context
+            calls.append(context['local_source'])
+            return dict(state='ready', snapshot_id=snapshot, target_ref=context['workspace_ref']['target_ref'])
+        if path.startswith('/agentic/evaluation-contexts/'):
+            if method == 'DELETE':
+                return {'state': 'released'}
+            snapshot = path.split('/')[3]
+            context = contexts[snapshot]
+            return dict(context['workspace_ref'], snapshot_id=snapshot, execution_kind='qa',
+                        release_id=context['package_ref']['release_id'], provider_id='neo4j', adapter_revision='neo4j_1',
+                        effective_digest=context['effective_digest'], receipt_ref='ev_' + snapshot, mapping_used=True,
+                        positive=True, observed_fields=[dict(object='item', resource='item', field='id', source='id')])
         if path.endswith('/data-source'):
             calls.append(kwargs['json'])
             return {'success': True}
@@ -598,6 +647,29 @@ def rerun(client, rid, ref, **body):
     return client.post(f'/evaluation/api/runs/{rid}/reruns', json={'request_id': 'rerun_graph', 'package_ref': ref, **body})
 
 
+@pytest.mark.parametrize('change', ['legacy', 'definition', 'source', 'cases'])
+def test_rerun_never_regenerates_or_switches_frozen_inputs(environment, graph, monkeypatch, change):
+    client, app, deps, cfg = environment
+    rid, ref = first_import(client, app, deps)
+    owner = Identity(cfg, deps).verify('synthetic-user-a')
+    store = app.state.store
+    run = store.get(owner, rid, 'runs')
+    if change == 'legacy':
+        run['source'].pop('independent_mapping')
+        store.save(owner, rid, run)
+    elif change == 'definition':
+        run['source']['object_digest'] = 'sha256:' + '0' * 64
+        store.save(owner, rid, run)
+    elif change in ('source', 'cases'):
+        record = run['source']['id'] if change == 'source' else run['eval_set_id']
+        store.save(owner, record, store.get(owner, record))
+    calls = len(graph.calls)
+    refused = rerun(client, rid, ref)
+    assert refused.status_code == (422 if change == 'definition' else 409)
+    assert refused.json()['code'] == ('revision_conflict' if change == 'cases' else 'mapping_confirmation_required')
+    assert len(graph.calls) == calls and graph.commits == 1
+
+
 def test_a_rerun_replaces_unasked_only_what_an_earlier_evaluation_imported(environment, graph):
     client, app, deps, cfg = environment
     rid, ref = first_import(client, app, deps)
@@ -610,6 +682,13 @@ def test_a_rerun_replaces_unasked_only_what_an_earlier_evaluation_imported(envir
     # 重复同一请求返回原评测，不再检查或改动图数据
     calls = len(graph.calls)
     assert rerun(client, rid, ref).json()['id'] == response.json()['id'] and len(graph.calls) == calls
+    owner = Identity(cfg, deps).verify('synthetic-user-a')
+    store = app.state.store
+    source_id = store.get(owner, rid, 'runs')['source']['id']
+    store.save(owner, source_id, store.get(owner, source_id))
+    assert rerun(client, rid, ref).json()['id'] == response.json()['id']
+    assert rerun(client, rid, dict(ref, release_id='other')).json()['code'] == 'request_conflict'
+    assert len(graph.calls) == calls
 
 
 @pytest.mark.parametrize('change', ['added_node', 'receipt_without_fingerprint'])

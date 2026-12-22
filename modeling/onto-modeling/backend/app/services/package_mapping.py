@@ -552,23 +552,23 @@ def _cell(value: str) -> str:
     return text or " "
 
 
-def render_fields_section(fields: list[dict]) -> str:
+def render_fields_section(fields: list[dict], *, include_primary: bool = False) -> str:
     """「对象属性清单」→ 知识包的 `# 字段` 表（前六列按位解析，第七列留给属性规则）。"""
     rows = "\n".join(
         # 主键即必填：契约里没有独立的必填列，主键列是唯一可判定的来源
         f"| {_cell(f['key'])} | {_cell(f['cn'])} | {_cell(f['type'])} | "
         f"{'是' if f['primary'] else '否'} | {_cell(f['desc'])} | {_cell(f['alias'])} | {_cell(f['rule'])} |"
-        for f in fields
+        + (f" {'是' if f['primary'] else '否'} |" if include_primary else '') for f in fields
     )
     return (
         "# 字段\n\n"
-        "| 字段 key | 中文名 | 类型 | 必填 | 业务说明 | 别名 | 属性规则 |\n"
-        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        f"| 字段 key | 中文名 | 类型 | 必填 | 业务说明 | 别名 | 属性规则 |{' 主键 |' if include_primary else ''}\n"
+        f"| --- | --- | --- | --- | --- | --- | --- |{' --- |' if include_primary else ''}\n"
         f"{rows}\n"
     )
 
 
-def rewrite_object_body(body: str, fields: list[dict]) -> str:
+def rewrite_object_body(body: str, fields: list[dict], *, include_primary: bool = False) -> str:
     """发布时把「对象属性清单」整段换成 `# 字段` 段：同一份属性，两端都能解析。
 
     模板里的填写指引 blockquote 随原段一起去掉——发布包不该携带作者指引。
@@ -584,7 +584,7 @@ def rewrite_object_body(body: str, fields: list[dict]) -> str:
         (i for i in range(start + 1, len(lines)) if re.match(r"^#\s+", lines[i])),
         len(lines),
     )
-    return "\n".join(lines[:start] + render_fields_section(fields).split("\n") + lines[end:])
+    return "\n".join(lines[:start] + render_fields_section(fields, include_primary=include_primary).split("\n") + lines[end:])
 
 
 def _relation_node(value: str) -> str:

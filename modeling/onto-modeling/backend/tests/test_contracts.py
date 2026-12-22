@@ -161,8 +161,12 @@ def test_graph_variant_is_rendered_once_from_the_tag(client, manager, tmp_path):
     first = client.get(url, params={"variant": "graph"}, headers=token("releases.read"))
     assert first.status_code == 200 and first.headers["X-Package-Variant"] == "graph"
     files = zip_files(first.content)
-    mappings = json.loads(files[f"{record['ontology_id']}/mappings/object-data-mappings.json"])
-    assert mappings["objects"]["订单"]["resource"] == "订单"
+    ontology_id = record["ontology_id"]
+    assert f"{ontology_id}/mappings/object-data-mappings.json" not in files
+    order = files[f"{ontology_id}/objects/订单.md"].decode("utf-8")
+    header = yaml.safe_load(order.split("---", 2)[1])
+    assert header["key"] == "订单" and "# 字段" in order
+    assert "mapping" not in header and "sources" not in header
     assert not any(name.endswith("之后.md") for name in files)
     again = client.get(url, params={"variant": "graph"}, headers=token("releases.read"))
     assert again.content == first.content

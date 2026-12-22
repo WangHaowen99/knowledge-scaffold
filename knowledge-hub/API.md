@@ -4,6 +4,10 @@
 Hub 在线校验用户身份，再检查 ontology_id 的授权集合；服务凭据不能替代用户权限。
 manifest.yaml 继续使用 id，API 统一称 ontology_id，不接受旧字段。
 
+## 独立 Mapping 删除
+
+`POST /api/packages/{ontology_id}/mappings/families/{family_id}/removal` 由消费服务在评测授权请求中调用。校验用户包权限、发布人和完整的 `mapping_ids`。默认预览；消费端在选用锁内确认没有工作空间引用后才传 `confirm=true`。整组撤回标记原子写入，重复确认可重试；历史版本保留但不可选用，目录排除该组并释放名称。
+
 ## 发布
 
 | 方法与路径 | 输入 | 输出 |

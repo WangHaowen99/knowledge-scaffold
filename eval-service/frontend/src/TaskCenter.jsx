@@ -266,10 +266,10 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
                             {ACTIVE.has(run.status) ? '查看进度' : needsAttention(run) ? '查看并处理' : '查看结果'}
                           </Button>
                           <RowMenu label={`任务 ${shortId(run.id)} 的更多操作`}>
-                            <button onClick={() => navigate(`/new?from=${run.id}`)}>
+                            {run.execution_kind !== 'mcp' && <button onClick={() => navigate(`/new?from=${run.id}`)}>
                               <Icon name="refresh" />
                               再次评测
-                            </button>
+                            </button>}
                             {!['completed', 'cancelled', 'failed', 'cancelling'].includes(run.status) && (
                               <button onClick={() => onAction('cancel', run)}>
                                 <Icon name="stop" />
