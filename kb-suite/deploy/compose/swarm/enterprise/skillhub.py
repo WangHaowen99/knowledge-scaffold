@@ -188,7 +188,9 @@ def browser_origin(api, platform, service):
         return url.geturl()
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', host):
         raise ValueError('KBS_PUBLIC_HOST must be a host name or IPv4 address without a port')
-    return f'http://{host.lower()}' + (f':{url.port}' if url.port != 80 else '')
+    default_port = 443 if url.scheme == 'https' else 80
+    port = f':{url.port}' if url.port and url.port != default_port else ''
+    return url._replace(netloc=host.lower() + port).geturl()
 
 
 def prepare(api, directory, platform, port):

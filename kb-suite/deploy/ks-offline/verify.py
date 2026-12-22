@@ -1,15 +1,22 @@
 """Prepare a local installation and check the services of this bundle only."""
 
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlunsplit
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / 'kb-suite/deploy/compose/swarm/enterprise'))
+from enterprise_cli import executable, run
+
+LOG = logging.getLogger(__name__)
 MANIFEST = json.loads((ROOT / 'images.json').read_bytes())
 STATE = Path(os.environ['KBS_SECRETS_DIR'])
 PORTS = {'KBS_USER_PORT': 15199, 'KBS_MANAGER_PORT': 15200, 'KBS_SKILLHUB_PORT': 9002,
@@ -17,7 +24,12 @@ PORTS = {'KBS_USER_PORT': 15199, 'KBS_MANAGER_PORT': 15200, 'KBS_SKILLHUB_PORT':
 
 
 def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
+    program = executable('docker.exe' if os.name == 'nt' else 'docker')
+    return run(str(program), *args, capture=True).stdout.decode().strip()
+
+
+def web_origin(host, port):
+    return urlunsplit(('http', f'{host}:{int(port)}', '', '', ''))
 
 
 def images():
@@ -47,7 +59,7 @@ def configure():
         raise ValueError('Use distinct ports in the range 1024..65535')
     values = dict(ports, KBS_PUBLIC_HOST=host, KBS_WEB_BIND=bind, KBS_SKILLHUB_BIND=bind,
                   KBS_ALLOWED_HOSTS='localhost,127.0.0.1,agentserver,gateway,' + host,
-                  KBS_SKILLHUB_ORIGIN=f'http://{host}:{ports["KBS_SKILLHUB_PORT"]}')
+                  KBS_SKILLHUB_ORIGIN=web_origin(host, ports['KBS_SKILLHUB_PORT']))
     with path.open('x', encoding='utf-8') as stream:
         for name, value in values.items():
             stream.write(f'{name}={value}\n')
@@ -65,12 +77,14 @@ def verify_project(project, expected):
         if name not in expected:
             continue
         ready = (status == 'exited' and code == '0') if name == 'hub-init' else status == 'running'
-        if not ready or health not in ('none', 'healthy') or image != expected[name] or name in found:
+        if name in found:
+            raise ValueError(f'{project}/{name}: duplicate service')
+        if not ready or health not in ('none', 'healthy') or image != expected[name]:
             raise ValueError(f'{project}/{name}: image or service state mismatch ({status}, {health})')
         found[name] = container
     if expected.keys() - found.keys():
         raise ValueError(f'Missing services: {sorted(expected.keys() - found.keys())}')
-    print(f'{project}: {len(found)} services checked')
+    LOG.info('%s: %d services checked', project, len(found))
     return found
 
 
@@ -86,24 +100,29 @@ def services():
         docker('exec', platform[role], 'python', '/opt/enterprise-migrate-plugins.py', '--check-only',
                '--source', '/home/app/.jiuwenswarm/profile/application_plugins')
     config = dict(line.split('=', 1) for line in (STATE / 'deploy.env').read_text().splitlines())
-    client = build_opener(ProxyHandler({}))
-    probe = config['KBS_WEB_BIND'] if config['KBS_WEB_BIND'] != '0.0.0.0' else '127.0.0.1'
+    bind = ipaddress.IPv4Address(config['KBS_WEB_BIND'])
+    probe = '127.0.0.1' if bind.is_unspecified else str(bind)
     for key in ('KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT'):
-        authority = config['KBS_PUBLIC_HOST'] + ':' + config[key]
-        url = f'http://{probe}:{config[key]}'
+        port = int(config[key])
+        authority = f"{config['KBS_PUBLIC_HOST']}:{port}"
         route = '/api/health' if key == 'KBS_SKILLHUB_PORT' else '/'
-        with client.open(Request(url + route, headers={'Host': authority}), timeout=10) as response:
-            data = response.read()
+        with closing(HTTPConnection(probe, port, timeout=10)) as client:
+            client.request('GET', route, headers={'Host': authority})
+            with client.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError(f'{key}: unexpected HTTP status {response.status}')
+                data = response.read(1024 * 1024)
         if route == '/' and b'/workswarm-http-uuid.js' not in data:
             raise ValueError(f'{key}: HTTP compatibility script missing')
         if key == 'KBS_USER_PORT' and config['KBS_SKILLHUB_ORIGIN'].encode() not in data:
             raise ValueError('User Web is not connected to the bundled marketplace')
-        print(f'{key}: http://{authority}')
-    print('Initial local credentials file:', STATE / 'enterprise/enterprise.env')
+        LOG.info('%s: %s', key, web_origin(config['KBS_PUBLIC_HOST'], port))
+    LOG.info('Initial local credentials file: %s', STATE / 'enterprise/enterprise.env')
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
     try:
         {'--configure': configure, '--images': images, '--services': services}[sys.argv[1]]()
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, HTTPException, subprocess.CalledProcessError) as error:
         sys.exit(f'Offline validation failed: {error}')

@@ -2,13 +2,14 @@
 """Package a successful built-in WorkSwarm deployment, never its data or credentials."""
 
 import argparse
+import asyncio
 import gzip
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -18,13 +19,17 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 COMPOSE = HERE.parent / 'compose'
 ENTERPRISE = COMPOSE / 'swarm/enterprise'
-sys.path.insert(0, str(ENTERPRISE))
+sys.path.append(str(ENTERPRISE))
+from enterprise_cli import run
 import skillhub
 import start
 
+LOG = logging.getLogger(__name__)
 
-def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
+
+def docker(*args, data=None):
+    result = run(start.docker_path(), *args, capture=True, data=data)
+    return result.stdout.decode().strip()
 
 
 def inventory(settings):
@@ -77,30 +82,32 @@ def web_image(service, base, dist):
             if path.is_symlink() or path.name.startswith('.') or path.suffix.lower() in {'.env', '.key', '.pem', '.map'}:
                 raise ValueError(f'{service}: unexpected file in the static build: {path.name}')
         recipe = f'FROM {start.releases.tag_for(base)}\nRUN rm -rf {root}\nCOPY . {root}/\n'
-        image = subprocess.check_output(
-            ['docker', 'build', '--quiet', '--network=none', '--pull=false', '-f', '-', str(dist)],
-            input=recipe, text=True,
-        ).strip()
+        image = docker('build', '--quiet', '--network=none', '--pull=false', '-f', '-',
+                       str(dist.resolve()), data=recipe.encode())
     marker = '/hub-sso/publish' if service == 'user-web' else '/api/v1/auth/workswarm/enter'
-    result = subprocess.run(['docker', 'run', '--rm', '--pull=never', '--network=none', '--entrypoint', 'sh',
-                             image, '-ec', 'grep -Fq "$1" "$2"/assets/*.js', 'check', marker, root])
+    result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint', 'grep',
+                 '--', image, '-rFq', '--', marker, f'{root}/assets', check=False)
     if result.returncode:
         raise ValueError(f'{service}: missing WorkSwarm marketplace sign-in. Rebuild the frontends or pass --{service}-dist.')
     return image
 
 
-def export_images(manifest, output):
+async def export_images(manifest, output):
     ids = sorted(set(manifest['platform'].values()) | set(manifest['hub'].values()))
-    print(f'Exporting {len(ids)} distinct linux/amd64 images ...', flush=True)
+    LOG.info('Exporting %d distinct linux/amd64 images ...', len(ids))
     with gzip.open(output, 'wb', compresslevel=1) as compressed:
-        with subprocess.Popen(['docker', 'image', 'save', *ids], stdout=subprocess.PIPE) as process:
-            try:
-                shutil.copyfileobj(process.stdout, compressed, 1024 * 1024)
-            except BaseException:
-                process.terminate()
-                raise
-            if process.wait():
-                raise ValueError('Docker image export failed')
+        process = await asyncio.create_subprocess_exec(
+            start.docker_path(), 'image', 'save', '--', *ids, stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            while chunk := await process.stdout.read(1024 * 1024):
+                compressed.write(chunk)
+        finally:
+            if not process.stdout.at_eof() and process.returncode is None:
+                process.kill()
+                await process.communicate()
+        if await process.wait():
+            raise ValueError('Docker image export failed')
 
 
 COMPOSE_FILES = (
@@ -151,7 +158,7 @@ def stage(directory, settings, manifest, spec):
 def assemble(directory, images, output):
     target = output / 'workswarm-amd64.tar'
     temporary = directory.parent / target.name
-    with tarfile.open(temporary, 'w', format=tarfile.PAX_FORMAT) as archive:
+    with tarfile.TarFile(temporary, mode='w', format=tarfile.PAX_FORMAT) as archive:
         for path in sorted(directory.rglob('*')):
             if path.is_file():
                 name = path.relative_to(directory).as_posix()
@@ -172,8 +179,8 @@ def assemble(directory, images, output):
     installer.chmod(0o755)
     temporary.replace(target)
     installer.replace(output / installer.name)
-    print(f'{target.name}: {target.stat().st_size:,} bytes, SHA256 {digest}', flush=True)
-    print(f'Copy install.sh and {target.name} from {output}')
+    LOG.info('%s: %s bytes, SHA256 %s', target.name, format(target.stat().st_size, ','), digest)
+    LOG.info('Copy install.sh and %s from %s', target.name, output)
 
 
 def main():
@@ -194,11 +201,12 @@ def main():
         directory = Path(scratch) / 'runtime'
         stage(directory, args.settings, manifest, spec)
         images = Path(scratch) / 'images.tar.gz'
-        export_images(manifest, images)
+        asyncio.run(export_images(manifest, images))
         assemble(directory, images, output)
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
     try:
         main()
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
