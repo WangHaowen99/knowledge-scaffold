@@ -19,6 +19,10 @@ from urllib.parse import urlsplit
 from enterprise_cli import executable, run
 
 
+# Desktop keys v3 use the deployment CA and this TLS name, without resolving it in DNS.
+DESKTOP_TLS_NAME = "desktop.example.org"
+
+
 @dataclass(frozen=True)
 class Endpoint:
     origin: str
@@ -30,7 +34,7 @@ class Endpoint:
 
     @property
     def auto_tls(self):
-        return self.mode == "auto" and self.origin.startswith("https://")
+        return self.mode == "auto" and (not self.origin or self.origin.startswith("https://"))
 
 
 def _origin_host(value, address):
@@ -56,15 +60,15 @@ def _origin_host(value, address):
     return f"[{ip}]" if ip.version == 6 else str(ip)
 
 
-def endpoint(settings):
+def endpoint(settings, *, default_port=None):
     value = settings.get("IDENTITY_DESKTOP_SERVER_ORIGIN", "").strip()
-    if not value:
+    mode = settings.get("ENTERPRISE_TLS_MODE", "auto")
+    if not value and (default_port is None or mode == "gateway"):
         return None
-    address = urlsplit(value)
+    address = urlsplit(value or f"https://{DESKTOP_TLS_NAME}:{default_port}")
     name = _origin_host(value, address)
     default = 443 if address.scheme == "https" else 80
     port = address.port or default
-    mode = settings.get("ENTERPRISE_TLS_MODE", "auto")
     if mode not in ("auto", "gateway"):
         raise ValueError("ENTERPRISE_TLS_MODE must be auto or gateway.")
     # A single explicit Web port controls both the public listener and signed URL.
@@ -80,10 +84,10 @@ def endpoint(settings):
     if bind:
         bind = str(ipaddress.ip_address(bind.strip("[]")))
     origin = f"{address.scheme}://{name}" + (f":{port}" if port != default else "")
-    return Endpoint(origin, address.hostname, port, mode, web_port or None, bind)
+    return Endpoint(origin if value else "", address.hostname, port, mode, web_port or None, bind)
 
 
-def read_endpoint(path):
+def read_endpoint(path, *, default_port=None):
     values = {}
     names = ("IDENTITY_DESKTOP_SERVER_ORIGIN", "ENTERPRISE_TLS_MODE", "ENT_WEB_PORT", "ENT_WEB_BIND")
     for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -93,7 +97,7 @@ def read_endpoint(path):
     for key in names:
         if key in os.environ:
             values[key] = os.environ[key]
-    return endpoint(values)
+    return endpoint(values, default_port=default_port)
 
 
 def openssl(*args, check=True):
@@ -103,10 +107,12 @@ def openssl(*args, check=True):
     return result
 
 
-def _valid_certificate(leaf, key, verify):
+def _valid_certificate(leaf, key, verify, ca):
     if not leaf.exists() or not key.exists():
         return False
     if openssl(*verify, leaf, check=False).returncode:
+        return False
+    if openssl("verify", "-CAfile", ca, "-verify_hostname", DESKTOP_TLS_NAME, leaf, check=False).returncode:
         return False
     if openssl("x509", "-in", leaf, "-noout", "-checkend", str(30 * 86400), check=False).returncode:
         return False
@@ -147,10 +153,13 @@ def issue_certificate(state, target):
             (work / "ca.crt").replace(ca)
         openssl("x509", "-in", ca, "-noout", "-checkend", str(365 * 86400))
         verify = ("verify", "-CAfile", ca, "-purpose", "sslserver", verify_option, target.host)
-        if not _valid_certificate(leaf, key, verify):
+        if not _valid_certificate(leaf, key, verify, ca):
             ext = work / "extensions.cnf"
+            names = [f"DNS:{DESKTOP_TLS_NAME}"]
+            if target.host != DESKTOP_TLS_NAME:
+                names.append(f"{kind}:{target.host}")
             ext.write_text("basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\n"
-                           f"extendedKeyUsage=serverAuth\nsubjectAltName={kind}:{target.host}\n", encoding="ascii")
+                           f"extendedKeyUsage=serverAuth\nsubjectAltName={','.join(names)}\n", encoding="ascii")
             openssl("req", "-config", req, "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-nodes", "-subj", "/CN=Desktop Web", "-out", work / "web.csr", "-keyout", work / "server.key")
             openssl("x509", "-req", "-in", work / "web.csr", "-CA", ca, "-CAkey", issuer,
@@ -204,6 +213,7 @@ def prepare(state, target, *, identity="identity", upstream="user-web", port=80,
     shared = target.auto_tls and target.port == (target.web_port or published)
     if target.auto_tls:
         settings["IDENTITY_DESKTOP_CA_DER"] = issue_certificate(state, target)
+        settings["IDENTITY_DESKTOP_HTTPS_PORT"] = str(target.port)
         services["desktop-https"] = gateway_service(state, target, upstream, port, network, shared, target.bind or bind)
         if shared and upstream == "user-web":
             # The external listener owns TLS. The unexposed native Web upstream speaks HTTP.
@@ -266,8 +276,8 @@ def wait_for_services(services, timeout):
     """Use the CA signed into this version, including after rollback."""
     env = next(row["environment"] for row in services.values()
                if "IDENTITY_DESKTOP_SERVER_ORIGIN" in row.get("environment", {}))
-    target = endpoint(env)
     listener = services["desktop-https"]["ports"][0]
+    target = endpoint(env, default_port=int(listener["published"]))
     local = listener.get("host_ip", "")
     if local in ("", "0.0.0.0", "::"):
         local = "::1" if local == "::" else "127.0.0.1"

@@ -84,12 +84,19 @@ function configurePrimary(config, original) {
     .filter((model) => /^mdl_desktop_[0-9a-f]{64}$/.test(model?.model_id))
     .map(({ model_id }) => ({ model_id, is_default: false, model_client_config: proxyClient(model_id) }));
   const models = [primary, ...saved];
-  if (JSON.stringify(previous) === JSON.stringify(models) && !current.models.default) return config;
-  if (!current.desktop_previous_models && (previous || current.models.default)) {
-    current.desktop_previous_models = { defaults: previous, default: current.models.default };
+  const needsModelUpdate = JSON.stringify(previous) !== JSON.stringify(models) || Boolean(current.models.default);
+  const needsOfflineUpdate = current.updater?.enabled !== false ||
+    current.context_engine?.tokenizer_offline !== true;
+  if (!needsModelUpdate && !needsOfflineUpdate) return config;
+  if (needsModelUpdate) {
+    if (!current.desktop_previous_models && (previous || current.models.default)) {
+      current.desktop_previous_models = { defaults: previous, default: current.models.default };
+    }
+    current.models.defaults = models;
+    delete current.models.default;
   }
-  current.models.defaults = models;
-  delete current.models.default;
+  current.updater = { ...(current.updater || {}), enabled: false };
+  current.context_engine = { ...(current.context_engine || {}), tokenizer_offline: true };
   return yaml.dump(current, { lineWidth: -1, noRefs: true });
 }
 

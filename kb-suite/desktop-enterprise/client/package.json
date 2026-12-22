@@ -1,12 +1,12 @@
 {
   "name": "workswarm-enterprise-desktop",
-  "version": "1.0.27",
+  "version": "1.0.30",
   "private": true,
   "description": "WorkSwarm Enterprise Desktop (Middleware A Shell + Middleware B Local Sidecar Router)",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test:sidecar": "node --test tests/sidecar.test.cjs tests/desktopTls.test.cjs tests/desktopRuntime.test.cjs",
+    "test:sidecar": "node --test tests/sidecar.test.cjs tests/desktopTls.test.cjs tests/desktopRuntime.test.cjs tests/networkIsolation.test.cjs tests/windowsSetup.test.cjs",
     "dist:all": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target all",
     "dist:portable": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target portable",
     "dist:dir": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Target dir",
@@ -18,15 +18,21 @@
   },
   "devDependencies": {
     "electron": "^35.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "1.7.2"
   },
   "build": {
     "appId": "com.openjiuwen.workswarm.enterprise.desktop",
     "productName": "WorkSwarm Enterprise Desktop",
+    "afterPack": "./scripts/windows-icon.cjs",
     "directories": {
       "output": "dist/windows-${version}"
     },
     "extraResources": [
+      {
+        "from": "assets/logo.ico",
+        "to": "logo.ico"
+      },
       {
         "from": "dist/.runtime-work/swarm-backend",
         "to": "swarm-backend",

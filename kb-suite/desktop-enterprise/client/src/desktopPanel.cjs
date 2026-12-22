@@ -8,7 +8,7 @@ async function createDesktopPanel(win, onChoice) {
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'desktopPanelPreload.cjs'),
-      contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false,
+      contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false, spellcheck: false,
     },
   });
   const web = view.webContents;

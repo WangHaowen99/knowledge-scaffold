@@ -2,7 +2,8 @@
 
 // The local processes can be ready while all requests still go to the cloud.
 // Only a successful, current mode selection may enable local routing.
-function createDesktopRuntime({ sidecar, sidecarPort, createManager, onStatus }) {
+function createDesktopRuntime(options) {
+  const { sidecar, createManager, onStatus } = options;
   let config = null;
   let current = null;
   let stopping = Promise.resolve();
@@ -57,7 +58,7 @@ function createDesktopRuntime({ sidecar, sidecarPort, createManager, onStatus })
     session.pending = stopping.then(async () => {
       if (signal.aborted) return inactive;
       const result = await session.manager.startIfRequested({
-        exePath, sidecarPort, modelSecret: sidecar.modelSecret, signal,
+        exePath, sidecarPort: options.sidecarPort, modelSecret: sidecar.modelSecret, signal,
       });
       if (signal.aborted) return inactive;
       setStatus(session, result.started ? 'ready' : 'failed');

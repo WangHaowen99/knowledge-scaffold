@@ -97,6 +97,17 @@ def test_existing_gateway_uses_its_own_certificate():
         assert services["identity"]["environment"]["IDENTITY_DESKTOP_CA_DER"] == ""
 
 
+def test_no_origin_uses_the_web_port_without_advertising_the_certificate_name(tmp_path):
+    config = {"ENT_WEB_PORT": "5299", "ENT_WEB_BIND": "127.0.0.1"}
+    target = desktop_tls.endpoint(config, default_port=15199)
+    assert target.auto_tls and target.origin == "" and target.port == 5299
+    services = json.loads(Path(desktop_tls.prepare(tmp_path, target, published=15199)).read_text())["services"]
+    assert services["identity"]["environment"]["IDENTITY_DESKTOP_HTTPS_PORT"] == "5299"
+    desktop_tls.openssl("verify", "-CAfile", tmp_path / "issuer/ca.crt", "-verify_hostname",
+                        desktop_tls.DESKTOP_TLS_NAME, tmp_path / "gateway/server.crt")
+    assert desktop_tls.endpoint({"ENTERPRISE_TLS_MODE": "gateway"}, default_port=15199) is None
+
+
 def test_change_only_web_port_updates_listener_and_signed_origin(tmp_path):
     state = tmp_path / "deployment"
     settings = {"IDENTITY_DESKTOP_SERVER_ORIGIN": "https://service.example.net:5299", "ENT_WEB_BIND": "0.0.0.0"}

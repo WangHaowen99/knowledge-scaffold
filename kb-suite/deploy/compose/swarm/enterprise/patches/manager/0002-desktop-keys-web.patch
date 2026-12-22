@@ -1,7 +1,7 @@
 diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -1810,4 +1810,38 @@
+@@ -1810,4 +1810,43 @@
      "userReferencedNoDisable": "This user is still referenced in {{count}} place(s) (cluster admission / Agent auth scope / quota policies, etc.). Remove those references before disabling.",
      "confirmDeleteUser": "Delete user “{{name}}” ({{id}})?",
 +    "desktopKey": {
@@ -10,6 +10,11 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 +      "expiresUnlimited": "Active with no expiration (invalidated if renewed or revoked)",
 +      "empty": "Select a validity period, then click Request key.",
 +      "apply": "Request key",
++      "serverHost": "User portal server IP address or domain",
++      "serverHostExample": "e.g. 192.0.2.10 or service.example.net",
++      "serverHostHint": "Make sure the user can reach the workspace at this address on HTTPS port {{port}}.",
++      "invalidHost": "Enter a valid IP address or domain without a protocol, port or path. Localhost and loopback addresses are not supported.",
++      "serverAddress": "Server address",
 +      "unavailable": "Desktop key service is unavailable. Check again later.",
 +      "configuration": "Contact your administrator to check the desktop server address and certificate.",
 +      "denied": "You do not have permission to manage this member’s desktop key. Contact an administrator.",
@@ -40,7 +45,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 +    },
      "confirmDeleteBot": "Delete agent template \"{{name}}\"? Instance grants will also be removed.",
      "addUser": "Add users",
-@@ -2817,4 +2851,5 @@
+@@ -2817,4 +2856,5 @@
        "namespaceKubectlHint": "You can also run kubectl get svc -A on the server and check the NAMESPACE column for jiuwenswarm-gateway and jiuwenswarm-agent-runtime.",
        "serviceEndpoints": "Service endpoints",
 +      "desktopEndpointsHelp": "Docker connects to the Gateway on the shared network. AgentServer runs independently. Keep the default Runtime URL. The connection check skips it.",
@@ -49,7 +54,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -1810,4 +1810,38 @@
+@@ -1810,4 +1810,43 @@
      "userReferencedNoDisable": "该用户仍被 {{count}} 处引用（集群准入 / Agent 授权范围 / 配额策略等），请先解除引用后再禁用。",
      "confirmDeleteUser": "删除用户「{{name}}」({{id}})？",
 +    "desktopKey": {
@@ -58,6 +63,11 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 +      "expiresUnlimited": "有效期内可使用，当前密钥无时间限制（重新生成或销毁后失效）",
 +      "empty": "请选择有效期，再点击「申请密钥」。",
 +      "apply": "申请密钥",
++      "serverHost": "用户端服务器 IP 或域名",
++      "serverHostExample": "例如 192.0.2.10 或 service.example.net",
++      "serverHostHint": "请确认目标用户能通过该地址和 HTTPS 端口 {{port}} 访问用户端工作台。",
++      "invalidHost": "请输入有效的 IP 或域名，不含协议、端口或路径。不能使用 localhost 或回环地址。",
++      "serverAddress": "服务器地址",
 +      "unavailable": "桌面密钥服务暂不可用，请稍后重新查询。",
 +      "configuration": "桌面服务地址或证书未正确配置，请联系部署管理员。",
 +      "denied": "你没有管理该成员桌面密钥的权限，请联系管理员。",
@@ -88,7 +98,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 +    },
      "confirmDeleteBot": "删除 Agent 模板「{{name}}」？(会清除其在各实例上的授权)",
      "addUser": "添加用户",
-@@ -2818,4 +2852,5 @@
+@@ -2818,4 +2857,5 @@
        "namespaceKubectlHint": "也可在服务器执行 kubectl get svc -A，查看 jiuwenswarm-gateway、jiuwenswarm-agent-runtime 等服务所在行的 NAMESPACE 列。",
        "serviceEndpoints": "服务地址",
 +      "desktopEndpointsHelp": "本机 Docker 使用共享网络中的 Gateway。AgentServer 已独立启动，Runtime 地址保留默认值，连接检查会跳过该项。",
@@ -226,10 +236,10 @@ diff --git a/applications/manager/manager_web/src/pages/wizard/WizardAdmissionSt
 diff --git a/applications/manager/manager_web/src/services/api.ts b/applications/manager/manager_web/src/services/api.ts
 --- a/applications/manager/manager_web/src/services/api.ts
 +++ b/applications/manager/manager_web/src/services/api.ts
-@@ -985,4 +985,23 @@
+@@ -985,4 +985,24 @@
      }),
    get: (id: string) => idpHttp<IamUser>(`/v1/users/${encodeURIComponent(id)}`),
-+  desktopKey: (id: string, options?: { renew: true; ttl_preset: '1d' | '7d' | '30d' | 'unlimited' }) =>
++  desktopKey: (id: string, options?: { renew: true; ttl_preset: '1d' | '7d' | '30d' | 'unlimited'; server_ip?: string }) =>
 +    idpHttp<{
 +      key: string | null;
 +      key_preview?: string | null;
@@ -237,10 +247,11 @@ diff --git a/applications/manager/manager_web/src/services/api.ts b/applications
 +      unlimited?: boolean;
 +      ttl_preset?: '1d' | '7d' | '30d' | 'unlimited' | null;
 +      server_origin?: string;
++      server_port?: number | null;
 +    }>(
 +      `/v1/users/${encodeURIComponent(id)}/desktop-key`,
 +      options?.renew
-+        ? { method: 'POST', body: { ttl_preset: options.ttl_preset } }
++        ? { method: 'POST', body: { ttl_preset: options.ttl_preset, server_ip: options.server_ip } }
 +        : { method: 'GET' },
 +    ),
 +  revokeDesktopKey: (id: string) =>
@@ -304,7 +315,7 @@ diff --git a/applications/manager/manager_web/src/components/DesktopKeyModal.tsx
 new file mode 100644
 --- /dev/null
 +++ b/applications/manager/manager_web/src/components/DesktopKeyModal.tsx
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,331 @@
 +import { useEffect, useRef, useState } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import { useAsync } from '../hooks/useAsync';
@@ -375,6 +386,8 @@ new file mode 100644
 +  const [ttlPreset, setTtlPreset] = useState<TtlPreset | null>(null);
 +  const [saving, setSaving] = useState(false);
 +  const [confirmation, setConfirmation] = useState<KeyAction | null>(null);
++  const [serverHost, setServerHost] = useState('');
++  const [invalidHost, setInvalidHost] = useState(false);
 +  const [actionError, setActionError] = useState<string | null>(null);
 +  const [previousPreview, setPreviousPreview] = useState<string | null>(null);
 +  const keyInput = useRef<HTMLTextAreaElement>(null);
@@ -396,6 +409,8 @@ new file mode 100644
 +  useEffect(() => {
 +    setPreviousPreview(null);
 +    setConfirmation(null);
++    setServerHost('');
++    setInvalidHost(false);
 +    setActionError(null);
 +  }, [user.user_id]);
 +
@@ -410,6 +425,7 @@ new file mode 100644
 +  const submit = async (action: KeyAction) => {
 +    if (busy || failure || (key && confirmation !== action)) return;
 +    if (action === 'revoke' && !key) return;
++    if (action === 'renew' && data?.server_port && !serverHost.trim()) return;
 +    setSaving(true);
 +    try {
 +      if (action === 'revoke') {
@@ -417,12 +433,18 @@ new file mode 100644
 +        toast('success', t('iam.desktopKey.revoked'));
 +      } else {
 +        if (!ttlPreset) return;
-+        await UserApi.desktopKey(user.user_id, { renew: true, ttl_preset: ttlPreset });
++        await UserApi.desktopKey(user.user_id, {
++          renew: true, ttl_preset: ttlPreset, server_ip: data?.server_port ? serverHost.trim() : undefined,
++        });
 +      }
 +      setPreviousPreview(currentPreview);
 +      setConfirmation(null);
 +      await reload();
 +    } catch (cause) {
++      if (cause instanceof ApiError && cause.status === 400 && cause.detail === 'invalid_server_ip') {
++        setInvalidHost(true);
++        return;
++      }
 +      setConfirmation(null);
 +      setActionError(keyFailure(cause, action));
 +    } finally {
@@ -472,7 +494,9 @@ new file mode 100644
 +        <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirmation(null)}>
 +          {t('common.cancel')}
 +        </button>
-+        <button type="button" className="btn danger" disabled={busy} onClick={() => void submit(confirmation)}>
++        <button type="button" className={key ? 'btn danger' : 'btn primary'}
++          disabled={busy || (confirmation === 'renew' && !!data?.server_port && (!serverHost.trim() || invalidHost))}
++          onClick={() => void submit(confirmation)}>
 +          {t(confirmation === 'renew' ? 'iam.desktopKey.confirmRenew' : 'iam.desktopKey.confirmRevoke')}
 +        </button>
 +      </>
@@ -500,7 +524,12 @@ new file mode 100644
 +          type="button"
 +          className={key ? 'btn ghost' : 'btn primary'}
 +          disabled={busy || !ttlPreset}
-+          onClick={() => key ? setConfirmation('renew') : void submit('renew')}
++          onClick={() => {
++            if (!key && !data?.server_port) return void submit('renew');
++            setInvalidHost(false);
++            setServerHost('');
++            setConfirmation('renew');
++          }}
 +        >
 +          {t(key ? 'iam.desktopKey.renew' : 'iam.desktopKey.apply')}
 +        </button>
@@ -548,10 +577,24 @@ new file mode 100644
 +        </div>
 +      </div>
 +
-+      {loading ? <p role="status">{t('common.loading')}</p> : failure ? (
++      {confirmation === 'renew' && data?.server_port ? (
++        <div>
++          <label className="label" htmlFor="desktop-server-host">{t('iam.desktopKey.serverHost')}</label>
++          <input id="desktop-server-host" className="input mono w-full" value={serverHost}
++            placeholder={t('iam.desktopKey.serverHostExample')}
++            autoFocus autoComplete="off" spellCheck={false} maxLength={253} disabled={busy}
++            aria-invalid={invalidHost} aria-describedby="desktop-host-help"
++            onChange={event => { setServerHost(event.target.value); setInvalidHost(false); }} />
++          <p id="desktop-host-help" className="text-xs text-muted" style={{ marginTop: 6 }}>
++            {t('iam.desktopKey.serverHostHint', { port: data.server_port })}
++          </p>
++          {invalidHost && <p role="alert" className="text-danger mt-2">{t('iam.desktopKey.invalidHost')}</p>}
++        </div>
++      ) : loading ? <p role="status">{t('common.loading')}</p> : failure ? (
 +        <p role="alert" className="text-danger">{t(failure)}</p>
 +      ) : key ? (
 +        <>
++          {data?.server_origin && <p className="text-sm mb-2">{t('iam.desktopKey.serverAddress')} · {data.server_origin}</p>}
 +          {currentPreview && (
 +            <div style={{ marginBottom: 8 }}>
 +              <div className="text-xs text-muted" style={{ marginBottom: 4 }}>
@@ -594,7 +637,7 @@ new file mode 100644
 +        </div>
 +      )}
 +
-+      {confirmation && (
++      {confirmation && key && (
 +        <div role="alert" style={{ marginTop: 12, padding: 10, borderRadius: 8, border: '1px solid var(--danger)' }}>
 +          {t(confirmation === 'renew' ? 'iam.desktopKey.renewConfirm' : 'iam.desktopKey.revokeConfirm', {
 +            name: user.display_name,
@@ -604,3 +647,82 @@ new file mode 100644
 +    </Modal>
 +  );
 +}
+diff --git a/applications/manager/manager_web/tests/desktopTarget.test.mjs b/applications/manager/manager_web/tests/desktopTarget.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/applications/manager/manager_web/tests/desktopTarget.test.mjs
+@@ -0,0 +1,74 @@
++import assert from 'node:assert/strict';
++import { after, test } from 'node:test';
++import React from 'react';
++import { act, create } from 'react-test-renderer';
++import { createServer } from 'vite';
++
++globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
++globalThis.window = {
++  location: new URL('https://manager.example.org:15200/manager/users'), localStorage,
++  addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout,
++};
++globalThis.document = { documentElement: {}, addEventListener() {}, removeEventListener() {} };
++const server = await createServer({
++  configFile: false, appType: 'custom', esbuild: { jsx: 'automatic' },
++  ssr: { noExternal: ['react-dom'] },
++  optimizeDeps: { noDiscovery: true, include: [] },
++  server: { middlewareMode: true, ws: false, hmr: false, watch: null },
++  plugins: [{
++    name: 'inline-test-portals', enforce: 'pre',
++    resolveId(id) { if (id === 'react-dom') return '\0test-portals'; },
++    load(id) { if (id === '\0test-portals') return 'export const createPortal = content => content;'; },
++  }],
++});
++after(() => server.close());
++const { DesktopKeyModal } = await server.ssrLoadModule('/src/components/DesktopKeyModal.tsx');
++const { UserApi, ApiError } = await server.ssrLoadModule('/src/services/api.ts');
++const { default: i18n } = await server.ssrLoadModule('/src/i18n/index.ts');
++
++test('issuance and renewal require a manually entered user portal IP or domain', async t => {
++  // Synthetic user and reserved addresses. No real network or desktop credentials.
++  const user = { user_id: 'employee_0001', display_name: '合成用户' };
++  const writes = [];
++  let data = { server_port: 15199, key: null };
++  t.mock.method(UserApi, 'desktopKey', async (id, options) => {
++    assert.equal(id, user.user_id);
++    if (options) {
++      writes.push(options);
++      if (options.server_ip === 'bad..example.net') throw new ApiError(400, 'invalid_server_ip');
++      data = { ...data, key: '<redacted>', ttl_preset: options.ttl_preset,
++        server_origin: 'https://' + options.server_ip + ':15199' };
++    }
++    return data;
++  });
++  let view;
++  await act(async () => { view = create(React.createElement(DesktopKeyModal, { user, onClose() {} })); });
++  t.after(() => act(() => view.unmount()));
++  const button = key => view.root.findAllByType('button').find(b => b.children.includes(i18n.t(key)));
++  const click = key => act(async () => button(key).props.onClick());
++  const input = () => view.root.findByProps({ id: 'desktop-server-host' });
++  const enter = value => act(() => input().props.onChange({ target: { value } }));
++  await click('iam.desktopKey.ttl7d');
++  await click('iam.desktopKey.apply');
++  assert.equal(input().props.value, '');
++  assert.equal(button('iam.desktopKey.confirmRenew').props.disabled, true);
++  enter('192.0.2.10');
++  await click('common.cancel');
++  assert.equal(writes.length, 0);
++  await click('iam.desktopKey.apply');
++  assert.equal(input().props.value, '');
++  enter('bad..example.net');
++  await click('iam.desktopKey.confirmRenew');
++  assert.equal(input().props['aria-invalid'], true);
++  enter(' service.example.net ');
++  await click('iam.desktopKey.confirmRenew');
++  assert.deepEqual(writes[1], { renew: true, ttl_preset: '7d', server_ip: 'service.example.net' });
++  assert.ok(button('iam.desktopKey.downloadPem'));
++  await click('iam.desktopKey.renew');
++  assert.equal(input().props.value, '');
++  assert.equal(button('iam.desktopKey.confirmRenew').props.disabled, true);
++  enter('198.51.100.12');
++  await click('iam.desktopKey.confirmRenew');
++  assert.equal(writes[2].server_ip, '198.51.100.12');
++  assert.equal(writes.length, 3);
++});
