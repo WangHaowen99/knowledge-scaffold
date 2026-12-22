@@ -14,23 +14,8 @@ def test_neo4j_no_import_needs_no_handwritten_schema_and_binds_ontology(environm
     saved=client.post('/evaluation/api/data-sources',json={'name':'graph_source_demo','mode':'connection','provider':'neo4j','connection':connection,'import_data':False})
     assert saved.status_code==200,saved.text
     response=client.post('/evaluation/api/package-preparations',json={'request_id':'prepare_graph','workspace_id':'workspace_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':saved.json()['id']})
-    assert response.status_code==200,response.text
-    assert response.json()['mapping'] is False
-    captured=[]
-    original=deps.json
-    def dependency(method,base,path,**kwargs):
-        if path.endswith('/data-source'):
-            captured.append(kwargs['json']); return consumer_data_source(kwargs['json'])
-        if path.endswith('/data-source/test'): return {'success':True}
-        return original(method,base,path,**kwargs)
-    deps.json=dependency
-    record=run(client,response.json()); result=wait(client,record['id'])
-    assert result['status']=='completed',result
-    assert captured[0]['config']['ontology_value']=='knowledge_package_demo'
-    assert captured[0]['config']['workspace_value']=='workspace_demo'
-    assert result['data_source_name']=='graph_source_demo'
-    assert result['eval_set_name']=='Synthetic set'
-    assert result['started_at']<=result['finished_at']
+    assert response.status_code == 422 and response.json()['code'] == 'mapping_required'
+    assert not deps.submissions and not deps.requests
 
 
 def test_preview_upload_and_active_task_creation_guard(environment):
@@ -73,7 +58,7 @@ def test_graph_preview_uses_uploaded_rows_and_rejects_missing_primary_keys(envir
     assert changed.status_code==200
     bad_preview = client.post('/evaluation/api/data-source-previews', json=query)
     bad_prepare = client.post('/evaluation/api/package-preparations', json={
-        **query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_graph_bad_key',
+        **query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_graph_bad_key', 'run_type': 'solver',
     })
     assert bad_preview.status_code == bad_prepare.status_code == 422
     assert bad_preview.json() == bad_prepare.json()
@@ -102,15 +87,10 @@ def test_empty_mapping_names_unbound_objects_and_available_tables(environment):
     prepare = client.post('/evaluation/api/package-preparations', json={**query, 'request_id': 'prepare_empty_mapping'})
     assert preview.status_code == prepare.status_code == 422
     assert preview.json() == prepare.json()
-    assert preview.json()['code'] == 'mapping_empty'
-    details = preview.json()['details']
-    assert details['available_tables'] == ['other']
-    issue, = details['issues']
-    assert issue['object'] == 'item' and issue['kind'] == 'not_stored'
-    assert not deps.requests
+    assert preview.json()['code'] == 'mapping_required' and not deps.requests
 
 
-def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment):
+def test_graph_preview_recovers_but_preparation_still_requires_mapping(environment):
     client, _, deps, _ = environment
     connection = {'uri': 'bolt://service.example.net:7687', 'database': 'neo4j',
                   'username': 'operator_a', 'password': 'synthetic-invalid-password',
@@ -128,10 +108,10 @@ def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment
     preview = client.post('/evaluation/api/data-source-previews', json=query)
     prepare = client.post('/evaluation/api/package-preparations', json=preparation_body)
     assert preview.status_code == prepare.status_code == 422
-    assert preview.json() == prepare.json()
-    assert preview.json()['code'] == 'mapping_columns'
+    assert prepare.json()['code'] == 'mapping_required'
     issue, = preview.json()['details']['issues']
-    assert (issue['object'], issue['table'], issue['missing_columns']) == ('item', 'items', ['value'])
+    assert preview.json()['code'] == 'mapping_required'
+    assert issue == {'object': 'item', 'code': 'unmatched_resource'}
     assert not deps.requests
 
     upload = client.post('/evaluation/api/inputs', files={'file': ('items.csv', b'id,value\nitem_0001,2\n')})
@@ -140,7 +120,7 @@ def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment
     })
     assert repaired.status_code == 200, repaired.text
     assert client.post('/evaluation/api/data-source-previews', json=query).status_code == 200
-    assert client.post('/evaluation/api/package-preparations', json=preparation_body).status_code == 200
+    assert client.post('/evaluation/api/package-preparations', json=preparation_body).json()['code'] == 'mapping_required'
 
 
 def test_start_rejects_changed_case_revision_before_creating_task(environment):

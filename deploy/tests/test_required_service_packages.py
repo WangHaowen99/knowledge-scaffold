@@ -226,6 +226,15 @@ mkdir -p "$dist"
 tar -C "$stage" -czf "$dist/{package}" {top}''')
 
 
+def test_independent_build_refuses_legacy_consumer_before_staging(tmp_path):
+    script = tmp_path / 'deploy/build.sh'
+    script.parent.mkdir()
+    shutil.copy2(DEPLOY_ROOT / 'build.sh', script)
+    result = run_script([str(script), 'v-test', 'amd'], dict(os.environ))
+    assert result.returncode != 0 and 'dual-read consumer' in result.stderr
+    assert not (tmp_path / 'dist').exists()
+
+
 def test_full_build_keeps_standalone_packages_of_the_four_required_services(tmp_path):
     repo = tmp_path / 'repo'
     for relative in ('deploy/build.sh', 'deploy/deploy.sh', 'eval-service/build.sh',
@@ -234,6 +243,9 @@ def test_full_build_keeps_standalone_packages_of_the_four_required_services(tmp_
         shutil.copy2(DEPLOY_ROOT.parent / relative, repo / relative)
     for name in ('README.md', '.env.example'):
         (repo / 'eval-service' / name).write_text('# Synthetic build fixture\n')
+    marker = repo / 'consumer/backend/agent/tools/business_data/mapping_binding.py'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
     _stub_package_build(repo / 'consumer/build.sh', 'onto-agent', 'onto-agent-$1-linux-amd64.tar.gz',
                         ('deploy/deploy.sh', 'images/onto-agent-backend-$1.tar'))
     # The full build must not call the Workbench build.

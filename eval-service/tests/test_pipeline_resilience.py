@@ -141,9 +141,8 @@ def test_a_mapping_conflict_names_each_object_and_table(environment):
         'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}})
     assert response.status_code == 422
     body = response.json()
-    assert body['code'] == 'mapping_conflict' and '1 个对象' in body['message']
-    issue, = body['details']['issues']
-    assert issue['object'] == 'item' and issue['table'] == 'missing_items' and issue['kind'] == 'declared_missing'
+    assert body['code'] == 'mapping_required'
+    assert body['details']['issues'] == [{'object': 'item', 'code': 'unmatched_resource'}]
 
 
 class Rejecting:

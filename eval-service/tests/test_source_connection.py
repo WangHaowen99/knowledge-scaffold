@@ -156,13 +156,5 @@ def test_nl2sql_preparation_preserves_the_package_mapping_and_original_release(e
     assert preview.json()['objects'] == []
     prepared = client.post('/evaluation/api/package-preparations', json={
         'request_id': 'prepare_sql_demo', 'workspace_id': 'workspace_demo', 'package_ref': package_ref, 'data_source_id': source['id']})
-    assert prepared.status_code == 200, prepared.text
-    prep = prepared.json()
-    assert prep['status'] == 'ready' and prep['mapping'] is False and prep['changed'] is False
-    assert prep['package_ref']['release_id'] == 'release_demo' and not deps.requests
-    result = wait(client, run(client, prep)['id'])
-    assert result['status'] == 'completed', result
-    assert imported == [deps.raw]
-    assert configured == [{'mode': 'direct_provider', 'provider': provider, 'config': {
-        'url': 'https://service.example.net', 'scene': CONNECTION['scene'], 'token': CONNECTION['token']}}]
-    assert not deps.requests
+    assert prepared.status_code == 422 and prepared.json()['code'] == 'mapping_required'
+    assert not imported and not configured and not deps.requests

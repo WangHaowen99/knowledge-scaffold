@@ -32,7 +32,7 @@ diff --git a/applications/manager/identity_center/src/identity_center/infrastruc
 diff --git a/applications/manager/identity_center/src/identity_center/models/identity_models.py b/applications/manager/identity_center/src/identity_center/models/identity_models.py
 --- a/applications/manager/identity_center/src/identity_center/models/identity_models.py
 +++ b/applications/manager/identity_center/src/identity_center/models/identity_models.py
-@@ -100,4 +100,14 @@
+@@ -100,4 +100,23 @@
  )
  # 参考 claw_manager `manager_identity` 的落库范式,但本表/库/算法独立(RSA PEM 文本)。
 +DESKTOP_LOGIN_KEY_TABLE_DEF = TableDefinition(
@@ -45,12 +45,22 @@ diff --git a/applications/manager/identity_center/src/identity_center/models/ide
 +    ],
 +)
 +
++DESKTOP_LOGIN_TARGET_TABLE_DEF = TableDefinition(
++    table_name="desktop_login_target",
++    columns=[
++        ColumnDefinition("user_id", "string", length=64, primary_key=True, nullable=False),
++        ColumnDefinition("key_id", "string", length=64, nullable=False),
++        ColumnDefinition("server_origin", "string", length=267, nullable=False),
++    ],
++)
++
  AUTH_JWT_SIGNING_KEY_TABLE_DEF = TableDefinition(
      table_name="auth_jwt_signing_key",
-@@ -222,4 +232,5 @@
+@@ -222,4 +241,6 @@
      AUTH_IDENTITY_TABLE_DEF,
      AUTH_SESSION_TABLE_DEF,
 +    DESKTOP_LOGIN_KEY_TABLE_DEF,
++    DESKTOP_LOGIN_TARGET_TABLE_DEF,
      IDENTITY_ORG_TABLE_DEF,
      IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
 diff --git a/applications/manager/identity_center/src/identity_center/routers/auth_routers.py b/applications/manager/identity_center/src/identity_center/routers/auth_routers.py
@@ -115,7 +125,7 @@ diff --git a/applications/manager/identity_center/src/identity_center/routers/ia
 +from identity_center.security import desktop_keys
  from identity_center.schemas.iam_schemas import (
      AddMembersBody,
-@@ -135,4 +136,46 @@
+@@ -135,4 +136,47 @@
      except ValueError as e:
          raise _bad(e) from e
 +
@@ -152,11 +162,12 @@ diff --git a/applications/manager/identity_center/src/identity_center/routers/ia
 +                    raise HTTPException(400, "invalid_json") from exc
 +                if not isinstance(payload, dict) or not isinstance(payload.get("ttl_preset"), str):
 +                    raise HTTPException(400, "invalid_ttl_preset")
-+                await desktop_keys.renew(handler, user_id, ttl_preset=payload["ttl_preset"])
++                await desktop_keys.renew(handler, user_id, ttl_preset=payload["ttl_preset"],
++                                         server_ip=payload.get("server_ip"))
 +            result = await desktop_keys.view(handler, user_id)
 +    except ValueError as exc:
-+        if str(exc) == "invalid_ttl_preset":
-+            raise HTTPException(400, "invalid_ttl_preset") from exc
++        if str(exc) in ("invalid_ttl_preset", "invalid_server_ip"):
++            raise HTTPException(400, str(exc)) from exc
 +        raise HTTPException(503, "desktop_server_origin_unavailable") from exc
 +    response.headers["Cache-Control"] = "no-store"
 +    return result
@@ -166,26 +177,30 @@ diff --git a/applications/manager/identity_center/src/identity_center/security/d
 new file mode 100644
 --- /dev/null
 +++ b/applications/manager/identity_center/src/identity_center/security/desktop_keys.py
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,267 @@
 +"""Issue, view, revoke and redeem desktop login keys."""
 +
 +import base64
++import ipaddress
 +import os
++import re
 +from datetime import datetime, timedelta, timezone
 +from typing import Literal
 +from urllib.parse import urlsplit
 +from uuid import uuid4
 +
++import idna
 +import jwt
 +from cryptography import x509
 +
 +from identity_center.infrastructure.config import settings
 +from identity_center.infrastructure.utils import utc_now
-+from identity_center.models.identity_models import DESKTOP_LOGIN_KEY_TABLE_DEF
++from identity_center.models.identity_models import DESKTOP_LOGIN_KEY_TABLE_DEF, DESKTOP_LOGIN_TARGET_TABLE_DEF
 +from identity_center.security.jwt_keys import private_pem, public_pem
 +
 +
 +_TABLE = DESKTOP_LOGIN_KEY_TABLE_DEF.table_name
++_TARGET = DESKTOP_LOGIN_TARGET_TABLE_DEF.table_name
 +_AUDIENCE = "workswarm-desktop"
 +_TYPE = "desktop_login"
 +
@@ -216,12 +231,47 @@ new file mode 100644
 +    return f"{target.scheme}://{target.netloc.lower()}"
 +
 +
-+def _desktop_trust(origin: str) -> dict:
++def _https_port() -> int | None:
++    raw = os.getenv("IDENTITY_DESKTOP_HTTPS_PORT", "")
++    if not raw:
++        return None
++    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 65535:
++        raise ValueError("desktop_server_origin_unavailable")
++    return int(raw)
++
++
++def _server_origin(value: str | None, port: int) -> str:
++    if not isinstance(value, str) or "%" in value:
++        raise ValueError("invalid_server_ip")
++    value = value.strip()
++    try:
++        ip = ipaddress.ip_address(value)
++    except ValueError:
++        # Match browser host normalization and leave DNS resolution to the member's desktop.
++        try:
++            host = idna.encode(value, uts46=True, std3_rules=True).decode("ascii").removesuffix(".")
++        except idna.IDNAError:
++            raise ValueError("invalid_server_ip") from None
++        # Numeric final labels can be interpreted as alternate IPv4 spellings by URL parsers.
++        if ("." not in host or host.endswith(".localhost")
++                or re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1])):
++            raise ValueError("invalid_server_ip")
++    else:
++        if (ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local
++                or ip.is_reserved or getattr(ip, "ipv4_mapped", None)):
++            raise ValueError("invalid_server_ip")
++        host = f"[{ip}]" if ip.version == 6 else str(ip)
++    return f"https://{host}" + (f":{port}" if port != 443 else "")
++
++
++def _desktop_trust(origin: str | None, *, per_key=False) -> dict:
 +    """Sign the deployment's public CA together with the existing account and origin."""
 +    encoded = os.getenv("IDENTITY_DESKTOP_CA_DER", "").strip()
 +    if not encoded:
++        if per_key:
++            raise ValueError("desktop_ca_unavailable")
 +        return {}
-+    if not origin.startswith("https://") or len(encoded) > 4096:
++    if (origin is not None and not origin.startswith("https://")) or len(encoded) > 4096:
 +        raise ValueError("desktop_ca_unavailable")
 +    cert = x509.load_der_x509_certificate(base64.b64decode(encoded, validate=True))
 +    try:
@@ -231,7 +281,7 @@ new file mode 100644
 +    now = datetime.now(timezone.utc)
 +    if not is_ca or not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
 +        raise ValueError("desktop_ca_unavailable")
-+    return {"desktop_v": 2, "ca_der": encoded}
++    return {"desktop_v": 3 if per_key else 2, "ca_der": encoded}
 +
 +
 +def _utc(value):
@@ -267,7 +317,7 @@ new file mode 100644
 +        "sub": user_id,
 +        "jti": key_id,
 +        "server": origin,
-+        **_desktop_trust(origin),
++        **_desktop_trust(origin, per_key=key_id.startswith("ip-")),
 +        "iat": int(_utc(issued_at).timestamp()),
 +    }
 +    if not _is_unlimited(expires_at):
@@ -285,46 +335,74 @@ new file mode 100644
 +
 +
 +async def revoke(handler, user_id: str) -> None:
-+    await handler.delete(_TABLE, {"user_id": user_id})
++    keys, targets = handler.get_table(_TABLE), handler.get_table(_TARGET)
++    async with handler.session_factory.begin() as session:
++        await session.execute(keys.delete().where(keys.c.user_id == user_id))
++        await session.execute(targets.delete().where(targets.c.user_id == user_id))
 +
 +
-+async def renew(handler, user_id: str, ttl_preset: str) -> None:
-+    _desktop_trust(server_origin())
++async def renew(handler, user_id: str, ttl_preset: str, server_ip: str | None = None) -> None:
++    port = _https_port()
++    if port is None and server_ip is not None:
++        raise ValueError("desktop_server_origin_unavailable")
++    origin = _server_origin(server_ip, port) if port else server_origin()
++    _desktop_trust(origin, per_key=bool(port))
 +    now = utc_now()
 +    expires_at = _expires_at_for_preset(now, ttl_preset)
-+    values = {
-+        "key_id": uuid4().hex,
-+        "issued_at": now,
-+        "expires_at": expires_at,
-+    }
-+    if await handler.get(_TABLE, {"user_id": user_id}) is None:
-+        await handler.create(_TABLE, {"user_id": user_id, **values})
-+    else:
-+        await handler.update(_TABLE, {"user_id": user_id}, values)
++    key_id = ("ip-" if port else "") + uuid4().hex
++    keys, targets = handler.get_table(_TABLE), handler.get_table(_TARGET)
++    async with handler.session_factory.begin() as session:
++        await session.execute(keys.delete().where(keys.c.user_id == user_id))
++        await session.execute(targets.delete().where(targets.c.user_id == user_id))
++        await session.execute(keys.insert().values(
++            user_id=user_id, key_id=key_id, issued_at=now, expires_at=expires_at,
++        ))
++        if port:
++            await session.execute(targets.insert().values(
++                user_id=user_id, key_id=key_id, server_origin=origin,
++            ))
++
++
++async def _entry_origin(handler, entry) -> str:
++    if not entry.key_id.startswith("ip-"):
++        return server_origin()
++    target = await handler.get(_TARGET, {"user_id": entry.user_id, "key_id": entry.key_id})
++    port = _https_port()
++    if not target or not port:
++        raise ValueError("desktop_server_origin_unavailable")
++    origin = target.server_origin
++    if _server_origin(urlsplit(origin).hostname, port) != origin:
++        raise ValueError("desktop_server_origin_unavailable")
++    return origin
 +
 +
 +async def view(handler, user_id: str) -> dict:
-+    origin = server_origin()
++    port = _https_port()
++    if port:
++        _desktop_trust(None, per_key=True)
++    else:
++        server_origin()
 +    entry = await handler.get(_TABLE, {"user_id": user_id})
-+    if entry is None:
++    origin = None
++    if entry and _utc(entry.expires_at) > utc_now():
++        try:
++            origin = await _entry_origin(handler, entry)
++        except ValueError:
++            # A legacy address or port may no longer exist after an upgrade.
++            # Allow an administrator to issue a replacement without retargeting the old key.
++            if not port:
++                raise
++    if not origin:
 +        return {
 +            "key": None,
 +            "key_preview": None,
 +            "expires_at": None,
 +            "unlimited": False,
 +            "ttl_preset": None,
-+            "server_origin": origin,
++            "server_origin": "" if port else server_origin(),
++            "server_port": port,
 +        }
 +    unlimited = _is_unlimited(entry.expires_at)
-+    if not unlimited and _utc(entry.expires_at) <= utc_now():
-+        return {
-+            "key": None,
-+            "key_preview": None,
-+            "expires_at": None,
-+            "unlimited": False,
-+            "ttl_preset": None,
-+            "server_origin": origin,
-+        }
 +    expiry = _utc(entry.expires_at)
 +    key = _encode_key(user_id, entry.key_id, entry.issued_at, expiry, origin)
 +    return {
@@ -334,6 +412,7 @@ new file mode 100644
 +        "unlimited": unlimited,
 +        "ttl_preset": _ttl_preset_from_entry(entry.issued_at, expiry),
 +        "server_origin": origin,
++        "server_port": port,
 +    }
 +
 +
@@ -347,15 +426,18 @@ new file mode 100644
 +            issuer=settings.jwt_issuer,
 +            options={"require": ["iat", "sub", "jti"], "verify_exp": True},
 +        )
-+        if claims.get("typ") != _TYPE or claims.get("server") != server_origin():
++        if claims.get("typ") != _TYPE or not isinstance(claims.get("sub"), str):
 +            return None
-+        trust = _desktop_trust(claims["server"])
++        entry = await handler.get(_TABLE, {"user_id": claims["sub"]})
++        if not entry or entry.key_id != claims["jti"]:
++            return None
++        origin = await _entry_origin(handler, entry)
++        if claims.get("server") != origin:
++            return None
++        trust = _desktop_trust(origin, per_key=entry.key_id.startswith("ip-"))
 +        if any(claims.get(field) != trust.get(field) for field in ("desktop_v", "ca_der")):
 +            return None
 +    except (jwt.PyJWTError, ValueError):
-+        return None
-+    entry = await handler.get(_TABLE, {"user_id": claims["sub"]})
-+    if entry is None or entry.key_id != claims["jti"]:
 +        return None
 +    unlimited = _is_unlimited(entry.expires_at)
 +    if not unlimited and _utc(entry.expires_at) <= utc_now():
@@ -365,15 +447,17 @@ new file mode 100644
 +    return claims["sub"]
 --- a/docs/jiuwenswarm-ee/zh/开发文档/设计文档/企业版数据库表结构.md
 +++ b/docs/jiuwenswarm-ee/zh/开发文档/设计文档/企业版数据库表结构.md
-@@ -13,2 +13,3 @@
+@@ -13,2 +13,4 @@
  |---|---|
++| 2026-12-22 | identity 新增 `desktop_login_target`，保存每个成员当前密钥的访问地址 |
 +| 2026-12-14 | identity 新增 `desktop_login_key`，记录桌面登录密钥的签发与有效期 |
  | 2026-12-10 | gateway 新增 `content_masking_config`（网页出站内容脱敏配置副本，含 reserve1~5 预留列） |
-@@ -140,2 +141,3 @@
+@@ -140,2 +142,4 @@
  | `identity` | `auth_session` | 刷新会话/Token |
 +| `identity` | `desktop_login_key` | 桌面登录密钥的有效期及使用状态 |
++| `identity` | `desktop_login_target` | 按成员保存桌面密钥的访问地址 |
  | `identity` | `federated_identity` | 外部主体 → 本地用户映射 |
-@@ -3075,2 +3077,13 @@
+@@ -3075,2 +3079,23 @@
  
 +### `desktop_login_key`
 +
@@ -386,4 +470,140 @@ new file mode 100644
 +
 +身份中心按用户维护唯一有效密钥记录，支持 1 天、7 天、30 天或无限制（哨兵时间 `9999-12-31T23:59:59Z`）。管理员可查看、按新有效期重新生成（自动覆盖旧密钥使其失效）或销毁密钥。停用用户、重置密码或销毁密钥会立即删除匹配记录。
 +
++### `desktop_login_target`
++
++| 字段 | 类型 | 约束 | 使用说明 |
++|---|---|---|---|
++| `user_id` | string(64) | PK, NOT NULL | 关联企业用户 |
++| `key_id` | string(64) | NOT NULL | 对应当前有效密钥的标识 |
++| `server_origin` | string(267) | NOT NULL | 管理员确认的 IP 或域名与部署端口组成的 HTTPS 地址 |
++
++重新生成或撤销密钥时，地址和密钥记录在同一个事务内更新。使用部署固定地址的旧密钥没有此记录。
++
  ### `federated_identity`
+diff --git a/applications/manager/identity_center/tests/unit_tests/test_desktop_key_target.py b/applications/manager/identity_center/tests/unit_tests/test_desktop_key_target.py
+new file mode 100644
+--- /dev/null
++++ b/applications/manager/identity_center/tests/unit_tests/test_desktop_key_target.py
+@@ -0,0 +1,121 @@
++"""Synthetic accounts, temporary certificates and an in-memory identity database."""
++import base64
++from datetime import datetime, timedelta, timezone
++import os
++from unittest import IsolatedAsyncioTestCase
++from unittest.mock import AsyncMock, patch
++
++from cryptography import x509
++from cryptography.hazmat.primitives import hashes, serialization
++from cryptography.hazmat.primitives.asymmetric import ec, rsa
++from fastapi import FastAPI
++from httpx import ASGITransport, AsyncClient
++from openjiuwen_runtime.foundation.db.sqlite_handler import SQLiteHandler
++
++from identity_center.models.identity_models import DESKTOP_LOGIN_KEY_TABLE_DEF, DESKTOP_LOGIN_TARGET_TABLE_DEF
++from identity_center.routers import iam_routers
++from identity_center.security import desktop_keys
++
++
++def synthetic_ca():
++    signer = ec.generate_private_key(ec.SECP256R1())
++    now = datetime.now(timezone.utc)
++    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Synthetic CA")])
++    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(signer.public_key())
++            .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
++            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
++            .sign(signer, hashes.SHA256()))
++    return base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
++
++
++class DesktopKeyTest(IsolatedAsyncioTestCase):
++    async def asyncSetUp(self):
++        self.db = SQLiteHandler(":memory:")
++        await self.db.connect()
++        self.addAsyncCleanup(self.db.disconnect)
++        for table in (DESKTOP_LOGIN_KEY_TABLE_DEF, DESKTOP_LOGIN_TARGET_TABLE_DEF):
++            await self.db.init_table(table)
++        self.enterContext(patch.dict(os.environ, {
++            "IDENTITY_DESKTOP_HTTPS_PORT": "5299", "IDENTITY_DESKTOP_CA_DER": synthetic_ca(),
++        }))
++        self.enterContext(patch.object(desktop_keys.settings, "desktop_server_origin", ""))
++        signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
++        self.enterContext(patch.object(desktop_keys, "private_pem", return_value=signing))
++        self.enterContext(patch.object(desktop_keys, "public_pem", return_value=signing.public_key()))
++        app = FastAPI()
++        app.include_router(iam_routers.user_router, prefix="/v1/users")
++        app.dependency_overrides[iam_routers.get_db_handler] = lambda: self.db
++        app.dependency_overrides[iam_routers.require_admin] = lambda: "operator_a"
++        self.user = self.enterContext(patch.object(iam_routers, "UserService")).return_value
++        self.user.get = AsyncMock(return_value={"status": "active"})
++        self.client = AsyncClient(transport=ASGITransport(app), base_url="https://example.org")
++        self.addAsyncCleanup(self.client.aclose)
++        self.path = "/v1/users/employee_0001/desktop-key"
++
++    async def issue(self, host):
++        response = await self.client.post(self.path, json={"ttl_preset": "1d", "server_ip": host})
++        self.assertEqual(response.status_code, 200)
++        return response.json()
++
++    async def test_signed_ip_survives_reload_and_is_isolated_per_user(self):
++        empty = (await self.client.get(self.path)).json()
++        self.assertIsNone(empty["key"])
++        self.assertEqual(empty["server_port"], 5299)
++        first = await self.issue("192.0.2.10")
++        await desktop_keys.renew(self.db, "employee_0002", "7d", "2001:db8::2")
++        second = await desktop_keys.view(self.db, "employee_0002")
++        self.assertEqual(second["server_origin"], "https://[2001:db8::2]:5299")
++        self.assertEqual(first["server_origin"], "https://192.0.2.10:5299")
++        self.assertTrue((await self.client.get(self.path)).json()["key"] == first["key"])
++        self.assertEqual(await desktop_keys.consume(self.db, first["key"]), "employee_0001")
++        new = await self.issue("198.51.100.12")
++        self.assertIsNone(await desktop_keys.consume(self.db, first["key"]))
++        self.assertEqual(await desktop_keys.consume(self.db, new["key"]), "employee_0001")
++        self.assertEqual((await self.client.delete(self.path)).status_code, 200)
++        self.assertIsNone(await desktop_keys.consume(self.db, new["key"]))
++        self.assertEqual(await desktop_keys.consume(self.db, second["key"]), "employee_0002")
++
++    async def test_domain_is_signed_and_reloaded_without_dns_resolution(self):
++        with patch("socket.getaddrinfo", side_effect=AssertionError):
++            issued = await self.issue("  Manager.Example.ORG  ")
++            self.assertEqual(issued["server_origin"], "https://manager.example.org:5299")
++            self.assertTrue((await self.client.get(self.path)).json()["key"] == issued["key"])
++            self.assertEqual(await desktop_keys.consume(self.db, issued["key"]), "employee_0001")
++            replacement = await self.issue("service.example.net")
++            self.assertIsNone(await desktop_keys.consume(self.db, issued["key"]))
++            self.assertEqual(await desktop_keys.consume(self.db, replacement["key"]), "employee_0001")
++
++    async def test_invalid_input_keeps_existing_key(self):
++        valid = await self.issue("192.0.2.10")
++        for value in (None, "", "localhost", "127.0.0.1", "::", "::1", "https://example.org",
++                      "192.0.2.1:443", "192.0.2.1/path", "192.0.2.1?query", "2001:db8::1%eth0", 42,
++                      "user@example.com", "example.org:443", "example.org/path", "bad..example.org",
++                      "bad_name.example.org", "-bad.example.org", "app.localhost", "127.1", "0x7f000001",
++                      "a" * 64 + ".example.net", "example.org?query", "example.org#fragment"):
++            response = await self.client.post(self.path, json={"ttl_preset": "1d", "server_ip": value})
++            self.assertEqual(response.status_code, 400)
++            self.assertEqual(response.json()["detail"], "invalid_server_ip")
++        self.assertEqual(await desktop_keys.consume(self.db, valid["key"]), "employee_0001")
++        self.user.get.return_value = {"status": "disabled"}
++        self.assertEqual((await self.client.get(self.path)).status_code, 403)
++
++    async def test_ca_required_and_changed_ports_need_reissue(self):
++        issued = await self.issue("192.0.2.20")
++        with patch.dict(os.environ, IDENTITY_DESKTOP_CA_DER=""):
++            self.assertEqual((await self.client.get(self.path)).status_code, 503)
++            self.assertIsNone(await desktop_keys.consume(self.db, issued["key"]))
++        with patch.dict(os.environ, IDENTITY_DESKTOP_HTTPS_PORT="443"):
++            self.assertIsNone(await desktop_keys.consume(self.db, issued["key"]))
++            self.assertIsNone((await self.client.get(self.path)).json()["key"])
++            self.assertEqual((await self.issue("192.0.2.20"))["server_origin"], "https://192.0.2.20")
++
++    async def test_fixed_origin_keys_remain_readable_after_upgrade(self):
++        with patch.object(desktop_keys.settings, "desktop_server_origin", "https://service.example.net"):
++            with patch.dict(os.environ, IDENTITY_DESKTOP_HTTPS_PORT=""):
++                await desktop_keys.renew(self.db, "employee_0001", "1d")
++                old = await desktop_keys.view(self.db, "employee_0001")
++            self.assertEqual(await desktop_keys.consume(self.db, old["key"]), "employee_0001")
++            self.assertTrue((await self.client.get(self.path)).json()["key"] == old["key"])
++            current = await self.issue("192.0.2.10")
++            self.assertEqual(current["server_origin"], "https://192.0.2.10:5299")
++            self.assertIsNone(await desktop_keys.consume(self.db, old["key"]))

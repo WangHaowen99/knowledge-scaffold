@@ -42,7 +42,7 @@ def local_table(root, name, columns):
 def test_only_local_increment_is_needed_for_binding_and_export(published, tmp_path):
     manager, _, source, publish = published
     local_table(source, "items", ["item_id", "status"])
-    ref, _ = publish(DOC.replace("# 数据来源\n\n无", "# 数据来源\n\nitems"))
+    ref, _ = publish(DOC.replace("# 数据来源\n\n无", "# 数据来源\n\nitems"), legacy_replay=True)
     ref["pack"] = REFERENCE["pack"]
     inherited = tmp_path / "release_a"
     snapshot = bindings.capture(inherited, ref)
@@ -55,7 +55,7 @@ def test_only_local_increment_is_needed_for_binding_and_export(published, tmp_pa
     assert resolution["objects"]["item_a"]["table"] == "items"
     archive = tmp_path / "scene.zip"
     ADAPTER.render(ReleaseSource(project_id="project_beta", commit="a" * 40, tree=inherited,
-        state_root=inherited, meta={"id": "package_scene", "name": "workspace_demo"}, version="0.1.0"), archive)
+        state_root=inherited, meta={"id": "package_scene", "name": "workspace_demo"}, version="0.1.0", legacy_replay=True), archive)
     with zipfile.ZipFile(archive) as package:
         mapping = json.loads(package.read("package_scene/mappings/object-data-mappings.json"))
     assert mapping["objects"]["item_a"]["sources"][0]["resource"] == "items"
@@ -128,7 +128,7 @@ def test_update_switches_mapping_atomically_and_cancel_retains_old(matrix):
     local_table(source, "items", ["item_id", "label"])
     _git(source, "add", "resource", "ontology")
     _git(source, "commit", "-qm", "test: synthetic source mapping")
-    ref = publish(source_id, "0.1.2", "release_tables")
+    ref = publish(source_id, "0.1.2", "release_tables", legacy_replay=True)
     pid = inherit(ref, "extend", "project_bindings")
     root = manager.project_root(pid)
     assert package_mapping.read_source_tables(root) == {"items": ["item_id", "label"]}
@@ -136,7 +136,7 @@ def test_update_switches_mapping_atomically_and_cancel_retains_old(matrix):
     local_table(source, "items", ["item_id", "label", "status"])
     _git(source, "add", "resource")
     _git(source, "commit", "-qm", "test: synthetic revised source mapping")
-    target = publish(source_id, "0.1.3", "release_new_tables")
+    target = publish(source_id, "0.1.3", "release_new_tables", legacy_replay=True)
     batch = update(manager, pid, target["release_id"], "cancel_mapping")
     operations.preview(manager, pid, batch["update_id"], token="synthetic-token", actor=ACTOR)
     UpdateStore(manager).cancel(pid, batch["update_id"], request_id="cancel_tables", actor=ACTOR)
@@ -145,3 +145,8 @@ def test_update_switches_mapping_atomically_and_cancel_retains_old(matrix):
     operations.finish(manager, pid, batch["update_id"], token="synthetic-token", actor=ACTOR,
                       request_id="finish_tables")
     assert package_mapping.read_source_tables(root) == {"items": ["item_id", "label", "status"]}
+    independent = publish(source_id, '0.1.4', 'release_independent')
+    batch = update(manager, pid, independent['release_id'], 'independent_mapping')
+    operations.finish(manager, pid, batch['update_id'], token='synthetic-token', actor=ACTOR,
+                      request_id='finish_independent')
+    assert package_mapping.read_source_tables(root) == {}

@@ -21,6 +21,7 @@ export function CaseEditor({
   const { busy, error, setError, act } = useAction(),
     file = useRef(null),
     rows = useRef(new Map());
+  const [discard, setDiscard] = useState(false);
   function change(next) {
     setForm(next);
     setDirty(true);
@@ -270,7 +271,6 @@ export function CaseEditor({
       )}
     </div>
   );
-  const [discard, setDiscard] = useState(false);
   function close() {
     if (dirty) setDiscard(true);
     else onClose?.();

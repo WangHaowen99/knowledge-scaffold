@@ -123,8 +123,8 @@ env_export() {
 if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   for setting in KBS_PROJECT KBS_ENTERPRISE_PROJECT DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX \
                  KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE \
-                 KBS_USER_PORT KBS_MANAGER_PORT KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
-                 KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
+                 KBS_USER_PORT KBS_MANAGER_PORT KBS_WEB_BIND KBS_PUBLIC_HOST KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
+                 KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ORIGIN KBS_SKILLHUB_BIND KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
                  KBS_APT_MIRROR KBS_PGDG_MIRROR \
                  KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_S3_IMAGE KBS_MINERU_SSRF_ALLOW KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS \
                  KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT \
@@ -427,7 +427,7 @@ case "$cmd" in
       [ "$cmd" != up ] || prompt_enterprise_modes
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
       if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
-        if [ "$cmd" = up ] || [ "$cmd" = plan ]; then
+        if [ -z "${KBS_OFFLINE_BUNDLE:-}" ] && { [ "$cmd" = up ] || [ "$cmd" = plan ]; }; then
           load_sources
           export KBS_BASH KBS_CACHE_PATH
           KBS_BASH="$(docker_host_path "$BASH")"

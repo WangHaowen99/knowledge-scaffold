@@ -1,6 +1,6 @@
 """Pre-publication checks of flywheel candidate content; local only, no credentials.
 
-The web publication's gates (data binding, solver contract, publication readiness of ADR-0103) plus the
+The web publication's gates (solver contract, publication readiness of ADR-0103) plus the
 evolution command's own quality checks run again on the server: hard errors of the rule checker and the
 generalization check of the revised documents. Modeling stages only require object and operation content: projects imported from
 Hub have no research or validation reports. Each check keeps at most DETAIL_LIMIT messages.
@@ -14,7 +14,7 @@ import time
 
 from ... import config
 from .. import hub_packages
-from ..publish import readiness, service as publish_service
+from ..publish import readiness
 from ..solver import service as solver_service
 from ..workspace import WorkspaceError, _git
 
@@ -91,14 +91,6 @@ def _generalization(root, base, report):
                  (f"{item.get('file', '')}：{item.get('message', '')}" for item in findings if isinstance(item, dict)))
 
 
-def _binding(manager, pid):
-    check = publish_service.package_binding_check(manager, pid)
-    blocking = [issue['message'] for issue in check['issues'] if issue['blocking']]
-    return _item('binding', 'binding', '数据绑定', not check['blocking'],
-                 f"{check['blocking']} 个对象的数据来源与数据表对不上" if check['blocking']
-                 else f"对象 {check['objects']} 个，已绑定数据表 {check['bound_objects']} 个", blocking)
-
-
 def _solver(manager, pid):
     status = solver_service.solver_release_status(manager, pid)
     if not status.get('enabled'):
@@ -122,7 +114,7 @@ def _readiness(manager, pid):
 
 def quick(manager, pid):
     """The checks repeated right before publication; the slow quality checks ran on the candidate."""
-    return [_binding(manager, pid), _solver(manager, pid), _readiness(manager, pid)]
+    return [_solver(manager, pid), _readiness(manager, pid)]
 
 
 def evaluate(manager, pid, base=None, report=None):

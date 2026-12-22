@@ -3,13 +3,27 @@
 const { X509Certificate } = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
+const { isIP } = require('node:net');
+
+// v3 connects to the signed host and authenticates this name under the deployment's own CA.
+const DESKTOP_TLS_NAME = 'desktop.example.org';
+
+function validDesktopHost(origin) {
+  const host = new URL(origin).hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host)) return true;
+  const labels = host.split('.');
+  return host.length <= 253 && labels.length > 1 && !host.endsWith('.localhost') &&
+    labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+}
 
 // The CA is public and is covered by the desktop key's signature. The signed
 // file itself must be delivered by a trusted administrator.
 function desktopTrust(origin, claims) {
   if (claims.desktop_v === undefined && claims.ca_der === undefined) return null;
   const der = claims.ca_der;
-  if (claims.desktop_v !== 2 || !origin.startsWith('https:') ||
+  const perKey = claims.desktop_v === 3;
+  if ((!perKey && claims.desktop_v !== 2) || !origin.startsWith('https:') ||
+      (perKey && !validDesktopHost(origin)) ||
       typeof der !== 'string' || !der || der.length > 4096) {
     throw new Error('不支持的桌面密钥版本或服务器证书格式。');
   }
@@ -23,13 +37,13 @@ function desktopTrust(origin, claims) {
       !(Date.parse(cert.validFrom) <= Date.now() && Date.now() < Date.parse(cert.validTo))) {
     throw new Error('部署证书无效或已过期，请联系管理员。');
   }
-  return Object.freeze({ origin, der });
+  return Object.freeze(perKey ? { origin, der, version: 3 } : { origin, der });
 }
 
 function restoreTrust(origin, saved) {
   if (!saved) return null;
   if (saved.origin !== origin) throw new Error('部署地址已更改，请重新登录。');
-  return desktopTrust(origin, { desktop_v: 2, ca_der: saved.der });
+  return desktopTrust(origin, { desktop_v: saved.version ?? 2, ca_der: saved.der });
 }
 
 function tlsOptions(trust, target) {
@@ -41,7 +55,9 @@ function tlsOptions(trust, target) {
   }
   // Never install this root globally or share pooled TLS connections across deployments.
   const ca = new X509Certificate(Buffer.from(trust.der, 'base64')).toString();
-  return { ca, rejectUnauthorized: true, agent: false };
+  const options = { ca, rejectUnauthorized: true, agent: false };
+  if (trust.version === 3) options.servername = DESKTOP_TLS_NAME;
+  return options;
 }
 
 // Keep credentials on the configured origin. Native requests do not follow redirects.

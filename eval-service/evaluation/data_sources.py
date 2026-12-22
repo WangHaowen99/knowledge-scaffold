@@ -107,6 +107,8 @@ class DataSources:
 
     def freeze(self, owner, definition):
         source=dict(definition)
+        if source['mode']=='workspace':
+            raise Failure('capability_missing','工作空间引用需要隔离任务上下文，不能使用旧版导入流程',422)
         if source['mode']=='connection' and source.get('provider') in ('nl2sql_http','nl2sql_template'):
             if source.get('import_data'):
                 raise Failure('external_import_denied','外部 SQL 连接仅支持查询，请使用 dataset 导入隔离评测库',422,'data_import')
@@ -141,6 +143,8 @@ class DataSources:
 
     def prepare(self, run_id, source, mapping, relations=None):
         mode=source['mode']
+        if mode=='workspace':
+            raise Failure('capability_missing','禁止将工作空间引用写入日常配置',422)
         if mode=='none': return None
         tables=self.store.decrypt(source['tables_snapshot']) if source.get('tables_snapshot') else {}
         connection=self.store.decrypt(source['connection']) if source.get('connection') else {}

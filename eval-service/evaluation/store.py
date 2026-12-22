@@ -198,6 +198,18 @@ class Store:
 
     def create(self, owner, kind, body, request_id=None, identity=None):
         with self.transaction():
+            if kind == 'mapping-drafts' and body.get('data_source_id'):
+                source = self.get(owner, body['data_source_id'], 'data-sources')
+                if source['revision'] != body.get('data_source_revision', source['revision']):
+                    raise Failure('target_changed', '数据源已变化，请刷新后重新生成。', 409)
+            if kind == 'mapping-drafts' and body.get('draft_key'):
+                existing = self.db.execute("SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(body,'$.draft_key')=?",
+                                           (owner, kind, body['draft_key'])).fetchone()
+                if existing:
+                    draft = self.get(owner, existing['id'], kind)
+                    if draft.get('creation_digest') != body['creation_digest']:
+                        raise Failure('draft_conflict', '此目标已有草稿，请继续编辑或先放弃原草稿', 409)
+                    return draft
             if request_id:
                 row = self.db.execute('SELECT * FROM requests WHERE owner=? AND operation=? AND request_id=?',
                                       (owner, kind, request_id)).fetchone()
@@ -205,6 +217,31 @@ class Store:
                     if row['digest'] != digest(identity if identity is not None else body):
                         raise Failure('request_conflict', '同一请求标识对应不同输入', 409)
                     return self.get(owner, row['record_id'], kind)
+            if kind == 'mapping-drafts' and body.get('family_name'):
+                normalized = body['family_name'].strip().casefold()
+                family_id = body.get('family_id')
+                if family_id:
+                    family = self.get(owner, family_id, 'mapping-families')
+                    if self.db.execute("SELECT 1 FROM records WHERE owner=? AND kind='mapping-drafts' "
+                                       "AND json_extract(body,'$.family_id')=?", (owner, family_id)).fetchone():
+                        raise Failure('draft_conflict', '已有未发布修改，请刷新后继续编辑。', 409)
+                    if (family['ontology_id'] != body['package_ref']['ontology_id'] or family['mode'] != body['mode']
+                            or normalized != family['normalized_name']):
+                        raise Failure('family_conflict', '请选择同一知识包和查询协议', 409)
+                else:
+                    if self.db.execute("SELECT 1 FROM records WHERE owner=? AND kind='mapping-families' "
+                                       "AND json_extract(body,'$.normalized_name')=?", (owner, normalized)).fetchone():
+                        raise Failure('name_conflict', 'Mapping 名称已存在，请更换名称', 409)
+                    family_id = uuid.uuid4().hex
+                    family = dict(name=body['family_name'], normalized_name=normalized, description=body['description'],
+                                  mode=body['mode'], ontology_id=body['package_ref']['ontology_id'])
+                    self.db.execute('INSERT INTO records VALUES(?,?,?,?,?,?)',
+                                    (family_id, owner, 'mapping-families', 1, self.pack(owner, family), time.time()))
+                family = {key: value for key, value in family.items() if key not in ('id', 'revision')}
+                body = dict(body, family_id=family_id)
+                self.db.execute('UPDATE records SET body=?,updated=? WHERE id=? AND owner=?',
+                                (self.pack(owner, dict(family, data_source_id=body['data_source_id'],
+                                  package_ref=body['package_ref'])), time.time(), family_id, owner))
             rid = uuid.uuid4().hex
             self.db.execute('INSERT INTO records VALUES(?,?,?,?,?,?)',
                             (rid, owner, kind, 1, self.pack(owner, body), time.time()))
@@ -212,6 +249,27 @@ class Store:
                 self.db.execute('INSERT INTO requests VALUES(?,?,?,?,?)',
                                 (owner, kind, request_id, digest(identity if identity is not None else body), rid))
             return dict(id=rid, revision=1, **body)
+
+    def reject_publication(self, owner, task):
+        with self.transaction():
+            current = self.get(owner, task['id'], 'mapping-publications')
+            if 'receipt' not in current:
+                self.db.execute('DELETE FROM requests WHERE owner=? AND record_id=?', (owner, task['id']))
+                self.db.execute('DELETE FROM records WHERE owner=? AND id=?', (owner, task['id']))
+
+    def finish_publication(self, owner, task, receipt):
+        with self.transaction():
+            current = self.get(owner, task['id'], 'mapping-publications')
+            if 'receipt' in current:
+                return current['receipt']
+            if current.get('draft_id'):
+                self.db.execute("UPDATE records SET kind='published-drafts',revision=revision+1 "
+                                "WHERE owner=? AND id=? AND kind='mapping-drafts' AND revision=?",
+                                (owner, current['draft_id'], current['draft_revision']))
+            body = dict(package_ref=current['package_ref'], receipt=receipt)
+            self.db.execute('UPDATE records SET body=?,revision=revision+1,updated=? WHERE id=? AND owner=?',
+                            (self.pack(owner, body), time.time(), task['id'], owner))
+            return receipt
 
     def find(self, rid, kind):
         """A record and its owner by ID alone, for records whose access is not decided by ownership."""
@@ -246,9 +304,20 @@ class Store:
             return dict(items=[self.get(owner,r['id']) for r in rows], total=total, offset=offset,
                         next_offset=offset+len(rows) if offset+len(rows)<total else None)
 
-    def delete(self, owner, rid):
+    def delete(self, owner, rid, expected=None):
         with self.transaction():
-            self.get(owner,rid)
+            current = self.get(owner,rid)
+            drafts = self.db.execute("SELECT id FROM records WHERE owner=? AND kind='mapping-drafts' "
+                                     "AND json_extract(body,'$.data_source_id')=?", (owner, rid)).fetchall()
+            if drafts:
+                names = []
+                for row in drafts[:5]:
+                    draft = self.get(owner, row['id'])
+                    family = self.get(owner, draft['family_id']) if draft.get('family_id') else draft
+                    names.append(family.get('name') or draft.get('family_name') or '未命名草稿')
+                raise Failure('source_in_use', '请先发布或放弃引用此数据源的草稿：' + '、'.join(names), 409)
+            if expected is not None and current['revision'] != expected:
+                raise Failure('revision_conflict', '记录已变更，请刷新', 409)
             # Keep idempotency tombstones: a deleted request must never start again.
             self.db.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(rid,time.time()))
             self.db.execute('DELETE FROM records WHERE id=? AND owner=?',(rid,owner))

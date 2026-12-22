@@ -21,6 +21,16 @@ const state = (fields = {}) => ({
   runs: [], ...fields,
 });
 
+test('mapping confirmation blocks stale reruns but permits skipping', () => {
+  const pending = run({ status: 'waiting_evaluation', mapping_hold: true, error: '请在评测平台确认映射' });
+  assert.equal(statusOf(pending)[0], '等待确认评测配置');
+  assert.equal(evaluateBlock(state(), pending), '');
+  assert.equal(evaluationHint(pending, state()), pending.error);
+  assert.equal(canSkipEvaluation(pending), true);
+  assert.deepEqual(transitions(state({ runs: [run({ status: 'publishing' })] }), state({ runs: [pending] })),
+    [['info', pending.error]]);
+});
+
 test('next version is predicted from the patch number only for numeric versions', () => {
   assert.equal(nextVersion('0.1.8'), '0.1.9');
   assert.equal(nextVersion('1.2'), '1.3');

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from pathlib import Path
 
@@ -176,6 +177,27 @@ def _output_verification_problem(src: ReleaseSource, key: str) -> str:
     return ""
 
 
+def business_definition(body: str) -> tuple[str, str]:
+    parsed = package_mapping.parse_object_doc(body)
+    fields = parsed['fields']
+    stored = {field['key']: not package_mapping._is_non_stored(field) for field in fields}
+    primary = [field['key'] for field in fields if field['primary']]
+    seen = {}
+    for field in fields:
+        key = field['key']
+        previous = seen.get(key.casefold())
+        if previous is not None:
+            raise WorkspaceError(f'字段 key“{previous}”重复', code='field_aliases_invalid')
+        seen[key.casefold()] = key
+        if field['primary'] and not stored[key]:
+            raise WorkspaceError(f'主键“{key}”不是存储字段', code='definition_invalid')
+    intent = 'none' if parsed['declared_none'] else 'unspecified'
+    metadata = {'source_intent': intent, 'primary_key': primary, 'stored': stored}
+    extra = ''.join(f'{key}: {json.dumps(value, ensure_ascii=False)}\n' for key, value in metadata.items())
+    body = re.sub(r'(?ms)^[ \t]*#[ \t]+数据来源[ \t]*\r?\n.*?(?=^[ \t]*#{1,6}[ \t]+|\Z)', '', body)
+    return extra, package_mapping.rewrite_object_body(body, fields, include_primary=True)
+
+
 def resolve_binding(src: ReleaseSource) -> dict:
     """对象 ↔ 真实数据表的绑定（来源Sheet、`# 字段` 段与 mappings 三处同一份结果）。"""
     return src.binding or package_mapping.resolve_object_tables(
@@ -201,7 +223,7 @@ class OntologyPackageAdapter:
         for issue in binding["issues"]:
             findings.append({
                 "code": issue["kind"],
-                "level": "error" if issue["blocking"] else "warning",
+                "level": "warning",
                 "message": issue["message"],
                 "path": f"ontology/object/{issue['object']}.md",
             })
@@ -253,7 +275,7 @@ class OntologyPackageAdapter:
         # 契约实现按本项目锁定的版本（方案 A16、详设 8.1 第 5 步）：和 agent 在工作区里跑的是同一份
         _script_contract, _script_descriptor, _script_argument_shape = _contract_modules(src)
         graph = src.variant == VARIANT_GRAPH
-        allow_unbound = src.allow_unbound
+        allow_unbound = src.legacy_replay and src.allow_unbound
         draft = src.draft
         binding = src.binding
         dest_path = out
@@ -297,7 +319,8 @@ class OntologyPackageAdapter:
         # ontology/logic 为旧目录兼容（范式升级 ADR-0004）
         operations = entry_items("ontology/operation", "ontology/logic")
         # 对象 ↔ 真实数据表：来源Sheet、`# 字段` 段与 mappings 三处同一份绑定结果
-        binding = binding or package_mapping.resolve_object_tables(
+        independent = not src.legacy_replay
+        binding = {"objects": {}, "issues": [], "problems": []} if independent else binding or package_mapping.resolve_object_tables(
             root,
             tables=package_mapping.read_source_tables(root),
             strict_declared=not allow_unbound,
@@ -308,7 +331,7 @@ class OntologyPackageAdapter:
                 code="binding_problems",
             )
         bound = binding["objects"]
-        mappings = package_mapping.object_data_mappings(binding, graph=graph)
+        mappings = {"objects": {}} if independent else package_mapping.object_data_mappings(binding, graph=graph)
         # 两种变体都保留语义声明（端点没绑定物理表的概念关系也留着）；结构错误在规范化前拒绝，
         # 不静默丢掉（develop !594）。同一条关系在两端对象里各写一次（对象模板的写法）归并成一条，
         # 不算错误：发布不做重复关系检查
@@ -445,9 +468,10 @@ class OntologyPackageAdapter:
                 f"{pkg}/objects/index.md",
                 index_md(
                     "object_index", "objects", "对象目录", objects,
-                    ["object key", "标题", "说明", "来源Sheet"],
-                    lambda k: f"| {k} | {k} | {k} | "
-                              f"{bound.get(k, {}).get('table') or package_mapping.UNBOUND} |\n",
+                    ["object key", "标题", "说明"] + ([] if independent else ["来源Sheet"]),
+                    lambda key: f"| {key} | {key} | {key} |" + (
+                        "\n" if independent else f" {bound.get(key, {}).get('table') or package_mapping.UNBOUND} |\n"
+                    ),
                 ),
             )
             for key, body in objects:
@@ -460,7 +484,10 @@ class OntologyPackageAdapter:
                     f"  resource: {q(key if graph else table)}\nsources: [{q('表格：' + table)}]\n"
                     if table else ""
                 )
-                body = package_mapping.rewrite_object_body(body, item.get("fields") or [])
+                if independent:
+                    extra, body = business_definition(body)
+                else:
+                    body = package_mapping.rewrite_object_body(body, item.get("fields") or [])
                 body = package_mapping.rewrite_relations_section(body, graph_edges.get(key, []))
                 zf.writestr(
                     f"{pkg}/objects/{key}.md",

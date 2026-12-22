@@ -22,7 +22,7 @@ function workspaceOptions(items) {
   });
 }
 
-export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, locked = false, workspaceProperty, savedScopeValue = '', usingSavedScope = false }) {
+export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, locked = false, workspaceProperty, propertyError, valueError, savedScopeValue = '', optional = false }) {
   const graph = workspaceProperty !== undefined;
   const [items, setItems] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -30,6 +30,7 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
   const [name, setName] = useState('');
   const [scopeValue, setScopeValue] = useState('');
   const [error, setError] = useState('');
+  const [createError, setCreateError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const path = (id) => `/workspaces/${encodeURIComponent(id)}${ontologyId ? `?ontology_id=${encodeURIComponent(ontologyId)}` : ''}`;
@@ -46,6 +47,10 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
   useEffect(() => {
     let live = true;
     setSelected(null);
+    if (graph && creating) {
+      onStatus('creating');
+      return;
+    }
     setError('');
     onStatus(value ? 'loading' : 'missing');
     if (value) {
@@ -63,7 +68,7 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
       );
     }
     return () => { live = false; };
-  }, [value, ontologyId, revision]);
+  }, [value, ontologyId, revision, graph && creating]);
 
   function choose(id) {
     if (id !== value) {
@@ -74,6 +79,7 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
 
   function closeCreate() {
     setCreating(false);
+    setCreateError('');
     setName('');
     setScopeValue('');
   }
@@ -82,7 +88,7 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
     const input = { name: name.trim(), id: scopeValue.trim() };
     const request = requestId('workspace', JSON.stringify(input));
     setBusy(true);
-    setError('');
+    setCreateError('');
     try {
       const item = await api('/workspaces', { ...input, request_id: request.id });
       request.done();
@@ -90,7 +96,7 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
       choose(item.id);
       closeCreate();
     } catch (err) {
-      setError(err.message);
+      setCreateError(err.message);
     } finally {
       setBusy(false);
     }
@@ -100,47 +106,35 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
   const invalidScope = !!scopeValue.trim() && !/^[a-z][a-z0-9_-]{0,63}$/.test(scopeValue.trim());
   const matchingWorkspace = graph && items?.find((item) => item.id === scopeValue.trim());
   const usesSavedValue = !!savedScopeValue && scopeValue.trim() === savedScopeValue;
-  const propertyLabel = workspaceProperty?.trim() || '上方 Workspace 隔离字段';
-  const hint = usingSavedScope
-    ? '已选中此数据源保存的工作空间。查询原范围时可直接继续。'
-    : graph
-      ? '查询已有图数据时，选择与图中隔离值对应的工作空间。没有对应空间时，用原隔离值新建。'
-      : '评测会在所选空间导入并激活知识包版本';
-  return (
-    <div className="source-scope" aria-label="工作空间">
-      <Field label="工作空间" hint={hint}>
-        <select value={value} disabled={busy || locked || !items} onChange={(event) => choose(event.target.value)}>
-          <option value="">请选择本人独占的工作空间</option>
-          {value && !options.some((item) => item.id === value) && <option value={value}>{selected?.name || '已绑定的工作空间'}</option>}
-          {options.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
-      </Field>
-      {error && <Alert tone="red">{error}</Alert>}
-      <div className="actions">
-        {error && <Button disabled={busy} onClick={() => setRevision((old) => old + 1)}>重新检查工作空间</Button>}
-        {!creating && <Button disabled={busy || locked || !items} onClick={() => {
-          setScopeValue(savedScopeValue);
-          setCreating(true);
-        }}>新建工作空间</Button>}
-      </div>
-      {creating && (
-        <>
-          <div className="form-grid">
-            {!matchingWorkspace && <Field label="工作空间名称"><input value={name} maxLength={120} disabled={busy || locked} onChange={(event) => setName(event.target.value)} /></Field>}
+  const rules = '仅列出本人独占的非默认工作空间，不含系统托管的评测空间。';
+  const matchingSaved = items?.some((item) => item.id === savedScopeValue);
+  const newButton = !creating && <Button variant={graph ? 'text' : ''} disabled={busy || locked || !items} onClick={() => {
+    setScopeValue(matchingSaved ? '' : savedScopeValue);
+    setCreating(true);
+  }}>新建工作空间</Button>;
+  const selector = <Field label={graph ? '导入工作空间 *' : optional ? '工作空间（可选）' : '工作空间 *'}
+    error={!creating && valueError}
+    hint={graph ? null : optional ? '使用独立 Mapping 问答时可留空。' : '评测会在所选空间导入并激活知识包版本'}>
+    <select value={value || ''} disabled={busy || locked || !items || (graph && creating)} onChange={(event) => choose(event.target.value)}>
+      <option value="">{graph ? !items ? error ? '工作空间加载失败' : '正在加载工作空间…' : !items.length ? '暂无可用空间，请新建' : '请选择工作空间' : '请选择本人独占的工作空间'}</option>
+      {value && !options.some((item) => item.id === value) && <option value={value}>{selected?.name || (graph ? value : '已绑定的工作空间')}</option>}
+      {options.map((item) => <option key={item.id} value={item.id}>{graph ? item.name : item.label}</option>)}
+    </select>
+  </Field>;
+  const retry = error && <><Alert tone="red">{error}</Alert><Button disabled={busy} onClick={() => setRevision((old) => old + 1)}>重新检查工作空间</Button></>;
+  const createForm = creating && (
+        <div className={graph ? 'import-create' : undefined}>
+          <div className="form-grid" onChange={() => setCreateError('')}>
+            <Field label={graph ? '工作空间名称 *' : '工作空间名称'}><input autoFocus value={matchingWorkspace ? matchingWorkspace.name : name} maxLength={120} disabled={busy || locked || !!matchingWorkspace} onChange={(event) => setName(event.target.value)} /></Field>
             {graph && <Field
               label="工作空间 ID（可选）"
-              hint={
-                <>
-                  {usesSavedValue && '已填入此数据源保存的隔离值。'}
-                  {matchingWorkspace && `此 ID 对应工作空间「${matchingWorkspace.name}」，可直接使用。`}
-                  可自定义 ID，也可清空后由系统自动生成。使用新 ID 后，只会查询 <code>{propertyLabel}</code> 匹配新值的图数据。
-                </>
-              }
+              hint={matchingWorkspace ? '该 ID 已存在，可直接使用对应的工作空间。' : usesSavedValue ? '已填入原隔离值，清空后自动生成 ID。' : '自定义 ID 不能与已有空间重复。'}
               error={invalidScope && '须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线'}
             >
-              <input value={scopeValue} maxLength={64} autoComplete="off" spellCheck={false} disabled={busy || locked} onChange={(event) => setScopeValue(event.target.value)} />
+              <input value={scopeValue} placeholder="留空自动生成" maxLength={64} autoComplete="off" spellCheck={false} disabled={busy || locked} onChange={(event) => setScopeValue(event.target.value)} />
             </Field>}
           </div>
+          {createError && <Alert tone="red">{createError}</Alert>}
           <div className="actions">
             <Button disabled={busy || locked} onClick={closeCreate}>取消新建</Button>
             {matchingWorkspace
@@ -148,10 +142,26 @@ export function WorkspaceBinding({ value, onChange, ontologyId = '', onStatus, l
                   choose(matchingWorkspace.id);
                   closeCreate();
                 }}>使用已有工作空间</Button>
-              : <Button busy={busy} disabled={locked || !name.trim() || invalidScope} onClick={create}>确认创建工作空间</Button>}
+              : <Button variant={graph ? 'primary' : ''} busy={busy} disabled={locked || !name.trim() || invalidScope} onClick={create}>确认创建工作空间</Button>}
           </div>
-        </>
-      )}
-    </div>
+        </div>
   );
+  if (!graph) return <div className="source-scope" aria-label="工作空间">
+    {selector}<p className="help-text">{rules}</p>{retry}<div className="actions">{newButton}</div>{createForm}
+  </div>;
+  return <>
+    <div className="import-workspace">
+      {selector}
+      <div className="import-tools">
+        <button type="button" className="mapping-help" aria-label="可选工作空间范围">?<span role="tooltip">{rules}</span></button>
+        {newButton}
+      </div>
+      {!creating && retry}
+    </div>
+    {createForm}
+    {!creating && !error && !propertyError && value && selected?.id === value &&
+      <div className="import-preview" role="status">
+        <span>导入时写入</span><code>{workspaceProperty.trim()} = <strong>"{value}"</strong></code><span>（工作空间 ID）</span>
+      </div>}
+  </>;
 }

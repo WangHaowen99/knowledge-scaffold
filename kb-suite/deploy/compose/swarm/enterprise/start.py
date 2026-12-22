@@ -254,23 +254,29 @@ def projects(settings, options=None, *, action="status"):
     state = settings / "desktop-https"
     active = state / "compose.https.json"
     if action in {"plan", "up"}:
-        target = desktop_tls.read_endpoint(environment / "enterprise.env")
-        if target and action == "up":
-            config = read_project(cli + app, PLATFORM)
-            ports = config["services"]["user-web"].get("ports", [])
-            if len(ports) != 1 or not ports[0].get("published") or not ports[0].get("target"):
-                raise ValueError("Expected one published enterprise Web port")
-            web = ports[0]
-            desktop_tls.prepare(state, target, port=int(web["target"]),
-                                published=int(web["published"]), bind=web.get("host_ip", ""))
-            app.extend(desktop_tls.compose_files(active))
-        elif target and action == "plan" and active.is_file():
-            app.extend(desktop_tls.compose_files(active))
-        elif not target and action == "up":
+        env_path = environment / "enterprise.env"
+        target = desktop_tls.read_endpoint(env_path)
+        if action == "up" and (internal or target):
+            web = _published_web_port(read_project(cli + app, PLATFORM))
+            if not target:
+                target = desktop_tls.read_endpoint(env_path, default_port=int(web["published"]))
+            if target:
+                desktop_tls.prepare(state, target, port=int(web["target"]),
+                                    published=int(web["published"]), bind=web.get("host_ip", ""))
+        if action == "up" and not target:
             desktop_tls.clear(state)
+        elif active.is_file() and (internal or target):
+            app.extend(desktop_tls.compose_files(active))
     elif active.is_file():
         app.extend(desktop_tls.compose_files(active))
     return cli + app, cli + kb
+
+
+def _published_web_port(config):
+    ports = config["services"]["user-web"].get("ports", [])
+    if len(ports) != 1 or not ports[0].get("published") or not ports[0].get("target"):
+        raise ValueError("Expected one published enterprise Web port")
+    return ports[0]
 
 
 def read_project(command, services):
@@ -408,9 +414,19 @@ def ensure_default(command, config, service, timeout):
 def run_up(project, services, timeout, *, reconcile=False):
     LOG.info("Starting %s", ", ".join(services))
     flags = ["--no-build"] if reconcile else ["--no-recreate"]
+    if os.getenv('KBS_OFFLINE_BUNDLE'):
+        flags.extend(['--pull', 'never'])
     run(  # NOSONAR(S4721) Compose argv with predefined services and an integer timeout
         *project, "up", "-d", *flags, "--wait", "--wait-timeout", str(timeout), *services,
     )
+
+
+def seed_plugins(app):
+    script = ('set -eu; base=/home/app/.jiuwenswarm/profile/application_plugins; '
+              'if [ ! -e "$base/kb-manager" ]; then python /opt/enterprise-migrate-plugins.py; fi; '
+              'python /opt/enterprise-migrate-plugins.py --check-only --source "$base"')
+    for service in ('agentserver', 'gateway'):
+        run(*app, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', 'sh', service, '-c', script)
 
 
 def stores_for(selected):
@@ -576,6 +592,8 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         provision.initialize_knowledge(kb, settings, model, run_up, timeout)
     run_up(kb, stores, timeout, reconcile=bool(backends))
     run_up(kb, ENGINES, timeout, reconcile=bool(backends))
+    if settings is not None:
+        seed_plugins(app)
     if (desktop or desktop_cleared) and "desktop-https" not in services:
         desktop_tls.stop_gateway(docker_path(), app, project=platform["name"], runner=run)
     run_up(app, PLATFORM[6:], timeout, reconcile=bool(backends))
@@ -701,7 +719,8 @@ def main():
             if state["project"] != project:
                 raise ValueError("Use the original SkillHub project")
             command, environment = skillhub.stack(sys.modules[__name__], directory, project,
-                                                   state["port"], state["origin"])
+                                                   state["port"], state["origin"], state.get("user_origin", ""),
+                                                   state.get("site", ""), state.get("bind", ""))
             groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
         start(app, kb, plan_only=action == "plan", backends=backends, config_dir=settings,

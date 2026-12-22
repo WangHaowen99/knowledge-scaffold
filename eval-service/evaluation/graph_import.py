@@ -13,6 +13,7 @@ import time
 
 from .core import Failure, canonical, digest
 from .data_sources import identifier, graph_keys
+from .source_config import graph_read_filter
 from .mapping_rules import valid_relation_type
 from .field_types import TYPE_RULE_VERSION, convert_value, field_kind
 from .declared_types import parse_declared_type
@@ -129,8 +130,33 @@ def graph_scope(connection):
     return {key: connection[key] for key in ('workspace_property', 'workspace_value', 'ontology_property', 'ontology_value')}
 
 
+def graph_database(connection):
+    return str(connection.get('database') or '').strip() or 'neo4j'
+
+
 def scope_target(connection):
-    return digest([connection.get('uri'), connection.get('database', 'neo4j'), graph_scope(connection)])
+    return digest([connection.get('uri'), graph_database(connection), graph_scope(connection)])
+
+
+def nullable_empty_fields(mapping, converted):
+    empty = {}
+    for label, records in converted.items():
+        obj = mapping['objects'][label]
+        fields = []
+        for key, rule in obj.get('fields', {}).items():
+            if not records or key in obj['primary_key'] or rule.get('required'):
+                continue
+            if all(record.get(key, False) is None for record in records):
+                fields.append(key)
+        if fields:
+            empty[label] = fields
+    return empty
+
+
+def import_field_receipt(mapping, converted):
+    empty = nullable_empty_fields(mapping, converted)
+    return dict(mapping_digest=digest(mapping), empty_fields=sorted(
+        digest([label, key]) for label, fields in empty.items() for key in fields))
 
 
 def predicate(alias, scope):
@@ -248,7 +274,7 @@ class GraphImports:
         try:
             with GraphDatabase.driver(connection['uri'], auth=(connection.get('username', ''), connection.get('password', '')),
                                       connection_timeout=10) as driver:
-                with driver.session(database=connection.get('database', 'neo4j'), default_access_mode=READ_ACCESS) as session:
+                with driver.session(database=graph_database(connection), default_access_mode=READ_ACCESS) as session:
                     with session.begin_transaction(timeout=30) as tx:
                         counts = snapshot(tx, scope)
                         marker = tx.run('MATCH (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) '
@@ -270,27 +296,18 @@ class GraphImports:
         return {key: record[key] for key in public} | {'scope': scope}
 
     def existing_nodes(self, source, ontology_id):
-        """Nodes already in a read-only graph source's scope; None when the source does not name both scope fields.
-
-        Solver validation of such a source reads only data that is already there, so an empty scope cannot pass.
-        """
+        """Count the nodes visible under the same read filters as Mapping discovery."""
         from neo4j import GraphDatabase, READ_ACCESS
         from neo4j.exceptions import DriverError, Neo4jError
         connection = self.store.decrypt(source['connection']) if source.get('connection') else {}
-        if not isinstance(connection, dict) or not connection.get('ontology_property'):
-            return None
-        connection = {**connection, 'ontology_value': ontology_id}
-        try:
-            scope = graph_scope(connection)
-        except Failure:
-            return None
+        condition, params = graph_read_filter(connection, ontology_id)
         auth = (connection.get('username', ''), connection.get('password', ''))
         try:
             with GraphDatabase.driver(connection.get('uri', ''), auth=auth, connection_timeout=10) as driver:
-                with driver.session(database=connection.get('database', 'neo4j'), default_access_mode=READ_ACCESS) as session:
+                with driver.session(database=graph_database(connection), default_access_mode=READ_ACCESS) as session:
                     with session.begin_transaction(timeout=30) as tx:
-                        query = 'MATCH (n) WHERE ' + predicate('n', scope) + ' RETURN count(n) AS total'
-                        return tx.run(query, **parameters(scope)).single()['total']
+                        query = 'MATCH (node) WHERE ' + condition + ' RETURN count(node) AS total'
+                        return tx.run(query, **params).single()['total']
         except (DriverError, Neo4jError, OSError) as exc:
             raise Failure('graph_check_unavailable', '无法检查图中已有数据，请检查图库连接与读取权限后重试', 503, 'data_import') from exc
 
@@ -330,7 +347,7 @@ class GraphImports:
         try:
             with GraphDatabase.driver(connection['uri'], auth=(connection.get('username', ''), connection.get('password', '')),
                                       connection_timeout=10) as driver:
-                with driver.session(database=connection.get('database', 'neo4j'), default_access_mode=READ_ACCESS) as session:
+                with driver.session(database=graph_database(connection), default_access_mode=READ_ACCESS) as session:
                     with session.begin_transaction(timeout=30) as tx:
                         marker = tx.run('MATCH (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) '
                                         'RETURN m.run_id AS run_id, m.type_rule_version AS type_rule_version',
@@ -350,7 +367,9 @@ class GraphImports:
         consent = source.get('graph_confirmation')
         if not consent or consent['fingerprint'] != self.fingerprint(source, connection):
             raise Failure('graph_check_required', '本轮缺少有效的图数据范围确认，请重新创建评测并确认', 409, 'data_import')
-        objects, edges = self.plan(scope, tables, mapping, relations)
+        converted = self.converted_rows(tables, mapping, relations, scope)
+        objects, edges = self._statements(scope, mapping, relations, converted)
+        field_receipt = import_field_receipt(mapping, converted)
         target = scope_target(connection)
         import_fingerprint = import_identity(connection, tables, mapping, relations)
         params = parameters(scope)
@@ -358,7 +377,7 @@ class GraphImports:
             with self.guard:
                 with GraphDatabase.driver(connection['uri'], auth=(connection.get('username', ''), connection.get('password', '')),
                                           connection_timeout=10) as driver:
-                    with driver.session(database=connection.get('database', 'neo4j')) as session:
+                    with driver.session(database=graph_database(connection)) as session:
                         with session.begin_transaction(timeout=120) as tx:
                             marker = tx.run('MATCH (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) '
                                             'RETURN m.run_id AS run_id, m.import_fingerprint AS fingerprint', target=target).single()
@@ -370,8 +389,9 @@ class GraphImports:
                                 if not receipt_matches or not unchanged_since(current, consent):
                                     raise Failure('graph_scope_changed', '图数据在确认后发生变化，请重新创建评测并确认；本次未修改数据', 409, 'data_import')
                                 # The run takes over the receipt, so its later checks see the data as its own.
-                                tx.run('MATCH (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) SET m.run_id=$run_id',
-                                       target=target, run_id=run_id).consume()
+                                tx.run('MATCH (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) SET m.run_id=$run_id, '
+                                       'm.mapping_digest=$mapping_digest, m.empty_import_fields=$empty_fields',
+                                       target=target, run_id=run_id, **field_receipt).consume()
                                 tx.commit()
                                 return
                             if current['snapshot'] != consent['snapshot'] or current['boundary_relationship_count']:
@@ -395,9 +415,11 @@ class GraphImports:
                                 tx.run(statement, **params).consume()
                             tx.run('MERGE (m:`' + RECEIPT_LABEL + '` {scope_fingerprint:$target}) '
                                    'SET m.run_id=$run_id, m.import_fingerprint=$fingerprint, m.data_fingerprint=$data_fingerprint, '
-                                   'm.type_rule_version=$type_rule_version',
+                                   'm.type_rule_version=$type_rule_version, m.mapping_digest=$mapping_digest, '
+                                   'm.empty_import_fields=$empty_fields',
                                    target=target, run_id=run_id, fingerprint=import_fingerprint,
-                                   data_fingerprint=data_identity(tables), type_rule_version=TYPE_RULE_VERSION).consume()
+                                   data_fingerprint=data_identity(tables), type_rule_version=TYPE_RULE_VERSION,
+                                   **field_receipt).consume()
                             tx.commit()
                         self.record_snapshot(session, scope, target, run_id, import_fingerprint)
         except (DriverError, Neo4jError, OSError) as exc:
@@ -480,6 +502,10 @@ class GraphImports:
     @staticmethod
     def plan(scope, tables, mapping, relations):
         converted = GraphImports.converted_rows(tables, mapping, relations, scope)
+        return GraphImports._statements(scope, mapping, relations, converted)
+
+    @staticmethod
+    def _statements(scope, mapping, relations, converted):
         objects, edges = [], []
         workspace_prop = scope.get('workspace_property', '')
         ontology_prop = scope.get('ontology_property', '')

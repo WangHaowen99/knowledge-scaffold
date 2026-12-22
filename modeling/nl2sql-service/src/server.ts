@@ -7,6 +7,7 @@ const MAX_ROWS = 200;
 export interface Nl2SqlRuntime {
   token?: string;
   defaultScene: string;
+  readSchema?(scene: string): Promise<{ name: string; columns: { name: string; type: string }[] }[]>;
   generateSql(question: string, scene: string): Promise<string>;
   runSelect(sql: string, scene: string): Promise<{ rows: unknown[]; sql: string }>;
 }
@@ -75,7 +76,7 @@ export function createNl2SqlServer(runtime: Nl2SqlRuntime): Server {
       res.end(JSON.stringify(payload));
     };
     if (path === '/health') return send(200, { status: 'ok' });
-    if (req.method !== 'POST' || !['/api/v1/query', '/api/v1/sql'].includes(path)) {
+    if (req.method !== 'POST' || !['/api/v1/query', '/api/v1/sql', '/api/v1/schema'].includes(path)) {
       return send(404, { detail: `未实现 ${req.method} ${path}` });
     }
     if (runtime.token && req.headers.authorization !== `Bearer ${runtime.token}`) {
@@ -87,6 +88,19 @@ export function createNl2SqlServer(runtime: Nl2SqlRuntime): Server {
       body = await readJson(req);
     } catch {
       return send(400, { detail: '请求体不是合法 JSON' });
+    }
+    if (path === '/api/v1/schema') {
+      if (typeof body?.scene !== 'string' || !validScene(body.scene)) return send(422, { code: 'invalid_scene' });
+      if (!runtime.readSchema) return send(501, { code: 'capability_missing' });
+      try {
+        const tables = await runtime.readSchema(body.scene);
+        if (tables.length > 500 || tables.some(table => table.columns.length > 256)) {
+          return send(413, { code: 'schema_too_large' });
+        }
+        return send(200, { tables });
+      } catch {
+        return send(503, { code: 'schema_unavailable' });
+      }
     }
     const scene = String(body.scene || runtime.defaultScene);
     if (!validScene(scene)) return send(200, { success: false, error: `scene 非法：${scene}` });
@@ -130,31 +144,38 @@ function productionRuntime(): Nl2SqlRuntime {
   };
   const schemaCache = new Map<string, { at: number; text: string; tableNames: string[] }>();
 
+  const readSchema = async (scene: string) => {
+    const db = await pool();
+    const [columns] = await db.query(
+      `SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLUMN_TYPE AS ct
+       FROM information_schema.columns WHERE table_schema = ?
+       ORDER BY TABLE_NAME, ORDINAL_POSITION`, [scene]) as any;
+    const byTable = new Map<string, {name: string; type: string}[]>();
+    for (const row of columns) {
+      if (!byTable.has(row.t)) byTable.set(row.t, []);
+      byTable.get(row.t)!.push({name: row.c, type: row.ct});
+    }
+    return Array.from(byTable, ([name, columns]) => ({name, columns}));
+  };
+
   const schemaInfo = async (scene: string): Promise<{ text: string; tableNames: string[] }> => {
     const cached = schemaCache.get(scene);
     if (cached && Date.now() - cached.at < 60_000) {
       return { text: cached.text, tableNames: cached.tableNames };
     }
     const db = await pool();
-    const [columns] = await db.query(
-      `SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLUMN_TYPE AS ct
-       FROM information_schema.columns WHERE table_schema = ?
-       ORDER BY TABLE_NAME, ORDINAL_POSITION`, [scene]) as any;
-    const byTable = new Map<string, string[]>();
-    for (const row of columns) {
-      if (!byTable.has(row.t)) byTable.set(row.t, []);
-      byTable.get(row.t)!.push(`${row.c}:${row.ct}`);
-    }
-    if (!byTable.size) throw new Error(`scene（数据库）不存在或为空：${scene}`);
+    const tables = await readSchema(scene);
+    if (!tables.length) throw new Error(`scene（数据库）不存在或为空：${scene}`);
     const parts: string[] = [];
-    for (const [table, fields] of byTable) {
+    for (const {name: table, columns} of tables) {
+      const fields = columns.map(column => `${column.name}:${column.type}`);
       parts.push(`${table}(${fields.join(', ')})`);
       const safeTable = table.replace(/`/g, '');
       const [rows] = await db.query(`SELECT * FROM \`${scene}\`.\`${safeTable}\` LIMIT 2`) as any;
       if (rows.length) parts.push(`  样例: ${JSON.stringify(rows).slice(0, 500)}`);
     }
     const text = parts.join('\n').slice(0, 60_000);
-    const tableNames = [...byTable.keys()];
+    const tableNames = tables.map(table => table.name);
     schemaCache.set(scene, { at: Date.now(), text, tableNames });
     return { text, tableNames };
   };
@@ -189,7 +210,7 @@ function productionRuntime(): Nl2SqlRuntime {
   const runSelect = async (sql: string, scene: string): Promise<{ rows: unknown[]; sql: string }> => {
     const limited = await prepareNl2SqlSelect(
       sql,
-      async () => (await schemaInfo(scene)).tableNames,
+      async () => (await readSchema(scene)).map(table => table.name),
     );
     const db = await pool();
     const connection = await db.getConnection();
@@ -205,6 +226,7 @@ function productionRuntime(): Nl2SqlRuntime {
   return {
     token: process.env.NL2SQL_TOKEN ?? '',
     defaultScene: process.env.NL2SQL_DEFAULT_SCENE ?? 'default',
+    readSchema,
     generateSql,
     runSelect,
   };

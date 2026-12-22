@@ -49,36 +49,11 @@ def render_findings(src: ReleaseSource) -> list[dict]:
 
 
 def _binding_gate(issues: list[dict], objects: dict | None = None) -> dict:
-    blocking = [item for item in issues if item["blocking"]]
-    warnings = [item for item in issues if not item["blocking"]]
-    # 没绑表、也没声明不落库的对象（数据问答查不到它们）：不挡发布，但不能说成「都已绑定」
-    unbound = [key for key, item in (objects or {}).items() if not item["table"] and not item.get("declared_none")]
-    findings = [
-        {
-            "code": item["kind"],
-            "level": "error" if item["blocking"] else "warning",
-            "message": item["message"],
-            "target": {
-                "kind": "object", "id": f"object:{item['object']}",
-                "key": item["object"], "name": item["object"],
-            },
-            "path": f"ontology/object/{item['object']}.md",
-        }
-        for item in issues
-    ]
-    if blocking:
-        status, summary = "fail", f"{len(blocking)} 个对象和数据表对不上"
-    elif warnings:
-        status, summary = "warn", f"{len(warnings)} 个对象的来源表无从核对，暂不绑定"
-    elif unbound:
-        status, summary = "warn", f"{len(unbound)} 个对象没有绑定数据表，数据问答查不到它们"
-    else:
-        status, summary = "pass", "对象都已绑定数据表或声明不落库"
-    return {
-        "id": "data_binding", "order": 1, "title": "数据绑定", "source": _PLATFORM,
-        "status": status, "summary": summary, "blocking": bool(blocking), "degradable": True,
-        "findings": findings, "action": None,
-    }
+    return {"id": "data_binding", "order": 1, "title": "数据绑定提示", "source": _PLATFORM,
+            "status": "warn" if issues else "pass", "summary": "物理映射由评测端独立生成",
+            "blocking": False, "degradable": False, "findings": [
+                {"code": item["kind"], "message": item["message"], "level": "warning"} for item in issues
+            ], "action": None}
 
 
 def _solver_gate(solver: dict) -> dict | None:

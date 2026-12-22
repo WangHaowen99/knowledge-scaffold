@@ -24,6 +24,7 @@ consumer/frontend/output/
 .claude/
 *.z*
 *.zip
+!/modeling/onto-modeling/assets/construction-plugin-dev-base.zip
 !/plugin-packages/*/*.zip
 pkg/
 .vscode/

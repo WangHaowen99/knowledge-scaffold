@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { allPages, api, requestId } from './api.js';
+import { allPages, api } from './api.js';
 import {
   ACTIVE,
   ASSERTION_TITLES,
@@ -21,6 +21,7 @@ import {
   queueMessage,
   resultCounts,
   runStartTime,
+  runMappingInfo,
   scoreText,
   shortId,
 } from './domain.js';
@@ -76,7 +77,6 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     [search, setSearch] = useViewState('search', ''),
     [limit, setLimit] = useViewState('limit', 20),
     [selected, setSelected] = useState(null),
-    [publish, setPublish] = useState(false),
     [copyMessage, setCopyMessage] = useState(''),
     [historyTotal, setHistoryTotal] = useState(null);
   const generation = useRef(0),
@@ -171,6 +171,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     );
   const phaseIndex = run.phase === 'finished' ? 4 : PHASES.findIndex(([key]) => key === run.phase);
   const solver = isSolverRun(run);
+  const mappingInfo = runMappingInfo(run);
   const current = cases.find((c) => RUNNING_CASE.includes(c.status));
   const versions = packageVersions(run),
     start = runStartTime(run),
@@ -196,7 +197,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     );
   if (run.delivery?.history?.cases || run.delivery?.history?.items)
     next.push([`仍有历史问题 ${run.delivery.history.cases} 条、建议 ${run.delivery.history.items} 条`, '查看历史交付内容', () => setTab('delivery')]);
-  if (done)
+  if (done && run.execution_kind !== 'mcp')
     next.push([
       `建模已发布 ${run.optimization.result?.version || '新版本'}`,
       '在新版本再次评测',
@@ -226,7 +227,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                 {run.status === 'waiting_auth' ? '授权并继续' : '恢复并继续'}
               </Button>
             ) : (
-              ENDED.has(run.status) && (
+              run.execution_kind !== 'mcp' && ENDED.has(run.status) && (
                 <Button variant="primary" icon="refresh" onClick={() => navigate(`/new?from=${id}`)}>
                   再次评测
                 </Button>
@@ -237,16 +238,10 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                 <Icon name="copy" />
                 复制详情链接
               </button>
-              {ENDED.has(run.status) && !recoverable && (
+              {run.execution_kind !== 'mcp' && ENDED.has(run.status) && !recoverable && (
                 <button onClick={() => navigate(`/new?from=${id}`)}>
                   <Icon name="refresh" />
                   再次评测
-                </button>
-              )}
-              {run.mapping && (
-                <button onClick={() => setPublish(true)}>
-                  <Icon name="box" />
-                  发布派生版本
                 </button>
               )}
               {!ACTIVE.has(run.status) && (
@@ -271,6 +266,9 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           .join(' · ')}
       </Heading>
       {copyMessage && <Alert>{copyMessage}</Alert>}
+      {run.mapping_snapshot && <Alert title="本轮 Mapping">
+        {[mappingInfo.name, mappingInfo.version].filter(Boolean).join(' · ')}
+      </Alert>}
       {syncError && (
         <Alert
           tone="amber"
@@ -582,6 +580,12 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
             <dd>{run.data_source_name || '不使用数据源'}</dd>
             <dt>数据源修订</dt>
             <dd>{summary.inputs?.data_source_revision || '—'}</dd>
+            {!solver && <>
+              <dt>Mapping 名称</dt><dd>{mappingInfo.name}</dd>
+              {mappingInfo.version && <><dt>Mapping 版本</dt><dd>{mappingInfo.version}</dd></>}
+              {run.mapping_snapshot?.mapping_id && <><dt>Mapping 标识</dt><dd><code>{run.mapping_snapshot.mapping_id}</code></dd></>}
+              {run.mapping && run.mapping_snapshot?.effective_digest && <><dt>Mapping 摘要</dt><dd><code>{run.mapping_snapshot.effective_digest}</code></dd></>}
+            </>}
             <dt>工作空间</dt>
             <dd>
               {run.workspace
@@ -619,7 +623,6 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           }}
         />
       )}
-      {publish && <Publication run={run} onClose={() => setPublish(false)} />}
     </>
   );
 }
@@ -914,65 +917,6 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
           </>
         )
       )}
-    </Modal>
-  );
-}
-
-function Publication({ run, onClose }) {
-  const { busy, error, act } = useAction(),
-    [receipt, setReceipt] = useState(null),
-    // A derived release is built on the release the user chose, not on the evaluation snapshot.
-    { base, baseId } = packageVersions(run);
-  async function publish() {
-    const key = requestId('publish', run.preparation_id);
-    const result = await api('/package-publications', {
-      preparation_id: run.preparation_id,
-      request_id: key.id,
-    });
-    key.done();
-    setReceipt(result);
-  }
-  return (
-    <Modal
-      title="发布派生知识包版本"
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-      footer={
-        receipt ? (
-          <Button onClick={onClose}>完成</Button>
-        ) : (
-          <>
-            <Button disabled={busy} onClick={onClose}>
-              取消
-            </Button>
-            <Button busy={busy} variant="primary" onClick={() => act(publish)}>
-              确认发布
-            </Button>
-          </>
-        )
-      }
-    >
-      <dl className="snapshot">
-        <dt>知识包</dt>
-        <dd>{packageName(run)}</dd>
-        <dt>来源版本</dt>
-        <dd>{base || baseId || '—'}</dd>
-        <dt>准备结果</dt>
-        <dd>{run.preparation_id}</dd>
-      </dl>
-      {receipt ? (
-        <Alert tone="green" title={`发布成功 · ${receipt.version}`}>
-          Hub 正式版本回执：{receipt.release_id}
-          <br />
-          <code>{receipt.package_digest}</code>
-        </Alert>
-      ) : (
-        <Alert tone="amber" title="确认创建 Hub 新版本">
-          发布当前准备结果中的映射派生副本，不自动激活，不修改历史快照。
-        </Alert>
-      )}
-      {error && <Alert tone="red">{error}。输入已保留，重试沿用同一发布请求。</Alert>}
     </Modal>
   );
 }

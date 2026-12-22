@@ -103,13 +103,16 @@ try {
     Move-Item -LiteralPath $backend -Destination $runtimeDir
 
     $targets = if ($Target -eq 'all') { 'nsis', 'portable' } else { $Target }
-    $builderTarget = if ($targets -contains 'nsis') { 'nsis' } else { 'dir' }
-    $builderArgs = @('--win', $builderTarget, '--x64', '--publish', 'never')
     $outputDir = Join-Path $buildDir 'output'
-    if ($Target -ne 'dir') {
-        $builderArgs += "--config.directories.output=$outputDir"
+    if ($targets -contains 'nsis') {
+        & node.exe .\scripts\build-setup.cjs $outputDir
+    } else {
+        $builderArgs = @('--win', 'dir', '--x64', '--publish', 'never')
+        if ($Target -ne 'dir') {
+            $builderArgs += "--config.directories.output=$outputDir"
+        }
+        & .\node_modules\.bin\electron-builder.cmd @builderArgs
     }
-    & .\node_modules\.bin\electron-builder.cmd @builderArgs
     if ($LASTEXITCODE -ne 0) { throw "Electron Builder exited with code $LASTEXITCODE." }
     if ($Target -eq 'dir') { return }
     if ($targets -contains 'portable') {

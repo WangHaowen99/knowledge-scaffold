@@ -183,7 +183,7 @@ export default function PublishPage() {
   const [checking, setChecking] = useState(false);
   const [records, setRecords] = useState(null);
   const [publishing, setPublishing] = useState(false);
-  const [publishDialog, setPublishDialog] = useState(null); // { degrade: boolean } | null
+  const [publishDialog, setPublishDialog] = useState(false);
   const [ack, setAck] = useState(false); // 我已了解，发布后需完成求解验证
   const [releasesTick, setReleasesTick] = useState(0);
   const [solverNotice, setSolverNotice] = useState(null); // 求解包发布后待验证：develop 成功提示里的「去评测」
@@ -259,19 +259,17 @@ export default function PublishPage() {
     ackNeeded ? gates.filter((g) => g.id === 'solver_contract' && g.status === 'pass') : [],
   );
 
-  const publish = async (degrade = false, summaryPayload = {}) => {
+  const publish = async (summaryPayload = {}) => {
     setPublishing(true);
     try {
       const acknowledged = ackNeeded && ack;
       const r = await api.publishRelease(pid, {
         commit: check?.commit,
-        ...(degrade ? { degrade: true } : {}),
         ...(acknowledged ? { solver_unverified_acknowledged: true } : {}),
         ...summaryPayload,
       });
-      setPublishDialog(null);
-      // 是否降级以发布记录为准：带了 degrade、但发布时已没有对不上的对象，记录就是正常发布
-      const done = publishedText(r, { degrade: Boolean(r.gates?.degraded), acknowledged });
+      setPublishDialog(false);
+      const done = publishedText(r, { acknowledged });
       const aiSuffix = summaryPayload?.summary_mode === 'ai' ? '，AI 变更摘要后台生成中' : '';
       toast(`${done.text}${aiSuffix}`, done.tone === 'warning' ? 'alert' : 'upload');
       notifyPackagePublished(pid);
@@ -347,7 +345,7 @@ export default function PublishPage() {
           onPickVersion={(c) => setCommit(c === head?.commit ? null : c)}
           proceed={proceed}
           publishing={publishing}
-          onPublish={() => setPublishDialog({ degrade: proceed.degrade })}
+          onPublish={() => setPublishDialog(true)}
           menu={menu}
           solverNotice={solverNotice}
           onEvaluate={() => { ev.evaluate(solverNotice.release, 'solver'); setSolverNotice(null); }}
@@ -383,12 +381,11 @@ export default function PublishPage() {
         initialVersion={compareFor?.version || ''} onClose={() => setCompareFor(null)} />
       <ManifestDrawer rec={manifestFor} onClose={() => setManifestFor(null)} onDownload={download} />
       <PublishSummaryDialog
-        open={!!publishDialog}
+        open={publishDialog}
         versionLabel={selected?.version_label || meta?.version_label || ''}
-        degrade={Boolean(publishDialog?.degrade)}
         busy={publishing}
-        onClose={() => setPublishDialog(null)}
-        onConfirm={(summaryPayload) => publish(Boolean(publishDialog?.degrade), summaryPayload)}
+        onClose={() => setPublishDialog(false)}
+        onConfirm={publish}
       />
       {flywheel.dialog}
       {missingOpen && check ? (

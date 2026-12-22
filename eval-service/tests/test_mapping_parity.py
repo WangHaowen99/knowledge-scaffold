@@ -32,6 +32,7 @@ def modeling():
     metamodel_spec = importlib.util.spec_from_file_location('modeling_onto_metamodel', METAMODEL)
     onto_metamodel = importlib.util.module_from_spec(metamodel_spec)
     modules = {name: _package(name) for name in ('modeling_app', 'modeling_app.services', 'modeling_app.kernel')}
+    modules['modeling_app.services'].__path__ = [str(MODELING.parent)]
     modules['modeling_onto_metamodel'] = onto_metamodel  # its dataclasses look the module up while loading
     modules['modeling_app.services.material_detect'] = types.ModuleType('modeling_app.services.material_detect')
     kernel_metamodel = types.ModuleType('modeling_app.kernel.metamodel')

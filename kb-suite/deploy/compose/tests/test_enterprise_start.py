@@ -262,6 +262,30 @@ def test_native_projects_do_not_need_external_deploy_directory(fresh, monkeypatc
     assert not (fresh / "enterprise/deploy").exists()
 
 
+def test_builtin_auto_tls_does_not_need_a_deployment_address(fresh, monkeypatch):
+    for key in ("IDENTITY_DESKTOP_SERVER_ORIGIN", "ENTERPRISE_TLS_MODE", "ENT_WEB_PORT", "ENT_WEB_BIND"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(launcher, "compose_command", lambda: ["docker", "compose"])
+    web = {"ports": [{"published": "15199", "target": 5173, "host_ip": "127.0.0.1"}]}
+    monkeypatch.setattr(launcher, "read_project", lambda *_: {"services": {"user-web": web}})
+    original = (fresh / "enterprise/enterprise.env").read_bytes()
+    with patch("socket.getaddrinfo", side_effect=AssertionError), patch("socket.create_connection", side_effect=AssertionError):
+        launcher.projects(fresh, action="plan")
+        assert not (fresh / "desktop-https").exists()
+        app, _ = launcher.projects(fresh, action="up")
+    assert (fresh / "enterprise/enterprise.env").read_bytes() == original
+    services = json.loads(Path(app[-1]).read_text())["services"]
+    identity = services["identity"]["environment"]
+    assert not identity["IDENTITY_DESKTOP_SERVER_ORIGIN"]
+    assert identity["IDENTITY_DESKTOP_HTTPS_PORT"] == "15199"
+    assert identity["IDENTITY_DESKTOP_CA_DER"]
+    assert services["desktop-https"]["ports"] == [
+        {"target": 8443, "published": "15199", "host_ip": "127.0.0.1"},
+    ]
+    assert launcher.frontend_url({"services": services}, "user-web") == "http://127.0.0.1:15199"
+    assert launcher.projects(fresh, action="plan")[0][-1] == app[-1]
+
+
 def test_missing_generated_da_spec_and_management_image_are_built(setup, monkeypatch, tmp_path, capsys):
     app, kb, _ = setup
     missing = tmp_path / "generated.json"

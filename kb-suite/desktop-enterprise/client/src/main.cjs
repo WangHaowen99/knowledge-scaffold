@@ -13,9 +13,16 @@ const { createSidecarProxy } = require('./sidecar.cjs');
 const { createLocalSwarmManager, detectLocalSwarmExe, findBundledLocalSwarm } = require('./localSwarm.cjs');
 const { redeemDesktopKey, signInWithPassword } = require('./desktopLogin.cjs');
 const { restoreTrust } = require('./desktopTls.cjs');
+const { configureChromiumNetworking, hardenSession } = require('./networkIsolation.cjs');
+
+configureChromiumNetworking(app.commandLine);
+if (process.platform === 'win32' && app.isPackaged) {
+  // Match the AppUserModelID of the shortcuts installed by electron-builder.
+  app.setAppUserModelId('com.openjiuwen.workswarm.enterprise.desktop');
+}
 
 const DEFAULT_CONFIG = {
-  enterpriseUrl: process.env.WORKSWARM_ENTERPRISE_URL || 'http://127.0.0.1:5299',
+  enterpriseUrl: process.env.WORKSWARM_ENTERPRISE_URL || '',
   mode: process.env.WORKSWARM_DESKTOP_MODE || 'enterprise', // 'enterprise' | 'hybrid'
   prestartLocalAgent: true,
   localSwarmExe: process.env.WORKSWARM_LOCAL_EXE || '',
@@ -27,7 +34,8 @@ let panel = null;
 let tray = null;
 let quitting = false;
 let sidecar = null;
-let sidecarPort = DEFAULT_CONFIG.sidecarPort;
+let sidecarPort = 0;
+let sidecarStartPromise = null;
 let runtime = null;
 let loginInProgress = false;
 let signingOut = false;
@@ -59,6 +67,10 @@ function saveConfig(next) {
 }
 
 function resolveIcon() {
+  if (app.isPackaged && process.platform === 'win32') {
+    // Windows loads ICO files by path, outside the Electron archive.
+    return path.join(process.resourcesPath, 'logo.ico');
+  }
   const candidates = [
     path.join(__dirname, '..', 'assets', 'logo.ico'),
     path.join(__dirname, '..', 'assets', 'logo.png'),
@@ -70,7 +82,36 @@ function resolveIcon() {
 }
 
 function entryUrl() {
-  return `http://127.0.0.1:${sidecarPort}`;
+  return sidecarPort ? `http://127.0.0.1:${sidecarPort}` : '';
+}
+
+async function ensureSidecarStarted(preferredPort) {
+  if (sidecarPort) return sidecarPort;
+  if (sidecarStartPromise) return sidecarStartPromise;
+  const targetPort = preferredPort || loadConfig().sidecarPort || DEFAULT_CONFIG.sidecarPort;
+  sidecarStartPromise = (async () => {
+    try {
+      sidecarPort = await sidecar.start(targetPort);
+    } catch {
+      sidecarPort = await sidecar.start(0);
+    }
+    return sidecarPort;
+  })();
+  try {
+    return await sidecarStartPromise;
+  } finally {
+    sidecarStartPromise = null;
+  }
+}
+
+async function stopSidecarListener() {
+  if (sidecarStartPromise) {
+    try { await sidecarStartPromise; } catch {}
+  }
+  sidecarPort = 0;
+  if (sidecar && sidecar.server.listening) {
+    await sidecar.stop();
+  }
 }
 
 function chooseExecutionMode() {
@@ -187,7 +228,7 @@ async function returnToLogin(ask = false) {
       web.navigationHistory.clear();
     } finally {
       // Clear the whole desktop partition even if opening the login page fails.
-      await Promise.all([runtime.reset(), web.session.clearStorageData({
+      await Promise.all([runtime.reset(), stopSidecarListener(), web.session.clearStorageData({
         storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'],
       })]);
     }
@@ -277,14 +318,9 @@ async function createMainWindow() {
     },
     onAccountCleared: () => { void runtime?.reset(); },
   });
-  try {
-    sidecarPort = await sidecar.start(cfg.sidecarPort || 18999);
-  } catch {
-    sidecarPort = await sidecar.start(0);
-  }
-
   runtime = createDesktopRuntime({
-    sidecar, sidecarPort,
+    sidecar,
+    get sidecarPort() { return sidecarPort; },
     createManager: (profile) => createLocalSwarmManager({
       dataDir: path.join(app.getPath('userData'), 'local-agents', profile),
     }),
@@ -308,6 +344,7 @@ async function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       devTools: false,
+      spellcheck: false,
       partition: desktopPartition,
     },
   });
@@ -321,16 +358,19 @@ async function createMainWindow() {
   // Keep external links opening in the system browser, same-origin links inside Electron
   const restrictNavigation = (web) => {
     web.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith(entryUrl() + '/')) {
+      const origin = entryUrl();
+      if (origin && url.startsWith(origin + '/')) {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
+            icon: resolveIcon(),
             webPreferences: {
               preload: path.join(__dirname, 'mainPreload.cjs'),
               contextIsolation: true,
               nodeIntegration: false,
               sandbox: true,
               devTools: false,
+              spellcheck: false,
               partition: desktopPartition,
             },
           },
@@ -342,12 +382,13 @@ async function createMainWindow() {
       return { action: 'deny' };
     });
     web.on('will-navigate', (event, url) => {
-      if (url === entryUrl() + '/__sidecar/return-to-login') {
+      const origin = entryUrl();
+      if (origin && url === origin + '/__sidecar/return-to-login') {
         event.preventDefault();
         void returnToLogin(true);
         return;
       }
-      if (!url.startsWith(entryUrl() + '/') && url !== loginUrl) event.preventDefault();
+      if ((!origin || !url.startsWith(origin + '/')) && url !== loginUrl) event.preventDefault();
     });
     web.on('did-create-window', (child) => {
       restrictNavigation(child.webContents);
@@ -355,7 +396,8 @@ async function createMainWindow() {
   };
   restrictNavigation(mainWindow.webContents);
   const onNavigation = (_event, url) => {
-    if (!url.startsWith(entryUrl() + '/auth') || !/^\/auth(?:\/|$)/.test(new URL(url).pathname)) return;
+    const origin = entryUrl();
+    if (!origin || !url.startsWith(origin + '/auth') || !/^\/auth(?:\/|$)/.test(new URL(url).pathname)) return;
     void returnToLogin();
   };
   mainWindow.webContents.on('did-navigate', onNavigation);
@@ -400,6 +442,8 @@ async function openWorkspace(cfg, navigation) {
   panel.loading(cfg.mode === 'hybrid' ? '正在启动本地主 Agent' : '正在连接企业工作台',
     cfg.mode === 'hybrid' ? '首次启动可能需要一点时间' : '正在准备云端工作空间', true);
   if (quitting) return;
+  await ensureSidecarStarted(cfg.sidecarPort);
+  if (quitting) return;
   const result = await runtime.configure(cfg);
   if (quitting || loadConfig().desktopProfile !== cfg.desktopProfile) return;
   if (cfg.mode === 'hybrid' && !result?.started) {
@@ -414,7 +458,8 @@ async function openWorkspace(cfg, navigation) {
 function isTrustedDesktopFrame(event) {
   const url = event.senderFrame?.url || '';
   if (url === loginUrl) return isDesktopLoginPage(event);
-  return Boolean(url.startsWith(entryUrl() + '/') && event.sender?.session === mainWindow?.webContents.session);
+  const origin = entryUrl();
+  return Boolean(origin && url.startsWith(origin + '/') && event.sender?.session === mainWindow?.webContents.session);
 }
 
 ipcMain.handle('ent:get-state', (event) => {
@@ -447,6 +492,7 @@ async function loginToWorkspace(event, authenticate) {
     const { origin, bundle, trust = null } = await authenticate();
     panel.loading('验证成功', '正在准备你的工作空间', true);
     bootstrapping = true;
+    await ensureSidecarStarted();
     const localOrigin = entryUrl();
     await web.session.clearStorageData({ origin: localOrigin, storages: ['cookies', 'localstorage', 'indexdb'] });
     const desktopProfile = createHash('sha256').update(origin + '\0' + bundle.user_id).digest('hex');
@@ -513,6 +559,10 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  app.on('session-created', (ses) => {
+    hardenSession(ses, () => sidecarPort);
+  });
+
   app.on('second-instance', showMainWindow);
 
   app.whenReady().then(() => createMainWindow()).catch((err) => {
@@ -527,7 +577,7 @@ if (!gotLock) {
     if (shutdownStarted) return;
     quitting = true;
     shutdownStarted = true;
-    if (sidecar) void sidecar.stop();
+    if (sidecar && sidecar.server.listening) void sidecar.stop();
     void Promise.resolve(runtime?.reset()).finally(() => {
       shutdownComplete = true;
       app.quit();

@@ -228,6 +228,7 @@ def render(manager, pid, tree, task, version, dest, ontology_id):
         version=version, state_root=manager.project_root(pid),
         variant=VARIANT_GRAPH if task.get('graph') else VARIANT_STANDARD,
         allow_unbound=task['allow_unbound'], binding=task['binding'], package_id=ontology_id,
+        legacy_replay='payload' in task and not task.get('independent_mapping'),
     )
     return ADAPTER.render(src, Path(dest))
 
@@ -297,7 +298,12 @@ def structure_findings(manager, pid, tree, task, ontology_id):
 
     with tempfile.TemporaryDirectory(prefix='onto-structure-check-') as directory:
         archive = Path(directory) / 'package.zip'
-        render(manager, pid, tree, task, STRUCTURE_CHECK_VERSION, archive, ontology_id)
+        try:
+            render(manager, pid, tree, task, STRUCTURE_CHECK_VERSION, archive, ontology_id)
+        except WorkspaceError as exc:
+            if exc.code not in ('field_aliases_invalid', 'definition_invalid'):
+                raise
+            return [dict(code=exc.code, message=str(exc)[:consumer_package_rules.MESSAGE_LIMIT])]
         return consumer_package_rules.check_package_zip(archive)
 
 
@@ -490,6 +496,7 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                     payload['iteration_commits'] = iteration_commits
             # 项目第一次发布：Hub 提交后初始化共享授权（所有者加共享用户）
             task = dict(first_project_publish=not bool(base), name=value['name'],
+                        independent_mapping=True,
                         allow_unbound=allow_unbound, payload=payload,
                         binding=value['binding'], files=value['files'], graph=graph,
                         commit=value['commit'], author=author)

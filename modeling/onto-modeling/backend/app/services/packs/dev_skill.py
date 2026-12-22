@@ -1,13 +1,4 @@
-"""插件开发 skill（PL-27，ADR-0081）：开发者下载后放进编码助手，一句需求做出能过静态检查的插件包。
-
-下载时在内存里现打包：协议常量、平台快照、检查器都取自正在运行的后端，和服务器查上传包的是同一份代码。
-静态部分（SKILL.md 模板、分类说明、合成样例、pack_tool.py）在 assets/pack-dev-skill/，不在 assets/packs/ 下，
-不会被当成包导入。
-
-最坏大小：静态部分和检查器固定，压缩前约 170 KiB，现在整个 zip 约 70 KiB。platform.json 随公开包增长，
-最多记 500 个包，每个包 50 个版本、每类 100 个名字；名字按 40～80 字符实测压缩前约 12 MiB，zip 约 6 MiB。
-超出上限的包和名字离线查不到，上传时服务器照查。
-"""
+"""装配工作台分类 Skill，并为插件中心下载生成当前平台的开发包。"""
 
 from __future__ import annotations
 
@@ -15,19 +6,19 @@ import io
 import json
 import pprint
 import sys
-import time
 import zipfile
 from pathlib import Path
 
 from ...kernel.artifacts import registry as artifact_registry
 from ..flow.state import KIND_DIRS
 from ..uploads import LIMITS
-from . import builtin, checks, extensions
+from . import builtin, checks, extensions, page_bridge
 from . import manifest as mf
 from .service import PackError
 from .uploads import PRIVATE_MAX_EXTRACTED_BYTES, PRIVATE_MAX_FILES
 
 ASSET_DIR = "pack-dev-skill"
+DOWNLOAD_SKILL = "construction-plugin-dev"
 SNAPSHOT_MAX_PACKS = 500
 SNAPSHOT_MAX_VERSIONS = 50
 SNAPSHOT_MAX_NAMES = 100
@@ -150,7 +141,7 @@ def _snapshot_names(repository) -> list[str]:
     return [builtin.CORE, *others][:SNAPSHOT_MAX_PACKS]
 
 
-def platform_snapshot(manager, category: str) -> dict:
+def platform_snapshot(manager, category: str | None = None) -> dict:
     """平台快照。只取公开的包：别人的私有包名不能发出去（ADR-0079 只归本人可见）。"""
     repository = manager.packs.repository
     manager.packs.core_version()  # 没有 stable core 时先从镜像导入
@@ -158,8 +149,9 @@ def platform_snapshot(manager, category: str) -> dict:
     core_dir = repository.version_dir(builtin.CORE, stable)
     core_manifest = repository.manifest(builtin.CORE, stable)
     return {
-        "category": category,
-        "kinds": list(_SKILLS[category]["kinds"]),
+        "category": category or "all",
+        "kinds": list(_SKILLS[category]["kinds"]) if category else list(dict.fromkeys(
+            kind for skill in _SKILLS.values() for kind in skill["kinds"])),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "kernel_api": mf.KERNEL_API,
         "page_api": mf.PAGE_API,
@@ -189,7 +181,7 @@ def protocol_markdown(snapshot: dict) -> str:
     rows = "\n".join(f"| `{check_id}` | {text} |" for check_id, text in _CHECK_NOTES)
     return f"""# 插件包协议
 
-下载 skill 时由平台后端生成，平台基础建模能力版本 `{snapshot['core']['version']}`。一个包是一个目录，根下有 `manifest.yaml`，
+平台基础建模能力版本 `{snapshot['core']['version']}`。一个包是一个目录，根下有 `manifest.yaml`，
 `contributes` 列出包带的内容，上传时按下面的检查项逐条查。
 
 ## 接口版本
@@ -320,24 +312,24 @@ def _skill_markdown(template: str, category: str) -> str:
     return text
 
 
-def _checker_files() -> dict[str, bytes]:
+def checker_files() -> dict[str, bytes]:
     from ..onto_mcp.definitions import TOOLS
 
     app_dir = Path(__file__).resolve().parents[2]
     out = {f"scripts/checker/{rel}": (app_dir / rel).read_bytes() for rel in CHECKER_SOURCES}
     out.update({f"scripts/checker/{package}__init__.py": b"" for package in _CHECKER_PACKAGES})
-    # checks、extensions 懒加载这两个模块，原模块拖着半个后端；离线只用到这两个常量，下载时生成字面量
+    # checks、extensions 懒加载这两个模块，原模块拖着半个后端；离线只用到这两个常量，生成离线工具时写入字面量
     out["scripts/checker/services/flow/state.py"] = (
-        "# 下载时生成：平台的产物类别，节点声明的 stale_on、requires 只能用这些\n"
+        "# 随平台生成：平台的产物类别，节点声明的 stale_on、requires 只能用这些\n"
         f"KIND_DIRS = {pprint.pformat(KIND_DIRS, sort_dicts=False)}\n").encode("utf-8")
     out["scripts/checker/services/onto_mcp/definitions.py"] = (
-        "# 下载时生成：平台内置 MCP 工具名，包声明的工具不能重名\n"
+        "# 随平台生成：平台内置 MCP 工具名，包声明的工具不能重名\n"
         f"TOOLS = dict.fromkeys({pprint.pformat(sorted(TOOLS))})\n").encode("utf-8")
     return out
 
 
 def skill_files(manager, category: str) -> dict[str, bytes]:
-    """一个分类的 skill 目录内容（相对路径 → 内容）：下载的 zip 和工作台插件开发的装配目录（ADR-0087）共用。"""
+    """按分类装配工作台内置开发 Skill（ADR-0087）。"""
     if category not in _SKILLS:
         raise PackError("not_found", "这个分类没有开发 skill", 404)
     static = Path(manager.assets_dir) / ASSET_DIR
@@ -348,9 +340,15 @@ def skill_files(manager, category: str) -> dict[str, bytes]:
         "references/protocol.md": protocol_markdown(snapshot).encode("utf-8"),
         f"references/{category}.md": (static / "references" / f"{category}.md").read_bytes(),
         "scripts/pack_tool.py": (static / "scripts" / "pack_tool.py").read_bytes(),
-        **_checker_files(),
+        **checker_files(),
     }
+    files.update(example_files(static, category))
+    return files
+
+
+def example_files(static: Path, category: str) -> dict[str, bytes]:
     examples = static / "examples" / category
+    files = {}
     for path in sorted(examples.rglob("*")):
         rel = path.relative_to(examples).as_posix()
         if path.is_file() and "__pycache__" not in rel and path.name != ".DS_Store":
@@ -358,16 +356,34 @@ def skill_files(manager, category: str) -> dict[str, bytes]:
     return files
 
 
-def build(manager, category: str) -> tuple[str, bytes]:
-    """打包一个分类的 skill，返回（文件名, zip 内容）。没有 skill 的分类（exporter、不认识的）回 404。"""
-    files = skill_files(manager, category)
-    top = f"onto-plugin-dev-{category}"
-    now = time.localtime()[:6]
+def build_download(manager) -> tuple[str, bytes]:
+    assets = Path(manager.assets_dir)
+    prefix = DOWNLOAD_SKILL + "/"
+    with zipfile.ZipFile(assets / f"{DOWNLOAD_SKILL}-base.zip") as template:
+        files = {name.removeprefix(prefix): template.read(name)
+                 for name in template.namelist() if name.startswith(prefix) and not name.endswith("/")}
+
+    snapshot = platform_snapshot(manager)
+    bridge = json.loads(files["references/bridge.json"])
+    bridge.update(ui_api=mf.UI_API, bridge_capabilities=page_bridge.CAPABILITIES,
+                  page_capabilities=list(mf.PAGE_CAPABILITIES))
+    snapshot.update(bridge)
+    files["references/bridge.json"] = json.dumps(bridge, ensure_ascii=False, indent=2).encode("utf-8")
+    files["platform.json"] = json.dumps(snapshot, ensure_ascii=False, indent=1).encode("utf-8")
+    files["references/protocol.md"] = protocol_markdown(snapshot).encode("utf-8")
+    static = assets / ASSET_DIR
+    files["scripts/pack_tool.py"] = (static / "scripts/pack_tool.py").read_bytes()
+    files.update(checker_files())
+    for category in CATEGORIES:
+        ref = f"references/{category}.md"
+        files[ref] = (static / ref).read_bytes()
+        files.update(example_files(static, category))
+
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(buffer, "w") as archive:
         for rel, data in sorted(files.items()):
-            info = zipfile.ZipInfo(f"{top}/{rel}", date_time=now)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            archive.writestr(info, data)
-    return f"{top}.zip", buffer.getvalue()
+            info = zipfile.ZipInfo(prefix + rel)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    return f"{DOWNLOAD_SKILL}.zip", buffer.getvalue()

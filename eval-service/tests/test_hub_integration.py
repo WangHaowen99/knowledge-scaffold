@@ -8,7 +8,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from evaluation.core import Config, digest
-from evaluation.packages import Packages, generate_mapping, unpack
+from evaluation.packages import Packages, unpack
 from evaluation.store import Store as EvaluationStore
 from test_evaluation import synthetic_package
 
@@ -32,7 +32,7 @@ def with_sql_resource(raw, content):
     return output.getvalue()
 
 
-def test_real_hub_accepts_snapshot_and_release_with_exact_mapping_scope(tmp_path):
+def test_real_hub_refuses_new_snapshots_and_mapping_updates(tmp_path, monkeypatch):
     hub=PackageStore(Store(tmp_path/'hub'))
     owner='synthetic-owner'
     actor=Identity(owner,'consumer')
@@ -63,17 +63,18 @@ def test_real_hub_accepts_snapshot_and_release_with_exact_mapping_scope(tmp_path
     config=Config(tmp_path/'evaluation',hub_url='https://hub.example.com',hub_token='synthetic-service',encryption_key=Fernet.generate_key().decode())
     store=EvaluationStore(config.data_dir,config.encryption_key)
     client=Packages(config,HubHTTP(),store)
-    mapping,_=generate_mapping(raw,{'items':['id','value']})
-    prep={'base':base,'mapping':mapping}
-    snapshot=client.publish(owner,prep,'synthetic-user','snapshot_demo','evaluation_snapshot')
-    release=client.publish(owner,prep,'synthetic-user','publish_demo','release')
-    assert snapshot['version']!=release['version']
-    assert hub.listing(base['ontology_id'],owner)['total']==2
-    assert hub.listing(base['ontology_id'],owner,'evaluation_snapshot')['total']==1
-    assert hub.release(base['ontology_id'],base['release_id'],owner)[1].read_bytes()==raw
-    snapshot_raw=hub.release(base['ontology_id'],snapshot['release_id'],owner)[1].read_bytes()
-    with zipfile.ZipFile(io.BytesIO(snapshot_raw)) as archive:
-        assert archive.read('knowledge_package_demo/scripts/nested/query.SQL')==sql
-    assert client.publish(owner,prep,'synthetic-user','publish_demo','release')==release
-    assert 'project_id' not in str(release)
+    from hub.package_contract import PackageError
+    from evaluation.core import Failure
+    with pytest.raises(Failure) as rejected:
+        client.replay_publication(owner, 'missing', 'synthetic-user', 'retired_demo')
+    assert rejected.value.code == 'publication_retired'
+    for kind in ('evaluation_snapshot', 'release'):
+        with pytest.raises(PackageError) as rejected:
+            client.call('POST', '/api/package-publish-requests', 'synthetic-user', json=dict(
+                request_id='retired_' + kind, ontology_id=base['ontology_id'], change_type='mapping_update',
+                kind=kind, base_release_id=base['release_id'], base_digest=base['package_digest'], input_digest=digest(raw)))
+        assert rejected.value.code == 'publication_retired'
+    assert hub.listing(base['ontology_id'], owner)['total'] == 1
+    assert hub.listing(base['ontology_id'], owner, 'evaluation_snapshot')['total'] == 0
+    assert hub.release(base['ontology_id'],base['release_id'],owner)[1].read_bytes() == raw
     store.db.close()

@@ -91,14 +91,14 @@ def test_existing_plugin_conversation_cannot_execute(env, monkeypatch, suffix, b
                               json=body, headers=AS_OWNER))
 
 
-def test_draft_writes_install_and_skill_download_are_closed(env, monkeypatch):
+def test_closed_mode_blocks_draft_changes_but_allows_skill_download(env, monkeypatch):
     client, _manager, _tmp = env
     pid = project(client)
     monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", False)
     base = f"/api/v1/projects/{pid}/plugin-drafts/draft-demo"
     assert_closed(client.put(f"{base}/files", json={"path": "manifest.yaml", "content": "synthetic"}, headers=AS_OWNER))
     assert_closed(client.post(f"{base}/install", json={}, headers=AS_OWNER))
-    assert_closed(client.get("/api/v1/packs/dev-skills/capability", headers=AS_OWNER))
+    assert client.get("/api/v1/packs/dev-skills/download", headers=AS_OWNER).status_code == 200
     assert client.get(f"/api/v1/projects/{pid}/plugin-drafts", headers=AS_OWNER).status_code == 200
 
 

@@ -283,6 +283,8 @@ def activate(api, root, release, targets):
     groups.extend(((app, ("manager-web",)), (kb, api.stores_for(backends)),
                    (kb, api.ENGINES), (app, api.PLATFORM[6:])))
     for command, names in groups:
+        if names == api.PLATFORM[6:]:
+            api.seed_plugins(app)
         if names == ("openfga",) and "openfga" in targets:
             run(  # NOSONAR(S4721) Fixed migration service and explicit Compose argv.
                 *kb, "run", "--rm", "--no-deps", "authz-migrate",
@@ -340,10 +342,10 @@ def role_of(image):
     return None
 
 
-def describe(api, configs, refs):
+def describe(api, configs, refs, *, offline=None):
     record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
               "projects": [project["name"] for project in configs], "refs": refs,
-              "inputs": build_plan.inputs(refs, authz=employee.authz_enabled(),
+              "inputs": offline if offline is not None else build_plan.inputs(refs, authz=employee.authz_enabled(),
                                           backends=employee.knowledge_backends() if employee.authz_enabled() else None),
               "backends": list(employee.knowledge_backends()) if employee.authz_enabled() else [],
               "config": {}, "volumes": {}, "images": {}, "ids": {}}
@@ -540,6 +542,25 @@ def deploy(api, settings, action):
         execute(api, settings, root, action)
 
 
+def offline_images(api, directory):
+    manifest = load(directory / 'images.json')
+    if manifest.get('revision') != api.skillhub.REVISION:
+        raise ValueError('Missing or incompatible offline image manifest')
+    expected = set(api.PLATFORM + api.stores_for(('dap',)) + api.ENGINES + api.AUTHORIZATION)
+    main, hub = manifest['platform'], manifest['hub']
+    if set(main) != expected or set(hub) != set(api.skillhub.SERVICES):
+        raise ValueError('Offline service inventory mismatch')
+    ids = main | hub
+    local = image_ids(api.docker_path(), ids.values())
+    missing = [name for name, image in ids.items() if local.get(image) != image]
+    if missing:
+        raise ValueError('Missing offline images: ' + ', '.join(missing))
+    pin(api.docker_path(), ids)
+    os.environ['KBS_POSTGRES_IMAGE'] = tag_for(main['postgres'])
+    os.environ['KBS_BOOTSTRAP_REDIS_IMAGE'] = tag_for(main['kbs-redis'])
+    return main
+
+
 def execute(api, settings, root, action):
     history = load(root / "history.json")
     current = history.get("current", {})
@@ -557,6 +578,10 @@ def execute(api, settings, root, action):
     markers = ("prepared", "projects.json", "manager.ready", "dap.ready", knowledge_ready, "access.ready")
     if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
+    directory = os.getenv('KBS_OFFLINE_BUNDLE')
+    offline = offline_images(api, Path(directory)) if directory else None
+    if offline and current and current['ids'] != offline:
+        raise ValueError('This installation belongs to a different release. Use its original offline package.')
     first_install.prepare(settings)
     app, knowledge = api.projects(settings, action=action)
     staged = load(root / "initial.json") if not current else {}
@@ -574,8 +599,14 @@ def execute(api, settings, root, action):
     if employee.authz_enabled():
         api.check_authorization(*configs, employee.knowledge_backends())
     first_install.verify_installation(settings, *configs, existing)
-    refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
-    candidate = describe(api, configs, refs)
+    if offline:
+        candidate = describe(api, configs, {}, offline=offline)
+        if set(candidate['images']) != set(offline) or not port:
+            raise ValueError('Offline mode requires local authentication, DAP, authorization and SkillHub')
+        candidate['ids'] = offline
+    else:
+        refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
+        candidate = describe(api, configs, refs)
     if port:
         candidate["skillhub_port"] = port
     if current and current["volumes"] != candidate["volumes"]:
@@ -590,6 +621,12 @@ def execute(api, settings, root, action):
         adopt(api, root, configs, candidate, running, existing, action)
         return
     spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    if offline:
+        api.required(spec)
+        report(api.LOG, current, candidate, set(), running)
+        if action != 'plan':
+            apply(api, settings, root, current, candidate, set(), commands, configs, running, spec)
+        return
     if not current and action != "plan":
         reuse_built_images(docker, root, candidate)
     lookup = {image for name, image in candidate["images"].items() if current.get("images", {}).get(name) != image}

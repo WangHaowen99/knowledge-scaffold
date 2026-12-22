@@ -49,10 +49,10 @@ test('remote HTTP requires consent before password or signed key login and canno
   }
 });
 
-function syntheticDeployment(dir) {
+function syntheticDeployment(dir, subjectAltName = 'IP:127.0.0.1') {
   const run = (...args) => execFileSync('openssl', args, { cwd: dir, stdio: 'pipe' });
   fs.writeFileSync(path.join(dir, 'openssl.cnf'), '[req]\ndistinguished_name = dn\n[dn]\n');
-  fs.writeFileSync(path.join(dir, 'leaf.cnf'), 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
+  fs.writeFileSync(path.join(dir, 'leaf.cnf'), `subjectAltName=${subjectAltName}\nextendedKeyUsage=serverAuth\n`);
   const common = ['-config', 'openssl.cnf', '-new', '-nodes', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256'];
   run('req', ...common, '-x509', '-days', '1', '-subj', '/CN=Synthetic CA',
     '-addext', 'basicConstraints=critical,CA:true', '-keyout', 'root.key', '-out', 'root.crt');
@@ -63,10 +63,16 @@ function syntheticDeployment(dir) {
   return { cert: read('leaf.crt'), key: read('leaf.key'), ca: new X509Certificate(read('root.crt')).raw.toString('base64') };
 }
 
-test('scoped HTTPS trust covers login, proxy, WSS and RPC without trusting other deployments', async (t) => {
+for (const version of [2, 3]) {
+  test(`desktop v${version} verifies HTTPS login, proxy, WSS and RPC against the deployment CA`, async (t) => {
+    await verifyDeployment(t, version);
+  });
+}
+
+async function verifyDeployment(t, version) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-synthetic-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const { key, cert, ca } = syntheticDeployment(tmp);
+  const { key, cert, ca } = syntheticDeployment(tmp, version === 3 ? 'DNS:desktop.example.org' : undefined);
   const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const subject = 'employee_0001';
   let exchanges = 0;
@@ -101,16 +107,35 @@ test('scoped HTTPS trust covers login, proxy, WSS and RPC without trusting other
   const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
   function issue(extra = {}) {
     const payload = { typ: 'desktop_login', aud: 'workswarm-desktop', sub: subject,
-      server: origin, desktop_v: 2, ca_der: ca, ...extra };
+      server: origin, desktop_v: version, ca_der: ca, ...extra };
     const signed = encode({ alg: 'RS256' }) + '.' + encode(payload);
     return signed + '.' + sign('RSA-SHA256', Buffer.from(signed), signing.privateKey).toString('base64url');
   }
   const raw = issue();
   const pem = ['-----BEGIN WORKSWARM DESKTOP KEY-----', Buffer.from(raw).toString('base64'),
     '-----END WORKSWARM DESKTOP KEY-----'].join('\r\n');
-  const { trust } = await redeemDesktopKey(pem);
+  const login = await redeemDesktopKey(pem);
+  const trust = restoreTrust(origin, JSON.parse(JSON.stringify(login.trust)));
+  if (version === 3) {
+    assert.equal(trust.version, 3);
+    await assert.rejects(redeemDesktopKey(issue({ desktop_v: 2 })), /证书/);
+    assert.throws(() => parseDesktopKey(issue({ server: 'https://bad..example.net' })), /证书/);
+    const dns = require('node:dns');
+    const lookup = dns.lookup;
+    t.mock.method(dns, 'lookup', (host, options, callback) => {
+      if (host !== 'service.example.net') return lookup(host, options, callback);
+      return lookup('127.0.0.1', options, callback);
+    });
+    const domain = origin.replace('127.0.0.1', 'service.example.net');
+    const loginByName = await redeemDesktopKey(issue({ server: domain }));
+    assert.equal(loginByName.origin, domain);
+    assert.throws(() => tlsOptions(loginByName.trust, origin), /地址/);
+    const rpc = await connectRpc(domain.replace('https:', 'wss:') + '/ws', {}, client => client('skills.list'), loginByName.trust);
+    assert.equal(rpc.ok, true);
+  }
   assert.equal((await redeemDesktopKey(raw)).origin, origin);
-  assert.equal(exchanges, 2);
+  const successfulLogins = version === 3 ? 3 : 2;
+  assert.equal(exchanges, successfulLogins);
   assert.throws(() => parseDesktopKey(issue({ exp: 1 })), /过期/);
   assert.throws(() => parseDesktopKey(issue({ ca_der: 'bad' })), /证书/);
   assert.throws(() => tlsOptions(trust, 'https://service.example.net'), /地址/);
@@ -118,7 +143,7 @@ test('scoped HTTPS trust covers login, proxy, WSS and RPC without trusting other
   await assert.rejects(redeemDesktopKey(issue({ server: origin.replace('127.0.0.1', 'localhost') })), /证书|无法连接/);
   await assert.rejects(redeemDesktopKey(raw.replace(/\.[^.]+$/, '.AA')), /不匹配/);
   await assert.rejects(redeemDesktopKey(issue({ ca_der: undefined, desktop_v: undefined })), /证书|无法连接/);
-  assert.equal(exchanges, 2);
+  assert.equal(exchanges, successfulLogins);
   const proxy = createSidecarProxy({ enterpriseUrl: origin, deploymentTrust: trust, mode: 'enterprise' });
   const port = await proxy.start(0);
   t.after(() => proxy.stop());
@@ -139,4 +164,4 @@ test('scoped HTTPS trust covers login, proxy, WSS and RPC without trusting other
   assert.match(JSON.stringify(turn.metadata), /synthetic evidence/);
   proxy.clearAuth();
   assert.equal((await fetch(entry)).status, 502);
-});
+}

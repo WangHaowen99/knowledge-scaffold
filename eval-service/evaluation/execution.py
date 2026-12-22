@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import quote
 
-from . import solver_validation, execution_evidence
+from . import solver_validation, execution_evidence, mcp_cases
 from .artifacts import clip, failed_first, redact, summarize
 from .core import Failure, digest, transient
 from .dataset_settings import dataset
@@ -18,6 +18,7 @@ from .data_sources import consumer_config
 from .judge_settings import connection_test_failure
 from .case_scheduler import CaseScheduler
 from .run_resources import configured_workspace, connection_config, run_resources
+from .source_config import check_import_workspace, ontology_filter
 
 TERMINAL={'completed','failed','cancelled','awaiting_input'}
 SETTLED={'settled','execution_error','cancelled','manual'}
@@ -36,7 +37,8 @@ BREAKER_CASES=3
 # A question still running on consumer's side after this long is left for reconciliation instead of waited for.
 REMOTE_SECONDS=900
 # Failures that concern the whole run rather than one question: it waits for the user instead of going on.
-RUN_FAILURES={'configuration_changed','identity_changed','login_expired','draining','model_unavailable','model_unconfigured'}
+RUN_FAILURES={'configuration_changed','identity_changed','login_expired','draining','model_unavailable','model_unconfigured',
+              'target_changed','context_changed','mapping_unavailable','package_changed'}
 # Answering models a run may choose: the consumer global pool and the user's own personal pool. Workspace models are
 # left out because the listing workspace is not the workspace the run executes in.
 SELECTABLE_MODEL_SCOPES=('global','user')
@@ -528,6 +530,9 @@ class Consumer:
             else:
                 # Retry the exact immutable Hub bytes of this version, also in a reused graph workspace.
                 imported=upload(data={'action':'overwrite_version'})
+        return self.activate_release(token, ws, receipt, imported)
+
+    def activate_release(self, token, ws, receipt, imported=None):
         options={'headers':self.traffic()} if imported is None else {}
         result=self.call('PUT',f"/ontologies/{quote(receipt['ontology_id'],safe='')}/active-version",token,ws,
                          json={'version':receipt['version']},**options)
@@ -922,6 +927,19 @@ class Engine:
             # No raw dependency exception or connection configuration in reports/logs.
             self.update(owner,rid,status='interrupted',error={'code':'execution_interrupted','message':'执行中断，请检查依赖后恢复'})
         finally:
+            completed = self.store.get(owner, rid, 'runs')
+            if (completed.get('context_workspace') and completed.get('snapshot_id')
+                    and completed['status'] in ('completed', 'cancelled')):
+                try:
+                    self.consumer.call(
+                        'DELETE',
+                        f"/evaluation-contexts/{completed['snapshot_id']}",
+                        self.token(owner, rid),
+                        completed['context_workspace'],
+                        headers=self.consumer.traffic(),
+                    )
+                except Failure:
+                    self.update(owner, rid, context_cleanup_pending=True)
             with self.guard:
                 key = (owner, rid)
                 run = self.store.get(owner, rid, 'runs')
@@ -1001,6 +1019,8 @@ class Engine:
         self._cancel(owner,rid,run)
 
     def prepare_execution(self,owner,rid,run,token):
+        if run['source']['mode'] == 'workspace' or run['source'].get('independent_mapping'):
+            return mcp_cases.prepare(self,owner,run,token)
         if run.get('workspace_binding'):
             self.validate_run_workspace(token,run['workspace_binding'],run['source'],run['package_ref']['ontology_id'])
         solver=run.get('run_type')=='solver'
@@ -1051,7 +1071,10 @@ class Engine:
             source_definition=dict(run['source'])
             if source_definition.get('provider')=='neo4j' and source_definition.get('connection'):
                 graph_config=self.store.decrypt(source_definition['connection'])
-                if graph_config.get('ontology_property'): graph_config['ontology_value']=run['package_ref']['ontology_id']
+                if graph_import:
+                    check_import_workspace(self.consumer,token,graph_config)
+                if graph_config.get('ontology_property'):
+                    graph_config['ontology_value']=ontology_filter(graph_config,run['package_ref']['ontology_id'],graph_import)
                 source_definition['connection']=self.store.encrypt(graph_config)
             if reuse and run.get('data_ready') and source_definition.get('mode')=='connection':
                 source=dict(mode='direct_provider',provider=source_definition['provider'],
@@ -1171,6 +1194,14 @@ class Engine:
             replay_terminal = (query_evidence or {}).get('terminal') or {}
             terminal = {**replay_terminal, **execution_evidence.terminal_metadata(result)}
             case['evidence'].update(terminal)
+            if run.get('snapshot_id') and run.get('mapping') and response['status'] == 'completed':
+                path = f"/evaluation-contexts/{run['snapshot_id']}/receipts/{quote(case['remote_id'],safe='')}"
+                receipt = self.consumer.call('GET', path, token, run['context_workspace'], headers=self.consumer.traffic())
+                expected = mcp_cases.qa_receipt_target(run)
+                if not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items()):
+                    raise Failure('target_changed', '问答回执与本轮固定目标不一致', 409, 'cases')
+                receipt_keys = ('mapping_used', 'observed_fields', 'positive', 'receipt_ref', 'operations')
+                case['evidence'].update(expected, **{key: receipt.get(key) for key in receipt_keys})
             answer=final_answer(response)
             blocker = answer_blocker(response, terminal, revised=uses_revised_scoring(run['judge'])) \
                 if uses_run_contract(run['judge']) else None
@@ -1274,6 +1305,9 @@ class Engine:
         suffix=str(index)+(f'-{case["attempt"]}' if case.get('attempt') else '')
         body={'request':case['question'],'session_id':'eval-'+rid+'-'+suffix,
               'model_profile_id':run['model']['id'],'include_trace':True}
+        if run.get('context_workspace'):
+            body['evaluation_context'] = dict(workspace_id=run['context_workspace'],
+                                              snapshot_id=run['snapshot_id'], run_id=rid)
         if run.get('pin_package') or run.get('run_type')=='solver' or uses_run_contract(run.get('judge')):
             # Pin the exact activated version so the agent cannot pick another package in the workspace.
             body['arguments']={'selected_ontology_id':run['package_ref']['ontology_id'],

@@ -146,9 +146,12 @@ def graph_run(client, deps, request_id, workspace_value='workspace_demo'):
     connection = {'uri': 'bolt://service.example.net:7687', 'database': 'neo4j', 'username': 'operator_a',
                   'password': 'synthetic-invalid-password', 'workspace_property': 'd2o_workspace_id',
                   'workspace_value': workspace_value, 'ontology_property': 'd2o_ontology_id'}
-    source = client.post('/evaluation/api/data-sources', json={'name': 'graph_' + request_id, 'mode': 'connection',
+    saved = client.post('/evaluation/api/data-sources', json={'name': 'graph_' + request_id, 'mode': 'connection',
                                                               'provider': 'neo4j', 'connection': connection,
-                                                              'import_data': False}).json()
+                                                              'import_data': False})
+    if saved.status_code != 200:
+        return saved.json()
+    source = saved.json()
     response = client.post('/evaluation/api/package-preparations', json={
         'request_id': 'prepare_' + request_id, 'workspace_id': workspace_value, 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
         'data_source_id': source['id']})
@@ -171,21 +174,11 @@ def test_graph_runs_use_the_workspace_value_as_the_consumer_workspace(environmen
 
     wrap(deps, consumer)
     created = graph_run(client, deps, 'run_graph_created')
-    assert created['status'] == 'completed', created
-    assert ('POST', '/agentic/workspaces', '') not in calls
-    assert created['workspace_binding'] == {'id': 'workspace_demo', 'name': 'Synthetic workspace'}
-    assert not any(path.startswith('/agentic/internal/evaluation/workspaces') for _, path, _ in calls)
-    assert {ws for _, path, ws in calls if path.endswith('/import-zip') or path == '/agentic/runs'} == {'workspace_demo'}
-    calls.clear()
-    reused = graph_run(client, deps, 'run_graph_reused')
-    assert reused['status'] == 'completed', reused
-    assert ('POST', '/agentic/workspaces', '') not in calls
-    # The user's graph workspace is shared by later runs and is never deleted with a run.
-    assert client.delete(f"/evaluation/api/runs/{created['id']}").json() == {'deleted': True}
-    assert not any(method == 'DELETE' for method, _, _ in calls)
+    assert created['code'] == 'mapping_required' and not deps.submissions
+    assert not any(path.endswith(('/import-zip', '/data-source')) for _, path, _ in calls)
 
 
-def test_graph_runs_refuse_foreign_or_shared_workspaces(environment):
+def test_graph_reads_reject_foreign_scope_and_never_install_into_shared_workspaces(environment):
     client, app, deps, cfg = environment
     calls = []
 
@@ -203,7 +196,8 @@ def test_graph_runs_refuse_foreign_or_shared_workspaces(environment):
     deps.workspaces['workspace_shared'] = {'id': 'workspace_shared', 'role': 'admin', 'members': ['operator_b']}
     for value in ('workspace_shared', 'workspace_foreign'):
         result = graph_run(client, deps, 'run_' + value, value)
-        assert result['code'] == 'workspace_not_owned', result
+        expected = 'graph_scope_forbidden' if value == 'workspace_foreign' else 'mapping_required'
+        assert result['code'] == expected, result
     assert not any(path.endswith('/import-zip') for path in calls)
 
 
@@ -228,12 +222,5 @@ def test_nl2sql_runs_use_the_evaluation_workspace_id_as_the_consumer_workspace(e
     prep = client.post('/evaluation/api/package-preparations', json={
         'request_id': 'prepare_sql_demo', 'workspace_id': 'workspace_sql_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
         'data_source_id': source['id']}).json()
-    result = wait(client, start(client, prep, eval_set(client, 2, 'Synthetic sql'), 'run_sql_demo').json()['id'])
-    assert result['status'] == 'completed', result
-    assert deps.workspaces['workspace_sql_demo'] == {'id': 'workspace_sql_demo', 'name': 'Synthetic workspace', 'role': 'admin', 'members': []}
-    assert not any(path.startswith('/agentic/internal/evaluation/workspaces') for _, path, _ in calls)
-    assert {ws for _, path, ws in calls if path.endswith('/import-zip') or path == '/agentic/runs'} == {'workspace_sql_demo'}
-    sent = next(kwargs['json'] for _, path, kwargs in captured if path.endswith('/data-source'))
-    assert sent['config'] == {'url': 'https://service.example.net', 'scene': 'scene_demo', 'token': 'synthetic-invalid-token'}
-    assert client.delete(f"/evaluation/api/runs/{result['id']}").json() == {'deleted': True}
-    assert not any(method == 'DELETE' for method, _, _ in calls)
+    assert prep['code'] == 'mapping_required' and not deps.submissions
+    assert not any(path.endswith(('/import-zip', '/data-source')) for _, path, _ in calls)

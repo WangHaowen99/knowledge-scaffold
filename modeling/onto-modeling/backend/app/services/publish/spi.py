@@ -26,6 +26,7 @@ class ReleaseSource:
     draft: bool = False  # 预检渲染：manifest 标 draft，不是发布
     binding: dict | None = None  # 调用方按同一棵树已算好的数据绑定，缺省由适配器现算
     package_id: str = ""  # 包根目录与 manifest id：发布到 Hub 时是 Hub 包身份，缺省用项目 ID
+    legacy_replay: bool = False
 
 
 @dataclass(frozen=True)

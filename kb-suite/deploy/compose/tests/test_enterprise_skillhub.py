@@ -214,6 +214,7 @@ def test_object_store_leaves_volume_slots_for_the_bucket():
 def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
     assert 'kbs.adapter-revision: ${HUB_ADAPTER_REVISION:' in STACK
     for name in skillhub.ADAPTER:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes((skillhub.HERE / name).read_bytes())
     monkeypatch.setattr(skillhub, 'HERE', tmp_path)
     api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
@@ -223,7 +224,7 @@ def test_adapter_change_recreates_the_backend(tmp_path, monkeypatch):
 
     before = settings()['HUB_ADAPTER_REVISION']
     market = tmp_path / 'enterprise_market.py'
-    market.write_bytes(market.read_bytes().replace(b'\n', b'\r\n'))
+    market.write_bytes(market.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
     assert settings()['HUB_ADAPTER_REVISION'] == before
     market.write_bytes(market.read_bytes() + b'# changed\n')
     assert settings()['HUB_ADAPTER_REVISION'] != before
@@ -336,6 +337,97 @@ def test_missing_default_template_is_reported():
     manager.call = Mock(side_effect=lambda path, *a, **k: {'items': []})
     with pytest.raises(ValueError, match='template'):
         seed.connect_hub_sources(manager)
+
+
+@pytest.fixture
+def default_site(monkeypatch):
+    monkeypatch.delenv('KBS_SKILLHUB_ORIGIN', raising=False)
+    monkeypatch.delenv('KBS_SKILLHUB_BIND', raising=False)
+
+
+@pytest.mark.parametrize('origin, bind, expected', [
+    ('', '', ('http://127.0.0.1:9002', '127.0.0.1:9002', '127.0.0.1', False)),
+    ('https://hub.example.com:443/', '0.0.0.0', ('https://hub.example.com', 'hub.example.com', '0.0.0.0', True)),
+    ('https://[::1]:9002', '::', ('https://[::1]:9002', '[::1]:9002', '::', True)),
+])
+def test_site_defaults_to_loopback_and_normalizes_the_origin(default_site, origin, bind, expected):
+    site = skillhub.site(9002, origin, bind)
+    assert (site['origin'], site['authority'], site['bind'], site['secure']) == expected
+
+
+def test_site_settings_override_the_recorded_address(monkeypatch):
+    monkeypatch.setenv('KBS_SKILLHUB_ORIGIN', 'https://hub.example.org')
+    monkeypatch.setenv('KBS_SKILLHUB_BIND', '::1')
+    site = skillhub.site(9002, 'http://127.0.0.1:9002', '127.0.0.1')
+    assert (site['origin'], site['bind']) == ('https://hub.example.org', '::1')
+
+
+@pytest.mark.parametrize('origin, bind', [
+    ('hub.example.com', ''), ('sftp://hub.example.com', ''), ('https://hub.example.com/market', ''),
+    ('https://user@hub.example.com', ''), ('https://hub.example.com?next=x', ''), ('https://hub.example.com:99999', ''),
+    ('https://hub.example.com', 'hub.example.com'),
+])
+def test_site_rejects_addresses_that_are_not_origins(default_site, origin, bind):
+    with pytest.raises(ValueError, match='KBS_SKILLHUB_'):
+        skillhub.site(9002, origin, bind)
+
+
+def test_stack_publishes_the_site_origin_and_listen_address(default_site, tmp_path):
+    api = Mock(compose_command=Mock(return_value=['docker', 'compose']))
+    settings = skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200',
+                              'https://swarm.example.com', 'https://hub.example.com', '::')[1]
+    assert settings['HUB_ORIGIN'] == 'https://hub.example.com'
+    assert settings['HUB_AUTHORITY'] == 'hub.example.com'
+    assert settings['HUB_BIND'] == '[::]'
+    assert settings['HUB_COOKIE_SECURE'] == 'true'
+    assert settings['HUB_USER_ORIGIN'] == 'https://swarm.example.com'
+    loopback = skillhub.stack(api, tmp_path, 'example-skills', 9002, 'http://127.0.0.1:15200')[1]
+    assert (loopback['HUB_ORIGIN'], loopback['HUB_BIND'], loopback['HUB_COOKIE_SECURE']) == (
+        'http://127.0.0.1:9002', '127.0.0.1', 'auto')
+
+
+def test_sign_in_addresses_follow_the_site_origin():
+    assert '127.0.0.1:${HUB_PORT}' not in STACK
+    for name in ('ENTERPRISE_HUB_ORIGIN', 'ENTERPRISE_SSO_CALLBACK', 'redirect_uri', 'MARKET_OAUTH_FRONTEND_ORIGIN'):
+        assert re.search(name + r': \$\{HUB_ORIGIN[}:]', STACK), name
+    assert "ports: ['${HUB_BIND:-127.0.0.1}:${HUB_PORT}:8090']" in STACK
+    assert './edge.conf:/etc/nginx/templates/default.conf.template:ro' in STACK
+    assert 'NGINX_ENVSUBST_FILTER: ^HUB_' in STACK
+
+
+def test_other_host_names_are_redirected_to_the_site_origin():
+    edge = (skillhub.HERE / 'edge.conf').read_text(encoding='utf-8')
+    browser = edge[edge.index('listen 8090;'):]
+    assert 'if ($site_host != "${HUB_AUTHORITY}") { return 308 ${HUB_ORIGIN}$request_uri; }' in browser
+    # Only the browser listener is redirected; managed services keep using their internal names.
+    assert edge.count('${HUB_') == 2 and edge.index('${HUB_') > edge.index('listen 8090;')
+
+
+def test_gallery_link_follows_the_recorded_site(default_site, tmp_path, monkeypatch):
+    monkeypatch.delenv('KBS_ENTERPRISE_PROJECT', raising=False)
+    with patch.dict('os.environ'):
+        skillhub.connect(['compose'], tmp_path, 9002, False)
+        gallery = tmp_path / 'gallery-9002.conf'
+        assert 'content="http://127.0.0.1:9002/?type=agent-plugin"' in gallery.read_text()
+        releases.save(tmp_path / 'installation.json', {'site': 'https://hub.example.com'})
+        skillhub.connect(['compose'], tmp_path, 9002, True)
+        assert 'http://127.0.0.1:9002/' in gallery.read_text()
+        skillhub.connect(['compose'], tmp_path, 9002, False)
+        assert 'content="https://hub.example.com/?type=agent-plugin"' in gallery.read_text()
+
+
+@pytest.mark.parametrize('location', ['enterprise.env', 'deploy/enterprise.env'])
+def test_sign_in_page_uses_the_public_user_web_address(tmp_path, location):
+    settings = tmp_path / location
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text('IDENTITY_DESKTOP_SERVER_ORIGIN=https://swarm.example.com\n', encoding='utf-8')
+    api = Mock(desktop_tls=start.desktop_tls, frontend_url=Mock(return_value='http://127.0.0.1:15199'))
+    with patch.dict('os.environ'):
+        for name in ('IDENTITY_DESKTOP_SERVER_ORIGIN', 'ENTERPRISE_TLS_MODE', 'ENT_WEB_PORT', 'ENT_WEB_BIND'):
+            sys.modules['os'].environ.pop(name, None)
+        assert skillhub.user_web_origin(api, tmp_path / 'skillhub', {}) == 'https://swarm.example.com'
+        settings.write_text('ENT_WEB_PORT=15199\n', encoding='utf-8')
+        assert skillhub.user_web_origin(api, tmp_path / 'skillhub', {}) == 'http://127.0.0.1:15199'
 
 
 def test_apt_mirror_passes_hostname_without_scheme(tmp_path, monkeypatch):

@@ -295,18 +295,12 @@ def package_inputs(tree):
 
 
 def tree_state(manager, pid, tree, allow_unbound, binding=None, graph=False):
-    """一棵只读树的发布输入摘要：文件摘要、数据绑定、包名与发布选项；数据绑定有问题且不降级时拒绝。"""
+    """新包只冻结业务定义，旧请求按已存任务重放。"""
     tree = Path(tree)
-    resolved = binding if binding is not None else package_mapping.resolve_object_tables(
-        tree, tables=package_mapping.read_source_tables(tree), strict_declared=not allow_unbound)
-    if resolved.get('problems'):
-        raise WorkspaceError('数据绑定无法发布：' + '；'.join(resolved['problems']), code='binding_problems')
-    files = {p.relative_to(tree).as_posix(): file_digest(p) for p in package_inputs(tree)}
-    meta = manager.get_project(pid)
-    value = {'files': files, 'binding': resolved, 'name': meta['name'],
-             'allow_unbound': allow_unbound, 'graph': graph}
-    digest = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    return value, digest
+    files = {path.relative_to(tree).as_posix(): file_digest(path) for path in package_inputs(tree)}
+    identity = dict(files=files, name=manager.get_project(pid)['name'], graph=graph, independent_mapping=True)
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return dict(identity, binding={'objects': {}, 'issues': [], 'problems': []}, allow_unbound=False), digest
 
 
 def source_state(manager, pid, allow_unbound, binding=None, graph=False, commit=None):

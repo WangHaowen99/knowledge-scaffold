@@ -38,7 +38,7 @@ RUN_FILTERS = {
 # 列表与卡片需要的字段；执行过程、检查明细只在详情里返回
 SUMMARY_FIELDS = (
     'id', 'kind', 'source_id', 'status', 'reason', 'note', 'error', 'mode', 'publish_mode', 'human_hold',
-    'publish_hold', 'step', 'eval_run_id', 'release_id', 'version', 'revision', 'score', 'after_score',
+    'publish_hold', 'mapping_hold', 'step', 'eval_run_id', 'release_id', 'version', 'revision', 'score', 'after_score',
     'suggestions', 'suggestions_error', 'received_at', 'started_at', 'published_at', 'target_version',
     'published_release_id', 'snapshot', 'restored_iteration', 'local_record_pending', 'changed', 'check_groups',
     'content_version', 'evaluation', 'trigger', 'cases', 'graph_confirmation', 'graph_confirmation_code', 'origin',

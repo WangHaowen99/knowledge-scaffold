@@ -125,7 +125,7 @@ function parseCookieHeader(cookieHeader) {
 
 function createSidecarProxy(options) {
   let config = {
-    enterpriseUrl: (options.enterpriseUrl || 'http://127.0.0.1:5299').replace(/\/+$/, ''),
+    enterpriseUrl: (options.enterpriseUrl || '').replace(/\/+$/, ''),
     localSwarmUrl: (options.localSwarmUrl || '').replace(/\/+$/, ''),
     mode: options.mode || 'auto', // 'auto' | 'hybrid' | 'enterprise'
   };
@@ -414,7 +414,7 @@ function createSidecarProxy(options) {
         ...tlsOptions(targetOrigin === config.enterpriseUrl ? trust : null, parsedTarget),
         signal: controller?.signal,
         protocol: parsedTarget.protocol,
-        hostname: parsedTarget.hostname,
+        hostname: parsedTarget.hostname.replace(/^\[|\]$/g, ''),
         port: parsedTarget.port || (parsedTarget.protocol === 'https:' ? 443 : 80),
         method: req.method,
         path: targetPath,
@@ -1148,6 +1148,10 @@ function createSidecarProxy(options) {
   return {
     server,
     start(port = 18999) {
+      if (server.listening) {
+        const addr = server.address();
+        return Promise.resolve(typeof addr === 'object' && addr ? addr.port : port);
+      }
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(port, '127.0.0.1', () => {
@@ -1160,6 +1164,7 @@ function createSidecarProxy(options) {
     stop() {
       clearWorkspace();
       for (const client of webSockets.clients) client.terminate();
+      if (!server.listening) return Promise.resolve();
       return new Promise((resolve) => server.close(() => resolve()));
     },
     setConfig,

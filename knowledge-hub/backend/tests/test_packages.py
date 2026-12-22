@@ -5,6 +5,7 @@ import hmac
 import io
 import json
 import secrets
+import time
 import zipfile
 from datetime import timedelta
 from unittest.mock import patch
@@ -14,7 +15,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from hub.package_contract import PackageError
-from hub.package_store import PackageStore, now
+from hub.package_store import PackageStore, now, request_key, snapshot_version
+from hub.package_contract import PublishBody
 from hub.storage import HubError, Store, write_json
 from hub.user_auth import Identity
 
@@ -70,8 +72,241 @@ def derived(store, base, request_id='derived_demo', kind='release'):
     payload = dict(request_id=request_id, ontology_id='ontology_demo',
                    change_type='mapping_update', input_digest='a' * 64, kind=kind,
                    base_release_id=base['release_id'], base_digest=base['package_digest'])
-    result, _ = store.reserve(payload, actor)
+    original = PublishBody.model_validate(payload).model_dump()
+    occupied = {item['version'] for item in store.requests()}
+    version = snapshot_version(base['version'], occupied) if kind == 'evaluation_snapshot' else next(
+        f'0.1.{n}' for n in range(2, 100) if f'0.1.{n}' not in occupied)
+    key = request_key(actor.subject, actor.service, request_id)
+    store.save(dict(original, version=version, release_id=key[:32], input=original,
+                    internal_request_id=key, owner_subject=actor.subject, source_service=actor.service,
+                    creator_identity=dict(issuer=actor.issuer, sub=actor.sub), creator=dict(issuer=actor.issuer, sub=actor.sub),
+                    status='pending', created_at=now().isoformat(), expires_at=(now()+timedelta(hours=1)).isoformat()))
+    result, created = store.reserve(payload, actor)
+    assert not created
     return actor, result, payload
+
+
+def test_graph_import_edits_bind_input_columns_instead_of_graph_properties(store):
+    from hub.mappings import Publication, checksum, register_mapping, differences, mapping_record
+    from hub.mapping_definition import definitions
+    doc = '# 字段\n| key | 主键 |\n| --- | --- |\n| field_demo | 是 |\n'
+    base = publish(store, archive(changes={'objects/object_demo.md': doc}))
+    definition = checksum(definitions({'objects/object_demo.md': doc.encode()}))
+    actor = Identity('synthetic-owner', 'evaluation')
+
+    def submit(table, column='input_key', mode='graph', parent=None, effective=None):
+        value = mapping()
+        obj = value['objects']['object_demo']
+        obj.update(resource='object_demo', policy=dict(read_only=True), sources=[dict(role='primary', resource=table,
+                   fields=dict(field_demo=dict(source_column=column)))])
+        obj['fields']['field_demo'].update(source_column='input_key')
+        trial = dict(check_id='demo', state='passed', checked_at=time.time(), revision=2, data_source_id='demo',
+                     source_revision=1, content_digest=checksum(value), effective_digest=checksum(value),
+                     object_digest=definition, objects=1, passed=1, target_ref='synthetic', adapter_revision='neo4j_1')
+        body = Publication(request_id=table, base_release_id=base['release_id'], base_digest=base['package_digest'],
+            mode=mode, object_digest=definition, mapping=value, evidence=trial, edits=[
+                dict(op='set_resource', object='object_demo', field='', table=table),
+                dict(op='set_column', object='object_demo', field='field_demo', table=table, column='input_key')])
+        if parent:
+            body = Publication(**{**body.model_dump(), 'request_id': 'reset', 'parent_mapping_id': parent['mapping_id'],
+                'edits': [dict(op='reset_field', object='object_demo', field='field_demo')], 'effective_edits': effective})
+        result = register_mapping(store, actor, 'ontology_demo', body)
+        return mapping_record(store, actor, 'ontology_demo', result['mapping_id'])
+
+    first = submit('first')
+    assert differences(first, submit('second'))['changes'] == [
+        dict(object='object_demo', kind='input_resource', before='first', after='second')]
+    with pytest.raises(PackageError, match='Edit history'):
+        submit('first', parent=first, effective=first['edits'])
+    reset = submit('first', parent=first, effective=first['edits'][:1])
+    assert reset['edits'][0]['op'] == 'reset_field'
+    assert reset['effective_edits'] == first['edits'][:1]
+    with pytest.raises(PackageError):
+        submit('conflict', 'another_column')
+    with pytest.raises(PackageError):
+        submit('wrong_mode', mode='sql')
+
+
+def test_mapping_definition_rejects_guessed_keys_and_tracks_relationships():
+    from hub.mapping_definition import definitions
+    doc = '# 字段\n| key | 必填 |\n|---|---|\n| name | 是 |\n| code | 是 |\n'
+    relation = '# 关系\n| 关系 | 目标 | 说明 | 源关联字段 | 目标关联字段 |\n|---|---|---|---|---|\n| link | device | note | code | name |\n'
+    def parse(text):
+        return definitions({'objects/device.md': text.encode(), 'mappings/object-data-mappings.json':
+                            b'{"objects":[{"object_key":"device","primary_key":["name"]}]}'})
+    assert parse(doc)['objects']['device']['primary_key'] == []
+    with pytest.raises(ValueError, match='invalid_key'):
+        parse(doc.replace('必填', '主键'))
+    assert parse(doc + relation) == parse(doc + relation.replace('note', 'updated'))
+    assert parse(doc + relation) != parse(doc + relation.replace('code', 'name'))
+
+
+def test_mapping_family_numbers_and_conflicts(store):
+    from hub.mappings import Publication, checksum, register_mapping, differences
+    from hub.mapping_definition import definitions
+    doc = '# 字段\n| key | 主键 |\n| --- | --- |\n| field_demo | 是 |\n'
+    base = publish(store, archive(changes={'objects/object_demo.md': doc}))
+    definition = checksum(definitions({'objects/object_demo.md': doc.encode()}))
+    actor = Identity('synthetic-owner', 'evaluation')
+    value = mapping()
+    value['objects']['object_demo']['policy'] = dict(read_only=True)
+    evidence = dict(check_id='demo', state='passed', checked_at=time.time(), revision=1,
+                    data_source_id='demo', source_revision=1, content_digest=checksum(value), effective_digest=checksum(value),
+                    object_digest=definition, objects=1, passed=1, target_ref='synthetic', adapter_revision='demo_1')
+
+    def submit(request_id, family_id, name):
+        body = Publication(request_id=request_id, family_id=family_id, family_name=name,
+                           base_release_id=base['release_id'], base_digest=base['package_digest'],
+                           mode='sql', object_digest=definition, mapping=value, evidence=evidence)
+        return register_mapping(store, actor, 'ontology_demo', body)
+
+    first = submit('first', 'one', 'First')
+    assert submit('first', 'one', 'First') == first
+    second = submit('second', 'two', 'Second')
+    assert first['version_label'] == second['version_label'] == 'V1.0'
+    third = submit('third', 'one', 'First')
+    assert third['version_label'] == 'V1.1'
+    with pytest.raises(PackageError):
+        submit('duplicate', 'three', ' first ')
+    with pytest.raises(PackageError):
+        differences(first, second)
+    from hub.mappings import FamilyDetails, rename_family, mapping_record
+    details = FamilyDetails(name='Renamed', description='Updated', previous_name='First', previous_description='')
+    rename_family(store, actor, 'ontology_demo', 'one', details)
+    rename_family(store, actor, 'ontology_demo', 'one', details)
+    renamed = mapping_record(store, actor, 'ontology_demo', first['mapping_id'])
+    assert renamed['family_name'] == 'Renamed' and renamed['content_digest'] == first['content_digest']
+    assert submit('fourth', 'one', 'Renamed')['version_label'] == 'V1.2'
+    with pytest.raises(PackageError):
+        rename_family(store, actor, 'ontology_demo', 'one', details.model_copy(update={'name': 'Second'}))
+    from hub.mappings import FamilyRemoval, remove_family
+    consumer = Identity(actor.subject, 'consumer')
+    versions = [first, third, submit('fourth', 'one', 'Renamed')]
+    body = FamilyRemoval(mapping_ids=[version['mapping_id'] for version in versions])
+    with pytest.raises(PackageError):
+        remove_family(store, actor, 'ontology_demo', 'one', body)
+    with pytest.raises(PackageError):
+        remove_family(store, consumer, 'ontology_demo', 'one', FamilyRemoval(mapping_ids=[first['mapping_id']], confirm=True))
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['active'] == 3
+    body.confirm = True
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['removed']
+    assert remove_family(store, consumer, 'ontology_demo', 'one', body)['active'] == 0
+    assert all(mapping_record(store, actor, 'ontology_demo', key)['status'] == 'withdrawn' for key in body.mapping_ids)
+    assert mapping_record(store, actor, 'ontology_demo', second['mapping_id'])['status'] == 'tested'
+    with pytest.raises(PackageError):
+        submit('stale', 'one', 'Renamed')
+    assert submit('recreated', 'new', 'Renamed')['version_label'] == 'V1.0'
+
+
+def test_mapping_publication_keeps_original_release_and_requires_matching_evidence(store, monkeypatch):
+    from hub.mappings import Publication, StatusEvent, change_status, checksum, mapping_record, register_mapping
+    from hub.mapping_definition import definitions
+    doc = '# 字段\n| key | 主键 |\n| --- | --- |\n| field_demo | 是 |\n'
+    base = publish(store, archive(changes={'objects/object_demo.md': doc}))
+    definition = checksum(definitions({'objects/object_demo.md': doc.encode()}))
+    actor = Identity('synthetic-owner', 'evaluation')
+    value = mapping()
+    value['objects']['object_demo']['policy'] = dict(read_only=True)
+    evidence = dict(check_id='demo', state='passed', checked_at=time.time(), revision=2,
+                    data_source_id='demo', source_revision=1, content_digest=checksum(value), effective_digest=checksum(value),
+                    object_digest=definition, objects=1, passed=1, target_ref='synthetic', adapter_revision='demo_1')
+    body = Publication(request_id='first',base_release_id=base['release_id'],base_digest=base['package_digest'],
+                       mode='sql',object_digest=definition,mapping=value,evidence=evidence)
+    result = register_mapping(store, actor, 'ontology_demo', body)
+    from types import SimpleNamespace
+    from hub.mappings import runtime_status, differences
+    from hub.mapping_extension import effective_digest
+    service = secrets.token_hex(24)
+    monkeypatch.setenv('HUB_CONSUMER_SERVICE_TOKEN', service)
+    request = SimpleNamespace(headers={'x-hub-service-token': service})
+    def available(row, identity):
+        return runtime_status(store.io, request, 'ontology_demo', row['mapping_id'], identity)
+    assert available(result, result['content_digest']) == {'available': True}
+    rule = dict(operation_id='read_items', parameters=dict(item=dict(field='field_demo')), items_path='rows')
+    extension = dict(version='api-v1', objects=dict(object_demo=rule))
+    effective = effective_digest('api', checksum(value), extension, value)
+    api_body = body.model_copy(update=dict(mode='api', request_id='api_demo', binding_extension=extension,
+        evidence=body.evidence.model_copy(update=dict(effective_digest=effective))))
+    api_result = register_mapping(store, actor, 'ontology_demo', api_body)
+    assert available(api_result, checksum(value)) == {'available': False}
+    assert available(api_result, effective) == {'available': True}
+    assert differences(*[mapping_record(store, actor, 'ontology_demo', row['mapping_id']) for row in (result, api_result)])['changes'] == [
+        dict(object='object_demo', kind='operation', before=None, after=rule)]
+    with pytest.raises(PackageError):
+        register_mapping(store, actor, 'ontology_demo', api_body.model_copy(update=dict(request_id='invalid_api',
+            binding_extension=dict(extension, extra='invalid'))))
+    assert result['status'] == 'tested'
+    assert register_mapping(store, actor, 'ontology_demo', body) == result
+    assert mapping_record(store, actor, 'ontology_demo', result['mapping_id'])['mapping'] == value
+    assert len(list(store.committed('ontology_demo'))) == 1
+    with pytest.raises(PackageError):
+        register_mapping(store, actor, 'ontology_demo', body.model_copy(update={'note': 'changed'}))
+    with pytest.raises(PackageError):
+        expired = body.evidence.model_copy(update={'checked_at': time.time() - 700})
+        register_mapping(store, actor, 'ontology_demo', body.model_copy(update={'request_id': 'second','evidence': expired}))
+    with pytest.raises(ValueError):
+        Publication.model_validate(dict(body.model_dump(), evidence=dict(evidence, connection={})))
+    with pytest.raises(PackageError):
+        mapping_record(store, Identity('other', 'consumer'), 'ontology_demo', result['mapping_id'])
+    with pytest.raises(PackageError, match='definition'):
+        register_mapping(store, actor, 'ontology_demo', body.model_copy(update={'request_id':'wrong', 'object_digest':checksum({})}))
+    args = store, actor, 'ontology_demo', result['mapping_id']
+    event = StatusEvent(status='verified', evidence=dict(run_id='run', snapshot_id='snap', receipt_ref='receipt',
+        release_id=base['release_id'], content_digest=checksum(value), effective_digest=checksum(value),
+        object_digest=definition, purpose='business', execution_kind='qa', target_ref='synthetic',
+        source_revision=1, adapter_revision='demo_1', mapping_used=True, covered_objects=['object_demo']))
+    assert change_status(*args, event)['status'] == 'verified'
+    assert change_status(*args, event)['revision'] == 2
+    with pytest.raises(PackageError, match='Evaluation service required'):
+        change_status(store, Identity('synthetic-owner', 'consumer'), *args[2:], StatusEvent(status='withdrawn', note='test'))
+    assert change_status(*args, StatusEvent(status='withdrawn', note='test'))['revision'] == 3
+    assert available(result, result['content_digest']) == {'available': False}
+    with pytest.raises(PackageError, match='withdrawn'):
+        change_status(*args, event)
+    assert mapping_record(*args)['mapping'] == value
+
+
+def test_verified_uses_business_object_names_and_preserves_relation_endpoints(store):
+    from hub.mappings import Publication, StatusEvent, change_status, checksum, register_mapping
+    from hub.mapping_definition import definitions, definition_parts
+    doc = ('# 字段\n| key | 主键 |\n| --- | --- |\n| field_demo | 是 |\n| parent | 否 |\n'
+           '# 关系\n| 关系 | 目标 | 源关联字段 | 目标关联字段 |\n|---|---|---|---|\n| 属于 | 示例 | parent | field_demo |\n')
+    docs = {'objects/示例.md': doc.encode()}
+    base = publish(store, archive(changes=docs))
+    business, relations = definition_parts(definitions({**docs, 'objects/object_demo.md': b'# Synthetic object'})['objects'])
+    actor = Identity('synthetic-owner', 'evaluation')
+    value = mapping()
+    obj = value['objects']['示例'] = value['objects'].pop('object_demo')
+    obj['policy'] = dict(read_only=True)
+
+    def submit(edits):
+        trial = dict(check_id='demo', state='passed', checked_at=time.time(), revision=2, data_source_id='demo',
+                     source_revision=1, content_digest=checksum(value), effective_digest=checksum(value),
+                     object_digest=checksum(business), objects=1, passed=1, target_ref='synthetic', adapter_revision='demo_1')
+        body = Publication(request_id='first', base_release_id=base['release_id'], base_digest=base['package_digest'],
+                           mode='sql', object_digest=checksum(business), relation_digest=checksum(relations),
+                           mapping=value, evidence=trial, edits=edits)
+        return register_mapping(store, actor, 'ontology_demo', body)
+
+    with pytest.raises(PackageError, match='Invalid read-only mapping'):
+        submit([dict(op='exclude_field', object='示例', field='parent', reason='synthetic')])
+    obj['fields']['parent'] = dict(source='parent')
+    result = submit([])
+    event = StatusEvent(status='verified', evidence=dict(run_id='run', snapshot_id='snap', receipt_ref='receipt',
+        release_id=base['release_id'], content_digest=checksum(value), effective_digest=checksum(value),
+        object_digest=checksum(business), purpose='business', execution_kind='qa', target_ref='synthetic',
+        source_revision=1, adapter_revision='demo_1', mapping_used=True, covered_objects=['示例']))
+    assert change_status(store, actor, 'ontology_demo', result['mapping_id'], event)['status'] == 'verified'
+
+
+def test_retirement_blocks_new_derived_writes_but_preserves_retries(store, monkeypatch):
+    base = publish(store)
+    actor, result, payload = derived(store, base)
+    assert store.reserve(payload, actor) == (result, False)
+    for kind in ('release', 'evaluation_snapshot'):
+        with pytest.raises(PackageError) as exc:
+            store.reserve(dict(payload, request_id='new_' + kind, kind=kind), actor)
+        assert exc.value.code == 'publication_retired'
 
 
 def test_external_without_project_and_cross_service_owner_access(store):
@@ -390,7 +625,9 @@ def test_concurrent_reservations_have_distinct_versions(store):
     base = publish(store)
     def reserve(number):
         with store.io.lock():
-            return derived(store, base, f'request_{number}')[1]['version']
+            return store.reserve(dict(request_id=f'request_{number}', ontology_id=base['ontology_id'],
+                change_type='modeling_content', input_digest='a' * 64, base_release_id=base['release_id'],
+                base_digest=base['package_digest']), Identity('synthetic-owner', 'modeling'))[0]['version']
     with ThreadPoolExecutor(max_workers=4) as workers:
         versions = list(workers.map(reserve, range(8)))
     assert len(set(versions)) == 8
@@ -399,7 +636,9 @@ def test_concurrent_reservations_have_distinct_versions(store):
 
 def test_wrong_base_and_overwrite_of_committed_zip_are_rejected(store):
     base = publish(store)
-    actor, reservation, payload = derived(store, base)
+    actor = Identity('synthetic-owner', 'modeling')
+    payload = dict(change_type='modeling_content', input_digest='a' * 64, ontology_id=base['ontology_id'],
+                   base_release_id=base['release_id'], base_digest=base['package_digest'])
     with pytest.raises(PackageError, match='digest mismatch'):
         store.reserve({**payload, 'request_id': 'wrong_base', 'base_digest': '0' * 64}, actor)
     with pytest.raises(PackageError, match='not found'):

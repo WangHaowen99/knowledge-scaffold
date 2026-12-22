@@ -646,7 +646,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 | `limits` | object | `{json_body_bytes, file_write_bytes, material_upload_bytes, attachment_bytes, attachments_per_message, project_import_bytes, pack_upload_bytes, pack_private_upload_bytes, page_size_max}`，数值同 1.8 |
 | `material_types` | string[] | 允许的资料扩展名 |
 | `features.drawio` | bool | drawio 静态页是否可用 |
-| `features.plugin_dev` | bool | 插件开发是否开放；默认 false，由 `ONTO_WEB_PLUGIN_DEV_ENABLED` 控制，重启后生效；前端缺少该字段时也按关闭处理 |
+| `features.plugin_dev` | bool | 工作台插件开发是否开放，默认 false，由 `ONTO_WEB_PLUGIN_DEV_ENABLED` 控制，重启后生效。前端缺少该字段时也按关闭处理。此字段不影响开发 Skill 下载（PL-27） |
 | `billing.currency` | string | 金额币种 |
 
 #### C-02 健康检查（旧）
@@ -2806,13 +2806,10 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 #### PL-27 下载开发 Skill
 
-`GET /api/v1/packs/dev-skills/{category}` · 登录即可（可用 `?token=`） · 旧：— · 审计：否 · 依据：ADR-0081 · 页面：plugins
+`GET /api/v1/packs/dev-skills/download` · 登录即可（可用 `?token=`） · 审计：否 · 依据：ADR-0081 · 页面：plugins
 
-- `category`：`capability`、`industry`、`system`、`provider`。
-- 仅在 `features.plugin_dev=true` 时开放；关闭时返回 `403 feature_disabled`，前端隐藏下载入口。
-- 响应 `200`：`application/zip`，`Content-Disposition` 带文件名 `onto-plugin-dev-<category>.zip`。下载时现打包，顶层目录同名，含 `SKILL.md`、`references/`、`platform.json`、`scripts/pack_tool.py`、`scripts/checker/`。`platform.json` 只有公开包。
-- 大小：现在约 70 KiB，最坏约 6 MiB（最多记 500 个公开包，每个包 50 个版本、每类 100 个名字，名字按 80 字符算）。
-- 错误：`404 not_found`（`exporter` 和不认识的分类）。
+- 能力包、行业包、系统知识包、多源连接器分类的「下载开发 Skill」按钮共用此接口，下载不受工作台开关 `features.plugin_dev` 影响。
+- 响应 `200 application/zip`，附件名 `construction-plugin-dev.zip`，`Cache-Control: no-store`。每次请求时组包：基础 Skill 提供统一开发说明和七种骨架，平台提供当前公开插件及版本快照（`platform.json`）、上传限制、协议、同源离线检查器和四类资料与示例。快照沿用公开包数量及版本数上限，排除私有包。
 
 #### PL-28 信任多源连接器
 
