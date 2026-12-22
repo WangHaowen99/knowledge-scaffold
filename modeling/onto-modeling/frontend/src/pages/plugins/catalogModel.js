@@ -52,10 +52,10 @@ export function catOf(query) {
   return c && (PACK_CATEGORIES[c] || c === 'inst' || c === 'upd') ? c : 'all';
 }
 
-// 开发 skill（PL-27）按分类下载；全部、已启用、可更新不是分类，导出器没有 skill
+// 四个分类按钮共用 PL-27 下载地址。
 const DEV_SKILL_CATEGORIES = ['capability', 'industry', 'system', 'provider'];
 export const devSkillOf = (cat) => (DEV_SKILL_CATEGORIES.includes(cat)
-  ? { path: `/packs/dev-skills/${cat}`, filename: `onto-plugin-dev-${cat}.zip` }
+  ? { path: '/packs/dev-skills/download', filename: 'construction-plugin-dev.zip' }
   : null);
 
 // ---------- 卡片 ----------

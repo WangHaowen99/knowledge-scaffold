@@ -6,7 +6,7 @@
 
 静态检查不解析 `concepts.yaml`、`rules.yaml`、`standards.yaml`，也不读知识条目，这些文件写错时上传照样通过。所以打包前要跑第 10 节的自检，启用后按第 11 节确认内容真的被读到。
 
-骨架是 `references/examples/sample-system/`（合成的「示例订单系统」）：`pack_tool.py init <包名>` 复制它并替换包名，之后把合成内容换成需求内容。`kind` 取值、`contributes` 字段、保留名、上传限制见 `references/protocol.md`。
+骨架是 `references/examples/sample-system/`（合成的「示例订单系统」）：`pack_tool.py init <包名> --kind system` 复制它并替换包名，之后把合成内容换成需求内容。`kind` 取值、`contributes` 字段、保留名、上传限制见 `references/protocol.md`。
 
 **数据安全**：表结构、字段定义、数据字典和映射关系都可能属于受保护资料。开发者只用有权使用的资料写包，不把真实系统的字典、客户名、内部地址、凭据和业务数据提交到代码仓库。骨架里的表名、字段名和状态码全部是合成的。静态检查只挡凭据形态的内容，其余靠开发者自查。
 

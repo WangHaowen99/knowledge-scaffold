@@ -5,7 +5,6 @@ import { useApp } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
 import { navigate, pagePath } from '../../app/router.js';
 import { errorText } from '../../api/errors.js';
-import { pluginDevEnabled } from '../../lib/features.js';
 import { PageHead, ShellG } from '../../shell/Shell.jsx';
 import {
   Button, Empty, Icon, Inp, Note, Select,
@@ -16,10 +15,10 @@ import { catOf, devSkillOf, sectionsOf } from './catalogModel.js';
 import { PluginsNav, usePluginProject } from './parts.jsx';
 
 export default function PluginsPage({ route }) {
-  const { api, services, config } = useApp();
+  const { api, services } = useApp();
   const { projectId, setProjectId, projects, ready, invalidProject, loadError } = usePluginProject(route);
   const cat = catOf(route.query);
-  const devSkill = pluginDevEnabled(config) ? devSkillOf(cat) : null;
+  const devSkill = devSkillOf(cat);
   // ?pack= 来自助手推荐卡：搜索框先填上这个包
   const [q, setQ] = useState(route.query?.pack || '');
   const [data, setData] = useState(null);

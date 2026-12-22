@@ -4,7 +4,7 @@
 
 静态检查不解析 `concepts.yaml`、`rules.yaml`、`standards.yaml`，也不读知识条目，这些文件写错时上传照样通过。所以打包前要跑第 11 节的自检，启用后按第 12 节确认内容真的被读到。
 
-骨架是 `references/examples/sample-industry/`：`pack_tool.py init <包名>` 复制它并替换包名，之后把合成内容换成需求内容。`kind` 取值、`contributes` 字段、保留名、上传限制见 `references/protocol.md`。
+骨架是 `references/examples/sample-industry/`：`pack_tool.py init <包名> --kind industry` 复制它并替换包名，之后把合成内容换成需求内容。`kind` 取值、`contributes` 字段、保留名、上传限制见 `references/protocol.md`。
 
 ## 1. 选择放内容的文件
 
