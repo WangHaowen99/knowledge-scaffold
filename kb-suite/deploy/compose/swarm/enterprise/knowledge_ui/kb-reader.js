@@ -48,7 +48,7 @@
   document.addEventListener('pointerdown', event => {
     release();
     if (!(event.target instanceof Element)) return;
-    const workspace = event.target.closest('a[href]')?.closest('.chat-workspace');
+    const workspace = event.target.closest('a[href],button[data-kb-search]')?.closest('.chat-workspace');
     if (workspace?.querySelector('.tool-panel-floating')) {
       held = workspace;
       held.dataset.kbHold = '';
@@ -60,7 +60,10 @@
   document.addEventListener('pointercancel', release, true);
 
   function onLink(event) {
-    const a = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest('a[href]');
+    const search = link ? null : event.target.closest('button[data-kb-search]');
+    const a = link || search?.previousElementSibling;
     if (!a) return;
     const href = a.getAttribute('href');
     if (route.test(href) && (event.type === 'click' || event.type === 'auxclick')) {
@@ -68,17 +71,17 @@
       event.stopPropagation();
       const resolve = window.workswarmResolveKnowledgeCitation;
       if (!resolve) {
-        if (!a.hasAttribute('data-kb-check')) openCitation(href);
+        if (!search && !a.hasAttribute('data-kb-check')) openCitation(href);
         return;
       }
       const current = ++generation;
-      const target = resolve(a);
+      const target = resolve(a, search);
       if (target === href) openCitation(href);
       else if (target) void target.then(hash => {
         if (generation === current && a.isConnected && a.getAttribute('href') === href &&
             hash && route.test(hash) && hash.split('?')[0] === href.split('?')[0]) openCitation(hash);
       });
-    } else {
+    } else if (link) {
       repairAutoLink(a);
     }
   }

@@ -6,7 +6,7 @@
   }
 }
 
-/* A source that fails the numeric check is not a supporting link. */
+/* Distinguish unverified values from an unavailable or unauthorized source. */
 a[data-kb-check] {
   display: inline-block;
   vertical-align: bottom;
@@ -26,6 +26,19 @@ a[data-kb-check]::after {
 
 a[data-kb-locate] { pointer-events: auto; cursor: pointer; }
 a[data-kb-locate]::after { text-decoration: underline; text-underline-offset: 3px; }
+button[data-kb-search] {
+  margin-inline-start: .5em;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 13px;
+}
+/* Generated text keeps the action out of the following citation's DOM Range. */
+button[data-kb-search]::after { content: attr(aria-label); }
 @media (prefers-color-scheme: dark) {
   a[data-kb-check]::after { color: #db782d; }
 }

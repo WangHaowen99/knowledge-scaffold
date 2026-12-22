@@ -3,22 +3,42 @@
 (() => {
   const route = /^#\/kbs\/(ojw_[\w-]{1,128})\/docs\/(ojw_[\w-]{1,128})\?evidence=([\w-]{1,128})$/;
   const link = 'a[href^="#/kbs/"]';
+  const enterprise = Boolean(document.currentScript?.hasAttribute('data-kb-enterprise'));
   const quantity = /(?<![\d.])([+-]?\d+(?:\.\d+)?)(万亿|亿|万|千|百)?(人次|人|户|件|台|元|吨|公斤|千克|千瓦时|千瓦|公里|米|平方米|公顷|亩|美元|百分点|%|‰)/gu;
+  const places = { 万亿: 12, 亿: 8, 万: 4, 千: 3, 百: 2 };
+
+  // Shift the decimal point exactly. Never round a document value through Number.
+  function measureKey([, number, scale, unit]) {
+    const [integer, fraction = ''] = number.replace(/^[+-]/, '').split('.');
+    const point = integer.length + (places[scale] || 0);
+    const digits = (integer + fraction).padEnd(point, '0');
+    const whole = digits.slice(0, point).replace(/^0+/, '') || '0';
+    let end = digits.length;
+    while (end > point && digits[end - 1] === '0') end--;
+    return (number.startsWith('-') ? '-' : '') + whole + '.' + digits.slice(point, end) + unit;
+  }
+
+  function ungroup(text) {
+    return text.normalize('NFKC').replace(/(?<=\d),(?=\d{3}(?!\d))/g, '');
+  }
 
   function measures(text) {
-    const normalized = text.normalize('NFKC').replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
-      .replace(/\s+/gu, '').replaceAll('−', '-');
-    return Array.from(normalized.matchAll(quantity), match => match[0]);
+    const normalized = ungroup(text).replace(/\s+/gu, '').replaceAll('−', '-');
+    return Array.from(normalized.matchAll(quantity));
+  }
+
+  function years(text) {
+    return new Set(Array.from(text.normalize('NFKC').replace(/(\d)\s+年/gu, '$1年')
+      .matchAll(/(?<!\d)((?:19|20)\d\d)年/gu), match => match[1]));
   }
 
   function supported(claim, source) {
     const values = measures(claim);
     if (!values.length) return null;
-    const found = new Set(measures(source.text || ''));
-    if (!values.every(value => found.has(value))) return false;
-    const years = text => Array.from(text.normalize('NFKC').replace(/(\d)\s+年/gu, '$1年').matchAll(/(?<!\d)((?:19|20)\d\d)年/gu), m => m[1]);
-    const requested = new Set(years(claim));
-    const dated = new Set(years(source.title || ''));
+    const found = new Set(measures(source.text || '').map(measureKey));
+    if (!values.every(value => found.has(measureKey(value)))) return false;
+    const requested = years(claim);
+    const dated = years(source.title || '');
     return !(requested.size === 1 && dated.size === 1 && !dated.has([...requested][0]));
   }
 
@@ -67,7 +87,7 @@
 
   async function batchRequest(method, requests) {
     const request = window.workswarmEnterpriseKnowledgeRpc;
-    if (!request) return localBatch(method, requests);
+    if (!request) return enterprise ? new Map() : localBatch(method, requests);
     const result = new Map();
     await Promise.allSettled(requests.map(async (params, i) => {
       const response = await request(method, params, AbortSignal.timeout(9000));
@@ -97,6 +117,22 @@
     return source.historical === false && source.version_id && source.build_id;
   }
 
+  function withYear(claim, context) {
+    if (!claim || years(claim).size) return claim;
+    const dates = years(context);
+    return dates.size === 1 ? [...dates][0] + '年 ' + claim : claim;
+  }
+
+  function nearbyClaim(text) {
+    const claim = text.replace(/【[^】]*】|《[^》]*》/gu, '').trim().slice(-1500);
+    const sentence = claim.split(/[。！？；;!?\n]|\.(?=\s)/u).findLast(part => measures(part).length);
+    if (!sentence) return claim;
+    // Do not carry values across clauses. Retain an explicit year for a later
+    // clause in the same sentence, and leave thousands separators intact.
+    const clause = ungroup(sentence).split(',').findLast(part => measures(part).length);
+    return withYear(clause || sentence, sentence);
+  }
+
   function claimAt(a) {
     const block = a.closest('tr') || a.closest('p,li,blockquote') || a.parentElement;
     const range = document.createRange();
@@ -106,32 +142,54 @@
       range.setStartAfter(earlier);
     }
     range.setEndBefore(a);
-    // A Range flattens table cells without separators. Keep adjacent values distinct
-    // even after measures() removes spaces, including when a row has several links.
-    const text = block.cells && range.commonAncestorContainer === block
-      ? Array.from(range.cloneContents().childNodes, node => node.textContent).join('|')
-      : range.toString();
-    const claim = text.replace(/【[^】]*】|《[^》]*》/gu, '').trim().slice(-1500);
+    // Prefer this cell. A separate citation column refers to the nearest
+    // preceding numeric cell since the last citation, never to the entire row.
+    if (block.cells && range.commonAncestorContainer === block) {
+      const cells = Array.from(range.cloneContents().childNodes, node => nearbyClaim(node.textContent));
+      const value = cells.findLast(cell => measures(cell).length);
+      return withYear(value || '', cells.join('|'));
+    }
+    const claim = nearbyClaim(range.toString());
     // Markdown often puts a single source on the line after the claim.
     const previous = block.previousElementSibling;
     if (!measures(claim).length && /^(?:依据|出处|来源|参考|$)/u.test(claim) &&
         previous?.matches('p') && !previous.querySelector(link) && block.querySelectorAll(link).length === 1) {
-      return previous.textContent.slice(-1500);
+      return nearbyClaim(previous.textContent);
     }
     return claim;
   }
 
   const checked = new WeakMap();
+  const searches = new Map();
   const queue = new Map();
   let running = false;
-  const mismatch = '原引用不符 · 在同一文档中查找数值';
+  const mismatch = '数值未核实 · 查看原引用';
+  const noMatch = '未找到唯一匹配段落 · 查看原引用';
   const retry = '暂时无法核对 · 点击重试';
   const changed = '出处版本已变化，请重新检索';
+
+  function searchAction(a, visible) {
+    const button = searches.get(a);
+    if (!visible) {
+      button?.remove();
+      searches.delete(a);
+    } else if (!button || button.previousElementSibling !== a) {
+      const action = button || document.createElement('button');
+      action.type = 'button';
+      action.dataset.kbSearch = '';
+      action.setAttribute('aria-label', '同文档查找数值');
+      a.after(action);
+      searches.set(a, action);
+    }
+  }
+
   function notice(a, state) {
+    const warning = state === mismatch || state === noMatch;
+    searchAction(a, warning);
     if (state) {
       a.dataset.kbCheck = state;
       a.setAttribute('aria-label', state);
-      if (state === mismatch || state === retry) {
+      if (warning || state === retry) {
         a.dataset.kbLocate = '';
         a.removeAttribute('aria-disabled');
       } else {
@@ -148,56 +206,75 @@
 
   function current(a, item) {
     return a.isConnected && checked.get(a) === item && a.getAttribute('href') === item.href &&
-      claimAt(a) === item.claim;
+      item.rpc === window.workswarmEnterpriseKnowledgeRpc && claimAt(a) === item.claim;
   }
 
-  // Only a user click can start a new search. Never silently replace an
-  // original citation or send the conversation, title or prose as the query.
-  async function locate(a, item) {
-    notice(a, '正在同一文档中查找');
+  function verifyOriginal(source, item) {
+    if (!bound(source, item)) return '出处不可核对，请重新检索';
+    if (!activeBuild(source) || (item.version &&
+        (item.version !== source.version_id || item.build !== source.build_id))) return changed;
+    item.version = source.version_id;
+    item.build = source.build_id;
+    return '';
+  }
+
+  async function findAlternative(a, item) {
+    // Only send the quantities, never the conversation or title.
+    const query = measures(item.claim).slice(0, 4).map(match => match[0]).join(' ').slice(0, 160);
+    const result = await requestOne('search', { query, kb_ids: [item.kb], top_k: 8, include_wiki: false });
+    if (!current(a, item)) return;
+    const prefix = item.doc + ':ev:';
+    const hits = (result?.items || []).filter(hit => hit.kb_id === item.kb &&
+      hit.doc_id === item.doc && hit.anchor_id?.startsWith(prefix) && hit.anchor_id !== item.anchor &&
+      /^[\w-]{1,128}$/.test(hit.anchor_id.slice(prefix.length)) && supported(item.claim, {
+        title: hit.title, text: hit.content,
+      }));
+    if (hits.length !== 1) return;
+    const anchor = hits[0].anchor_id;
+    const candidate = await requestOne('evidence.get', { anchor_id: anchor });
+    if (bound(candidate, { ...item, anchor }) && activeBuild(candidate) &&
+        candidate.version_id === item.version && candidate.build_id === item.build &&
+        supported(item.claim, candidate)) {
+      return '#/kbs/' + item.kb + '/docs/' + item.doc + '?evidence=' + anchor.slice(prefix.length);
+    }
+  }
+
+  // Viewing a disputed source is independent of searching for another one.
+  // Recheck authority, identity and the exact version before either action.
+  async function openWarning(a, item, search) {
+    const warning = a.dataset.kbCheck;
+    notice(a, search ? '正在同一文档中查找' : '正在核对原引用');
     try {
       const original = await requestOne('evidence.get', { anchor_id: item.anchor });
       if (!current(a, item)) return;
-      if (!bound(original, item) || !activeBuild(original)) {
-        notice(a, '出处已变化或不可用，请重新检索');
-        return;
+      const error = verifyOriginal(original, item);
+      if (error) return notice(a, error);
+      if (!search) {
+        notice(a, warning);
+        return item.href;
       }
-      const query = measures(item.claim).slice(0, 4).join(' ').slice(0, 160);
-      const result = await requestOne('search', { query, kb_ids: [item.kb], top_k: 8, include_wiki: false });
+      const alternative = await findAlternative(a, item);
       if (!current(a, item)) return;
-      const prefix = item.doc + ':ev:';
-      const hits = (result?.items || []).filter(hit => hit.kb_id === item.kb &&
-        hit.doc_id === item.doc && hit.anchor_id?.startsWith(prefix) && hit.anchor_id !== item.anchor &&
-        /^[\w-]{1,128}$/.test(hit.anchor_id.slice(prefix.length)) && supported(item.claim, {
-          title: hit.title, text: hit.content,
-        }));
-      if (hits.length === 1) {
-        const anchor = hits[0].anchor_id;
-        const candidate = await requestOne('evidence.get', { anchor_id: anchor });
-        if (!current(a, item)) return;
-        if (bound(candidate, { ...item, anchor }) && activeBuild(candidate) &&
-            candidate.version_id === original.version_id && candidate.build_id === original.build_id &&
-            supported(item.claim, candidate)) {
-          notice(a, mismatch);
-          return '#/kbs/' + item.kb + '/docs/' + item.doc + '?evidence=' + anchor.slice(prefix.length);
-        }
-      }
-      notice(a, '未找到唯一匹配段落，请重新检索');
+      notice(a, alternative ? mismatch : noMatch);
+      return alternative;
     } catch {
       if (current(a, item)) notice(a, retry);
     }
   }
 
-  window.workswarmResolveKnowledgeCitation = a => {
+  window.workswarmResolveKnowledgeCitation = (a, searchButton) => {
+    if (searchButton && searches.get(a) !== searchButton) return;
     if (!a.closest('.chat-workspace, .chat-markdown')) return a.getAttribute('href');
     const item = checked.get(a);
     if (!item || !current(a, item)) {
       scan(a.parentElement);
       void flush();
     }
-    if (!a.dataset.kbCheck) return a.getAttribute('href');
+    if (!a.dataset.kbCheck) return searchButton ? undefined : a.getAttribute('href');
     if (!item || !current(a, item)) return;
-    if (a.dataset.kbCheck === mismatch) return locate(a, item);
+    if (a.dataset.kbCheck === mismatch || a.dataset.kbCheck === noMatch) {
+      return openWarning(a, item, Boolean(searchButton));
+    }
     if (a.dataset.kbCheck === retry) {
       notice(a, '核对引用中');
       queue.set(a, item);
@@ -213,7 +290,7 @@
         const batch = new Map();
         for (const [a, item] of queue) {
           queue.delete(a);
-          if (a.isConnected) batch.set(a, item);
+          if (a.isConnected && item.rpc === window.workswarmEnterpriseKnowledgeRpc) batch.set(a, item);
           if (batch.size === 16) break;
         }
         if (!batch.size) continue;
@@ -224,12 +301,9 @@
           const source = loaded.get(item.anchor);
           if (!loaded.has(item.anchor)) {
             notice(a, retry);
-          } else if (!bound(source, item)) {
-            notice(a, '出处不可核对，请重新检索');
-          } else if (!activeBuild(source)) {
-            notice(a, changed);
           } else {
-            notice(a, supported(item.claim, source) ? '' : mismatch);
+            const error = verifyOriginal(source, item);
+            notice(a, error || (supported(item.claim, source) ? '' : mismatch));
           }
         }
       }
@@ -243,9 +317,13 @@
       if (!match) continue;
       const claim = claimAt(a);
       const last = checked.get(a);
-      if (last?.href === href && last.claim === claim) continue;
+      const rpc = window.workswarmEnterpriseKnowledgeRpc;
+      if (last?.href === href && last.claim === claim && last.rpc === rpc) {
+        if (searches.has(a)) searchAction(a, true);
+        continue;
+      }
       const [, kb, doc, id] = match;
-      const item = { href, claim, kb, doc, anchor: doc + ':ev:' + id };
+      const item = { href, claim, kb, doc, rpc, anchor: doc + ':ev:' + id };
       checked.set(a, item);
       if (measures(claim).length) {
         notice(a, '核对引用中');
@@ -260,12 +338,19 @@
   let timer;
   function refresh(records) {
     if (timer) return;
-    if (records && !records.some(({ target, addedNodes }) =>
+    if (records && !records.some(({ target, addedNodes, removedNodes }) =>
+      (searches.size && removedNodes.length) ||
       (target.parentElement?.closest('.chat-workspace, .chat-markdown') ||
        target.matches?.('.chat-workspace, .chat-markdown') ||
        Array.from(addedNodes).some(n => n.matches?.(link) || n.querySelector?.(link))))) return;
     timer = setTimeout(() => {
       timer = null;
+      for (const a of searches.keys()) {
+        if (!a.isConnected || !route.test(a.getAttribute('href'))) {
+          searchAction(a, false);
+          checked.delete(a);
+        }
+      }
       document.querySelectorAll('.chat-workspace, .chat-markdown:not(.chat-workspace *)').forEach(scan);
       void flush();
     }, 180);
@@ -273,5 +358,6 @@
   new MutationObserver(refresh).observe(document.body, {
     childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href'],
   });
+  window.addEventListener('workswarm:knowledge-rpc-ready', () => refresh());
   refresh();
 })();

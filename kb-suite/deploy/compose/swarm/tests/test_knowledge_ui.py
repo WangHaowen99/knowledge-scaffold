@@ -19,6 +19,7 @@ def test_ui_install_is_idempotent_and_keeps_the_original_scripts(tmp_path, sourc
         installer.install(tmp_path, source=source)
     content = index.read_text()
     assert content.count('/app.js') == 1
+    assert ('data-kb-enterprise src="/kb-citations.js"' in content) is source
     assets = tmp_path / "public" if source else tmp_path
     for name in ("kb-reader.js", "kb-reader.css", "kb-citations.js"):
         assert content.count('/' + name) == 1
@@ -29,6 +30,14 @@ def test_unexpected_ui_layout_fails_the_build(tmp_path):
     (tmp_path / "index.html").write_text("<html></html>")
     with pytest.raises(ValueError):
         installer.install(tmp_path)
+
+
+def test_source_install_marks_an_existing_citation_script_as_enterprise(tmp_path):
+    index = tmp_path / "index.html"
+    index.write_text('<html><head><script defer src="/kb-citations.js"></script></head></html>')
+    installer.install(tmp_path, source=True)
+    assert index.read_text().count('/kb-citations.js') == 1
+    assert 'data-kb-enterprise src="/kb-citations.js"' in index.read_text()
 
 
 def test_reader_assets_participate_in_enterprise_incremental_build(monkeypatch):

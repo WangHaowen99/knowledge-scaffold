@@ -13,6 +13,10 @@ function setup(url = origin + assets + 'index.html') {
   const events = {};
   const nav = [];
   const pending = [];
+  const host = {
+    dispatchEvent(event) { nav.push([event.name, event.detail]); },
+    setTimeout(callback) { pending.push(callback); },
+  };
   const frame = { contentDocument: { readyState: 'complete', URL: url }, contentWindow: { location: {} } };
   class Element {
     closest() { return this; }
@@ -26,10 +30,7 @@ function setup(url = origin + assets + 'index.html') {
       addEventListener(type, listener) { events[type] = listener; },
       querySelector() { return frame; },
     },
-    window: {
-      dispatchEvent(event) { nav.push([event.name, event.detail]); },
-      setTimeout(callback) { pending.push(callback); },
-    },
+    window: host,
   });
   function fire(href, label = href, type = 'click') {
     const target = Object.assign(new Element(), { href, textContent: label });
@@ -41,8 +42,33 @@ function setup(url = origin + assets + 'index.html') {
     events[type]({ target, type, preventDefault() { prevented = true; }, stopPropagation() {} });
     return { href: target.href, prevented };
   }
-  return { fire, nav, frame, pending };
+  function search(href) {
+    const anchor = Object.assign(new Element(), { href });
+    const button = Object.assign(new Element(), {
+      previousElementSibling: anchor,
+      closest(selector) { return selector === 'button[data-kb-search]' ? this : null; },
+    });
+    anchor.isConnected = true;
+    events.click({ target: button, type: 'click', preventDefault() {}, stopPropagation() {} });
+    return { anchor, button };
+  }
+  return { fire, nav, frame, pending, host, search };
 }
+
+test('the separate search action can only navigate to a verified same-document result', async () => {
+  for (const result of [undefined, link.replace('ojw_doc', 'ojw_other'), link + 'b']) {
+    const { host, search, frame } = setup();
+    let args;
+    host.workswarmResolveKnowledgeCitation = async (anchor, button) => {
+      args = { anchor, button };
+      return result;
+    };
+    const action = search(link);
+    assert.deepEqual(args, action);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(frame.contentWindow.location.hash, result === link + 'b' ? result : undefined);
+  }
+});
 
 test('only a complete OJW reference opens the embedded reader', () => {
   const { fire, nav, frame } = setup();

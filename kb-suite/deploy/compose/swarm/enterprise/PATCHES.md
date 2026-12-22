@@ -76,7 +76,7 @@
 | `patches/0004-enterprise-frontend-composer-http.patch` | 之前集成 · 保留 | 任务栏知识请求缺企业身份上下文 | 按版本提供带身份的 HTTP 调用接口 | `enterpriseBridge.test.ts` | 原生支持鉴权、拒绝响应和个人版兼容 |
 | `patches/0005-enterprise-frontend-scope.patch` | 之前集成 · 保留 | 旧链接可能覆盖已确认的 Agent 上下文 | 优先使用企业入口确认的身份 | `enterpriseRuntimeScope.test.mjs` | 旧链接无法改变已确认的上下文 |
 | `patches/0006-enterprise-frontend-knowledge-before-turn.patch` | 之前集成 · 保留 | 连续选库后立即发送会读到旧选择 | 每轮发送前等待当前会话的选库写入完成 | `draftContext.test.ts` | 首轮和后续轮次都使用最新选择 |
-| `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 由宿主提供鉴权请求并随 Agent 更新 | 切换 Agent 后请求使用新范围 | 原生提供同源调用和身份同步 |
+| `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 宿主提供鉴权请求，在接口就绪或切换 Agent 后通知页面复核引用 | 延迟初始化时不连接单机通道，切换 Agent 后忽略旧响应 | 原生提供同源调用和身份同步 |
 | `patches/0008-enterprise-frontend-knowledge-discovery.patch` | 权限 · 保留 | 聊天未连接时知识库菜单无法加载 | 允许 HTTP 通道就绪后独立发现插件 | 聊天断开时进入知识页，检查连接提示 | 知识页可独立加载且聊天提示正常 |
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
