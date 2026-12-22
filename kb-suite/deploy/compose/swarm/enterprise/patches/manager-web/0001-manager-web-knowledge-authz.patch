@@ -17,26 +17,28 @@ diff --git a/applications/manager/manager_web/src/App.tsx b/applications/manager
 index d90b94c..ff01c2a 100644
 --- a/applications/manager/manager_web/src/App.tsx
 +++ b/applications/manager/manager_web/src/App.tsx
-@@ -105,6 +105,18 @@ function RouteView() {
+@@ -105,6 +105,20 @@ function RouteView() {
    const { user } = useAuth();
    const platformAdmin = isPlatformAdmin(user);
  
 +  // RequireAuth 已校验管理入口资格，具体知识权限由同源 authz-admin 服务端校验。
 +  if (path === '/knowledge-authz' || path === '/knowledge-authz/') {
 +    return (
-+      <iframe
-+        title={t('nav.knowledgeAuthz')}
-+        src="/admin/authz/"
-+        referrerPolicy="no-referrer"
-+        className="min-h-0 w-full flex-1 rounded-xl border-0"
-+      />
++      <div className="knowledge-authz-shell">
++        <iframe
++          title={t('nav.knowledgeAuthz')}
++          src="/admin/authz/"
++          referrerPolicy="no-referrer"
++          className="knowledge-authz-frame"
++        />
++      </div>
 +    );
 +  }
 +
    // AuthorizationPage is retained for future use; old bookmarks return to an available page.
    if (path === '/authorization') {
      if (!platformAdmin && !hasPermission(user, 'iam:role:read')) {
-@@ -115,6 +127,15 @@ function RouteView() {
+@@ -115,6 +129,15 @@ function RouteView() {
  
    if (!platformAdmin) {
      const approvalUiEnabled = isApprovalEnabled(user);
@@ -181,6 +183,41 @@ index 0b6870c..34ed2f1 100644
  @tailwind base;
  @tailwind components;
  @tailwind utilities;
+@@ -3166,3 +3142,34 @@ dialog.resource-preview::backdrop { background: rgb(0 0 0 / .24); }
+ 
+ @media(max-width: 1000px) { .wizard-layout { grid-template-columns: 190px minmax(0, 1fr); } .wizard-card { padding: 20px; } .wizard-endpoint-field { grid-template-columns: 1fr; gap: 5px; } }
+ @media(max-width: 760px) { .wizard-layout { grid-template-columns: 1fr; } .wizard-section-heading, .wizard-endpoints-heading { flex-wrap: wrap; } .wizard-card { padding: 18px; } .wizard-namespace { padding: 12px; } .wizard-namespace .input { max-width: none; } .wizard-actions { flex-wrap: wrap; } }
++
++/* Embedded Knowledge Authorization shell */
++.content:has(.knowledge-authz-shell) {
++  padding: 14px 18px 16px;
++}
++.knowledge-authz-shell {
++  flex: 1 1 auto;
++  min-height: 0;
++  width: 100%;
++  display: flex;
++  flex-direction: column;
++  border-radius: var(--brand-radius, 16px);
++  overflow: hidden;
++  border: 1px solid color-mix(in srgb, var(--brand-blue) 12%, var(--border));
++  background: var(--card);
++  box-shadow: var(--brand-shadow-sm);
++}
++:root:not([data-theme='light']) .knowledge-authz-shell {
++  background: var(--bg);
++  border-color: color-mix(in srgb, var(--brand-blue) 22%, var(--border));
++  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
++}
++.knowledge-authz-frame {
++  display: block;
++  flex: 1 1 auto;
++  width: 100%;
++  height: 100%;
++  min-height: 0;
++  border: 0;
++  background: transparent;
++}
 diff --git a/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx b/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx
 index 53a1291..087719f 100644
 --- a/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx

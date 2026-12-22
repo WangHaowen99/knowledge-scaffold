@@ -1,19 +1,17 @@
 import { Button, ConfigProvider, Input, Modal, Select } from 'antd';
+import { useMemo } from 'react';
 import { ACTIONS, toggleAction } from './access.js';
 import { spaceLabel } from './management.js';
+import { enterpriseAntdTheme, useEnterpriseTheme } from './theme.js';
 import Icon from './Icon.jsx';
 
 export function Theme({ children }) {
+  const mode = useEnterpriseTheme();
+  const themeConfig = useMemo(() => enterpriseAntdTheme(mode), [mode]);
   return (
-    <ConfigProvider button={{ autoInsertSpace: false }} theme={{
-      components: { Table: { headerBorderRadius: 0 }, Button: { primaryShadow: '0 1px 2px #08233519' } },
-      token: {
-        colorPrimary: '#007366', colorLink: '#007366', colorLinkHover: '#03594f',
-        colorText: '#1c303a', colorTextSecondary: '#637580', colorBorder: '#d9e2e6',
-        colorError: '#a94638', colorBgMask: '#14293359', controlHeight: 38, controlHeightLG: 43,
-        fontFamily: 'system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
-      },
-    }}>{children}</ConfigProvider>
+    <ConfigProvider button={{ autoInsertSpace: false }} theme={themeConfig}>
+      {children}
+    </ConfigProvider>
   );
 }
 
@@ -92,19 +90,19 @@ export function ActionGrid({ value, onChange, allowed, busy, compact }) {
   );
 }
 
-export function Person({ label, type = 'user', color = 'green' }) {
+export function Person({ label, type = 'user', color = 'brand' }) {
   const icon = { group: 'UsersRound', all: 'Building2', space: 'FolderClosed' }[type];
   return (
     <div className="person">
       <span aria-hidden="true" className={'avatar ' + color + (type === 'space' ? ' square' : '')}>
         {icon ? <Icon name={icon} /> : Array.from(label)[0]?.toUpperCase()}
-      </span><span>{label}</span>
+      </span><span className="person-name">{label}</span>
     </div>
   );
 }
 
 export function Badge({ role, children }) {
-  const color = !role ? 'green' : role.scope === 'tenant' ? 'green'
+  const color = !role ? 'brand' : role.scope === 'tenant' ? 'indigo'
     : role.actions.includes('download') ? 'purple' : role.actions.includes('upload') ? 'sand' : 'blue';
   return (
     <span className={'badge role-badge ' + color}>

@@ -1,3 +1,6 @@
+import { initEnterpriseTheme } from './theme.js';
+initEnterpriseTheme();
+
 import { Alert, Button, Select, Spin, message } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderApp } from '../bootstrap.jsx';
@@ -146,32 +149,32 @@ function Management() {
     <div className="knowledge-admin">
       {context}
       <aside>
-        <div className="brand controls"><span><Icon name="LibraryBig" size={21} /></span><h1>知识权限管理</h1></div>
+        <div className="brand controls"><span><Icon name="LibraryBig" size={18} /></span><h1>知识权限管理</h1></div>
         {navigation.length > 0 && <nav aria-label="知识权限管理">
           {navigation.map(([section, keys]) => (
             <section key={section}>
               <h3>{section}</h3>
               {keys.map((key) => <button key={key} disabled={busy} aria-current={key === activePage ? 'page' : undefined}
-                onClick={() => navigate(key)}><Icon name={pages[key][1]} />{pages[key][0]}</button>)}
+                onClick={() => navigate(key)}><Icon name={pages[key][1]} size={16} /><span>{pages[key][0]}</span></button>)}
             </section>
           ))}
         </nav>}
         <footer>
-          <Button type="text" loading={busy} icon={<Icon name="RefreshCcw" />}
+          <Button type="text" loading={busy} icon={<Icon name="RefreshCcw" size={15} />}
             onClick={() => load(data?.tenant_id)}>刷新</Button>
           <small>管理身份不包含内容权限</small>
         </footer>
       </aside>
       <div className="workspace">
         <header className="row">
-          <div className="controls">
+          <div className="controls tenant-bar">
             {tenants.length > 0 && <label htmlFor="tenant">当前组织</label>}
             {tenants.length > 0 && <Select id="tenant" aria-label="切换组织" className="tenant-select"
-              variant="borderless" prefix={<Icon name="Building2" />} placeholder="请选择组织"
+              variant="borderless" prefix={<Icon name="Building2" size={15} />} placeholder="请选择组织"
               showSearch optionFilterProp="label" value={data.tenant_id ?? undefined} disabled={busy}
               onChange={(id) => load(id)} options={tenants.map((t) => ({ value: t.tenant_id, label: t.name || t.tenant_id }))} />}
           </div>
-          {(ready || canConfigure) && <div className="person"><span className="avatar square green">我</span>{ROLE[data.scope]}</div>}
+          {(ready || canConfigure) && <div className="person identity-pill"><span className="avatar brand-solid">我</span><span className="identity-role">{ROLE[data.scope]}</span></div>}
         </header>
         <main>
           {!data && busy && <div className="empty"><Spin /><p>正在获取管理范围…</p></div>}
