@@ -142,8 +142,12 @@ def nullable_empty_fields(mapping, converted):
     empty = {}
     for label, records in converted.items():
         obj = mapping['objects'][label]
-        fields = [key for key, rule in obj.get('fields', {}).items() if records and key not in obj['primary_key']
-                  and not rule.get('required') and all(record.get(key, False) is None for record in records)]
+        fields = []
+        for key, rule in obj.get('fields', {}).items():
+            if not records or key in obj['primary_key'] or rule.get('required'):
+                continue
+            if all(record.get(key, False) is None for record in records):
+                fields.append(key)
         if fields:
             empty[label] = fields
     return empty

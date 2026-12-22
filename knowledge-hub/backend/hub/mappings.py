@@ -109,8 +109,9 @@ def checksum(value):
 
 
 def summary(row):
-    result = {key: row[key] for key in ('mapping_id', 'seq', 'parent_mapping_id', 'ontology_id', 'base_release_id', 'base_digest', 'mode', 'object_digest',
-                                      'content_digest', 'status', 'created_at', 'note')}
+    keys = ('mapping_id', 'seq', 'parent_mapping_id', 'ontology_id', 'base_release_id', 'base_digest',
+            'mode', 'object_digest', 'content_digest', 'status', 'created_at', 'note')
+    result = {key: row[key] for key in keys}
     result['revision'] = row.get('revision', 1)
     if row.get('family_id'):
         result.update(family_id=row['family_id'], family_name=row['family_name'], description=row['description'],
@@ -139,16 +140,19 @@ def input_bindings(mode, objects):
     for name, obj in objects.items():
         sources = obj.get('sources', [])
         fields = obj['fields']
-        if projected and (obj['resource'] != name or not sources or any(field['source'] != key for key, field in fields.items())):
-            raise ValueError()
+        if projected:
+            if obj['resource'] != name or not sources or any(field['source'] != key for key, field in fields.items()):
+                raise ValueError()
         resource = sources[0]['resource'] if projected else obj['resource']
         columns = {key: field['source_column' if projected else 'source'] for key, field in fields.items()}
         if (not resource.strip() or not all(column.strip() for column in columns.values())
                 or len(set(columns.values())) != len(columns)):
             raise ValueError()
-        if sources and (len(sources) != 1 or sources[0].get('role') != 'primary' or sources[0]['resource'] != resource
-                        or sources[0]['fields'] != {key: dict(source_column=value) for key, value in columns.items()}):
-            raise ValueError()
+        if sources:
+            if len(sources) != 1 or sources[0].get('role') != 'primary' or sources[0]['resource'] != resource:
+                raise ValueError()
+            if sources[0]['fields'] != {key: dict(source_column=value) for key, value in columns.items()}:
+                raise ValueError()
         result[name] = resource, columns
     return result
 
@@ -235,6 +239,18 @@ def rename_family(store, actor, ontology_id, family_id, body):
     return details
 
 
+def edit_matches(edit, resource, columns):
+    if edit.op == 'exclude_object':
+        return not any((edit.table, edit.column, edit.field)) and bool(edit.reason.strip())
+    if edit.op == 'set_resource':
+        return edit.table == resource and not edit.field and not edit.column
+    if edit.op == 'set_column':
+        return edit.table == resource and columns.get(edit.field) == edit.column
+    if edit.op == 'exclude_field':
+        return bool(edit.reason.strip()) and edit.field not in columns and not any((edit.table, edit.column))
+    return True
+
+
 def register_mapping(store, actor, ontology_id, body):
     require_direct(actor)
     if actor.service != 'evaluation':
@@ -292,9 +308,12 @@ def register_mapping(store, actor, ontology_id, body):
         with zipfile.ZipFile(archive) as package:
             names = {name.removeprefix(ontology_id + '/'): name for name in package.namelist()}
             files = set(names)
-            definition = definitions({name: package.read(full) for name, full in names.items()
-                                      if name.startswith('objects/') and name.endswith('.md')
-                                      or name == 'mappings/object-data-mappings.json'})
+            documents = {}
+            for name, full in names.items():
+                is_object = name.startswith('objects/') and name.endswith('.md')
+                if is_object or name == 'mappings/object-data-mappings.json':
+                    documents[name] = package.read(full)
+            definition = definitions(documents)
         business, relations = definition_parts(definition['objects'])
         if checksum(business) != body.object_digest or (checksum(relations) if relations else None) != body.relation_digest:
             raise PackageError('definition_mismatch', 'Object definition does not match release', 422)
@@ -302,8 +321,10 @@ def register_mapping(store, actor, ontology_id, body):
         effective = effective_digest(body.mode, content_digest, body.binding_extension, body.mapping)
         objects = body.mapping['objects']
         bindings = input_bindings(body.mode, objects)
-        eligible = {name for name, obj in definition['objects'].items() if obj['source_intent'] != 'none'
-                    and any(field['stored'] for field in obj['fields'].values())}
+        eligible = set()
+        for name, obj in definition['objects'].items():
+            if obj['source_intent'] != 'none' and any(field['stored'] for field in obj['fields'].values()):
+                eligible.add(name)
         omitted = {edit.object for edit in effective_edits if edit.op == 'exclude_object'}
         if not omitted <= eligible or set(objects) != eligible - omitted:
             raise ValueError()
@@ -313,14 +334,14 @@ def register_mapping(store, actor, ontology_id, body):
                 if len(dependency) != 4:
                     continue
                 _, target, source_field, target_field = dependency
-                if (source in omitted or target in omitted or (source, source_field) in excluded
-                        or (target, target_field) in excluded):
+                if {source, target} & omitted or {(source, source_field), (target, target_field)} & excluded:
                     raise ValueError()
         for name, obj in objects.items():
             expected = definition['objects'][name]
             required = {key for key, field in expected['fields'].items() if field['stored'] and (name, key) not in excluded}
-            if (expected['source_intent'] == 'none' or expected['primary_key'] != obj.get('primary_key')
-                    or required != set(obj['fields']) or not set(expected['primary_key']) <= required):
+            if expected['source_intent'] == 'none' or expected['primary_key'] != obj.get('primary_key'):
+                raise ValueError()
+            if required != set(obj['fields']) or not set(expected['primary_key']) <= required:
                 raise ValueError()
         if any(not definition['objects'][name]['fields'][field]['stored'] for name, field in excluded):
             raise ValueError()
@@ -330,23 +351,18 @@ def register_mapping(store, actor, ontology_id, body):
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise PackageError('invalid_mapping', 'Invalid read-only mapping', 422) from exc
     evidence = payload['evidence']
-    if (evidence.get('content_digest') != content_digest or evidence.get('effective_digest') != effective
-            or evidence.get('object_digest') != body.object_digest or not evidence.get('check_id')
-            or not -10 <= time.time() - evidence.get('checked_at', 0) <= 600
-            or evidence.get('passed') != len(objects) or evidence.get('objects') != len(objects)):
+    expected = dict(content_digest=content_digest, effective_digest=effective, object_digest=body.object_digest,
+                    passed=len(objects), objects=len(objects))
+    mismatch = any(evidence.get(key) != value for key, value in expected.items())
+    if mismatch or not evidence.get('check_id') or not -10 <= time.time() - evidence.get('checked_at', 0) <= 600:
         raise PackageError('evidence_mismatch', 'Trial does not match mapping', 422)
     seen = set()
     for edit in effective_edits:
         obj = objects.get(edit.object, {})
         resource, columns = bindings.get(edit.object, (None, {}))
         key = edit.object, edit.field
-        if (key in seen or (not obj and edit.op != 'exclude_object')
-                or (edit.op == 'exclude_object' and (edit.table or edit.column or edit.field or not edit.reason.strip()))
-                or (edit.op == 'set_resource' and (edit.table != resource or edit.field or edit.column))
-                or (edit.op == 'set_column' and (
-                edit.table != resource or columns.get(edit.field) != edit.column))
-                or (edit.op == 'exclude_field' and (not edit.reason.strip() or edit.field in columns
-                                                    or edit.table or edit.column))):
+        missing_object = not obj and edit.op != 'exclude_object'
+        if key in seen or missing_object or not edit_matches(edit, resource, columns):
             raise PackageError('invalid_edits', 'Edits do not match effective mapping', 422)
         seen.add(key)
     rows = [family_details(path.parent, read_json(item)) for item in path.parent.glob('map_*.json')]
@@ -383,24 +399,28 @@ def read_record(store, ontology_id, mapping_id):
         expected = effective_digest(row['mode'], row['content_digest'], row.get('binding_extension'), row['mapping'])
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise PackageError('archive_integrity', 'Mapping integrity failure', 503) from exc
-    if (row['ontology_id'] != ontology_id or row['mapping_id'] != mapping_id
-            or checksum(row['mapping']) != row['content_digest']
-            or expected != row.get('effective_digest', row['content_digest'])
-            or checksum({key: row[key] for key in Publication.model_fields if key in row}) != row['intent_digest']):
+    if row['ontology_id'] != ontology_id or row['mapping_id'] != mapping_id:
+        raise PackageError('archive_integrity', 'Mapping integrity failure', 503)
+    if (checksum(row['mapping']) != row['content_digest']
+                or expected != row.get('effective_digest', row['content_digest'])):
+        raise PackageError('archive_integrity', 'Mapping integrity failure', 503)
+    if checksum({key: row[key] for key in Publication.model_fields if key in row}) != row['intent_digest']:
         raise PackageError('archive_integrity', 'Mapping integrity failure', 503)
     row['effective_digest'] = expected
     row.update(status='tested', revision=1, events=[])
     for item in sorted(path.with_suffix('').glob('event_*.json')):
         event = read_json(item)
-        if (not event or event.get('mapping_id') != mapping_id or event.get('revision') != row['revision'] + 1
-                or row['status'] == 'withdrawn' or event.get('status') not in ('verified', 'withdrawn')
-                or checksum({key: value for key, value in event.items() if key != 'digest'}) != event.get('digest')):
+        if not event or event.get('mapping_id') != mapping_id or event.get('revision') != row['revision'] + 1:
+            raise PackageError('archive_integrity', 'Mapping event integrity failure', 503)
+        if row['status'] == 'withdrawn' or event.get('status') not in ('verified', 'withdrawn'):
+            raise PackageError('archive_integrity', 'Mapping event integrity failure', 503)
+        if checksum({key: value for key, value in event.items() if key != 'digest'}) != event.get('digest'):
             raise PackageError('archive_integrity', 'Mapping event integrity failure', 503)
         row['events'].append(event)
         row.update(status=event['status'], revision=event['revision'])
         if event['status'] == 'verified':
-            row['latest_verification'] = {key: event['evidence'][key] for key in (
-                'purpose', 'source_revision', 'target_ref', 'adapter_revision', 'execution_kind', 'run_id')}
+            keys = ('purpose', 'source_revision', 'target_ref', 'adapter_revision', 'execution_kind', 'run_id')
+            row['latest_verification'] = {key: event['evidence'][key] for key in keys}
     return family_details(path.parent, row)
 
 
@@ -415,12 +435,16 @@ def change_status(store, actor, ontology_id, mapping_id, body):
         if row['status'] == 'withdrawn':
             raise PackageError('withdrawn', 'Mapping withdrawn', 409)
         trial = row['evidence']
-        if (not evidence or evidence.content_digest != row['content_digest'] or evidence.effective_digest != row['effective_digest']
-                or evidence.object_digest != row['object_digest'] or evidence.release_id != row['base_release_id']
-                or (evidence.purpose == 'search') != (evidence.execution_kind == 'mcp')
-                or (not row.get('family_id') and any(getattr(evidence, key) != trial.get(key)
-                    for key in ('target_ref', 'adapter_revision', 'purpose', 'source_revision')))
-                or sorted(evidence.covered_objects) != sorted(row['mapping']['objects'])):
+        if (not evidence or evidence.content_digest != row['content_digest']
+                        or evidence.effective_digest != row['effective_digest']):
+            raise PackageError('evidence_mismatch', 'Incomplete or inconsistent evidence', 422)
+        if (evidence.object_digest != row['object_digest'] or evidence.release_id != row['base_release_id']
+                        or (evidence.purpose == 'search') != (evidence.execution_kind == 'mcp')):
+            raise PackageError('evidence_mismatch', 'Incomplete or inconsistent evidence', 422)
+        trial_keys = ('target_ref', 'adapter_revision', 'purpose', 'source_revision')
+        if not row.get('family_id') and any(getattr(evidence, key) != trial.get(key) for key in trial_keys):
+            raise PackageError('evidence_mismatch', 'Incomplete or inconsistent evidence', 422)
+        if sorted(evidence.covered_objects) != sorted(row['mapping']['objects']):
             raise PackageError('evidence_mismatch', 'Incomplete or inconsistent evidence', 422)
     elif evidence or not body.note.strip():
         raise PackageError('reason_required', 'Withdrawal requires a reason and no evidence', 422)
@@ -501,17 +525,17 @@ def register_routes(router, operation):
         with operation(request) as (store, actor):
             return register_mapping(store, actor, ontology_id, body)
 
-    @router.post(path + '/families/{family_id}/details')
+    @router.post(f"{path}/families/{{family_id}}/details")
     def update_details(ontology_id: str, family_id: str, request: Request, body: FamilyDetails):
         with operation(request) as (store, actor):
             return rename_family(store, actor, ontology_id, family_id, body)
 
-    @router.post(path + '/families/{family_id}/removal')
+    @router.post(f"{path}/families/{{family_id}}/removal")
     def removal(ontology_id: str, family_id: str, request: Request, body: FamilyRemoval):
         with operation(request) as (store, actor):
             return remove_family(store, actor, ontology_id, family_id, body)
 
-    @router.get(path + '/publications/{request_id}')
+    @router.get(f"{path}/publications/{{request_id}}")
     def publication(ontology_id: str, request_id: str, request: Request):
         with operation(request) as (store, actor):
             require_direct(actor)
@@ -533,13 +557,20 @@ def register_routes(router, operation):
             require_direct(actor)
             store.owned(ontology_id, actor.subject)
             directory = store.root_of(ontology_id) / 'mappings'
-            rows = [summary(row) for item in directory.glob('map_*.json')
-                    if not (row := mapping_record(store, actor, ontology_id, item.stem)).get('removed')]
-            rows = [row for row in rows if (not mode or row['mode'] == mode)
-                    and (not object_digest or row['object_digest'] == object_digest)]
+            rows = []
+            for item in directory.glob('map_*.json'):
+                record = mapping_record(store, actor, ontology_id, item.stem)
+                if record.get('removed'):
+                    continue
+                row = summary(record)
+                if mode and row['mode'] != mode:
+                    continue
+                if object_digest and row['object_digest'] != object_digest:
+                    continue
+                rows.append(row)
             return store.page(sorted(rows, key=lambda row: row['created_at'], reverse=True), offset, limit)
 
-    @router.get(path + '/diff')
+    @router.get(f"{path}/diff")
     def diff(ontology_id: str, request: Request, left: str, right: str):
         with operation(request) as (store, actor):
             return differences(mapping_record(store, actor, ontology_id, left),
@@ -549,9 +580,10 @@ def register_routes(router, operation):
     def detail(ontology_id: str, mapping_id: str, request: Request):
         with operation(request) as (store, actor):
             row = mapping_record(store, actor, ontology_id, mapping_id)
+            keys = ('status', 'created_at', 'note', 'revision')
+            events = [{key: event[key] for key in keys} for event in row['events']]
             return dict(summary(row), edits=row['edits'], effective_edits=row.get('effective_edits', row['edits']),
-                        binding_extension=row.get('binding_extension'), events=[{key: event[key] for key in (
-                'status', 'created_at', 'note', 'revision')} for event in row['events']])
+                        binding_extension=row.get('binding_extension'), events=events)
 
     @router.post(path + '/{mapping_id}/status')
     def status(ontology_id: str, mapping_id: str, request: Request, body: StatusEvent):

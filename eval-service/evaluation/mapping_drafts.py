@@ -100,11 +100,21 @@ def legacy_keys(files):
         raise ValueError('invalid_legacy_mapping')
     result = {}
     for name, item in pairs:
-        if not isinstance(name, str) or not name.strip() or not isinstance(item, dict) or name.strip() in result:
+        invalid_name = not isinstance(name, str) or not name.strip()
+        if invalid_name or not isinstance(item, dict) or name.strip() in result:
             raise ValueError('invalid_legacy_mapping')
         primary = item.get('primary_key')
         result[name.strip()] = [primary] if isinstance(primary, str) else primary
     return result
+
+def valid_primary(primary, fields, explicit, legacy):
+    if not isinstance(primary, list) or (explicit and explicit != primary):
+        return False
+    if primary and legacy and legacy != primary:
+        return False
+    if any(not isinstance(key, str) or not fields.get(key, {}).get('stored') for key in primary):
+        return False
+    return len(set(primary)) == len(primary)
 
 
 def definitions(raw, display=None):
@@ -137,19 +147,17 @@ def definitions(raw, display=None):
             raise Failure('definition_invalid', '存储字段标记格式无效', 422)
         for field in parsed['fields']:
             key = field['key']
-            if key in fields or type(stored.get(key, True)) is not bool:
+            if key in fields or not isinstance(stored.get(key, True), bool):
                 raise Failure('definition_invalid', '字段重复或标记无效', 422)
             fields[key] = dict(type=field['type'], stored=stored.get(key, True) and not mapping_rules._is_non_stored(field))
         explicit = [field['key'] for field in parsed['fields'] if field['primary']]
         primary = header.get('primary_key', explicit)
         intent = header.get('source_intent', 'none' if parsed['declared_none'] else 'unspecified')
-        if (intent not in ('none', 'unspecified') or not isinstance(primary, list)
-                or any(not isinstance(key, str) or key not in fields or not fields[key]['stored'] for key in primary)
-                or len(set(primary)) != len(primary) or (explicit and explicit != primary)
-                or (primary and legacy.get(path.stem) and legacy[path.stem] != primary)):
+        if intent not in ('none', 'unspecified') or not valid_primary(primary, fields, explicit, legacy.get(path.stem)):
             raise Failure('key_conflict', f'{path.stem} 的主键或来源声明不一致', 422)
         objects[path.stem] = dict(fields=fields, primary_key=primary, source_intent=intent)
-        if relations := relation_dependencies(text):
+        relations = relation_dependencies(text)
+        if relations:
             objects[path.stem]['relations'] = relations
     if not 1 <= len(objects) <= 2000:
         raise Failure('definition_limit', '对象数量必须在 1–2,000 之间', 422)
@@ -179,6 +187,24 @@ def protected_fields(raw):
     return {name: sorted(fields) for name, fields in protected.items()}
 
 
+def unresolved_edit(edit, obj, tables, protected):
+    if not obj or obj['source_intent'] == 'none':
+        return True
+    operation = edit['op']
+    if operation == 'exclude_object':
+        return edit['object'] in protected
+    if operation == 'set_resource':
+        return edit['table'] not in tables
+    if operation not in ('set_column', 'exclude_field'):
+        return False
+    field = edit['field']
+    if not obj['fields'].get(field, {}).get('stored'):
+        return True
+    if operation == 'exclude_field':
+        return field in obj['primary_key'] or field in protected.get(edit['object'], [])
+    return edit.get('table') not in tables or not IDENTIFIER.fullmatch(edit.get('column', ''))
+
+
 def generate(objects, tables, edits, protected=None, previous=None):
     protected = protected or {}
     if len(objects) > 2000 or len(tables) > 500 or any(len(columns) > 256 for columns in tables.values()):
@@ -186,13 +212,7 @@ def generate(objects, tables, edits, protected=None, previous=None):
     mapped, issues = {}, []
     for edit in edits:
         obj = objects.get(edit['object'])
-        if (not obj or obj['source_intent'] == 'none'
-                or (edit['op'] == 'exclude_object' and edit['object'] in protected)
-                or (edit['op'] == 'set_resource' and edit['table'] not in tables)
-                or (edit['op'] in ('set_column', 'exclude_field') and not obj['fields'].get(edit['field'], {}).get('stored'))
-                or (edit['op'] == 'exclude_field' and edit['field'] in [*obj['primary_key'], *protected.get(edit['object'], [])])
-                or (edit['op'] == 'set_column' and (edit.get('table') not in tables
-                    or not IDENTIFIER.fullmatch(edit.get('column', ''))))):
+        if unresolved_edit(edit, obj, tables, protected):
             issues.append(dict(object=edit['object'], fields=[edit['field']], code='unresolved_edit'))
     for name, obj in objects.items():
         if obj['source_intent'] == 'none':
@@ -285,6 +305,21 @@ def graph_projection(mapping):
             field.update(source_column=field['source'], source=key)
 
 
+def valid_import_binding(name, obj, sources, tables):
+    if obj['resource'] != name or len(sources) != 1 or sources[0].get('role') != 'primary':
+        return False
+    source = sources[0]
+    if source['resource'] not in tables or set(source['fields']) != set(obj['fields']):
+        return False
+    for key, field in obj['fields'].items():
+        column = field.get('source_column')
+        if field['source'] != key or column != source['fields'][key]['source_column']:
+            return False
+        if column not in tables[source['resource']]['columns']:
+            return False
+    return True
+
+
 def import_relations(raw, mapping, tables):
     files, _ = unpack(raw)
     docs = {PurePosixPath(path).stem: content.decode('utf-8-sig') for path, content in files.items()
@@ -292,19 +327,16 @@ def import_relations(raw, mapping, tables):
     objects = mapping['objects']
     for name, obj in objects.items():
         sources = obj.get('sources', [])
-        if (obj['resource'] != name or len(sources) != 1 or sources[0].get('role') != 'primary'
-                or sources[0]['resource'] not in tables or set(sources[0]['fields']) != set(obj['fields'])
-                or any(field['source'] != key or field.get('source_column') != sources[0]['fields'][key]['source_column']
-                       or field.get('source_column') not in tables[sources[0]['resource']]['columns']
-                       for key, field in obj['fields'].items())):
+        if not valid_import_binding(name, obj, sources, tables):
             raise Failure('graph_mapping_invalid', '图导入需要单一输入表、完整字段绑定及业务对象标签', 422)
     relations, skipped = mapping_rules.graph_relations(docs, set(objects))
     for name, edges in relations.items():
         for edge in edges:
             for endpoint, prop in ((name, 'sourceJoinProperty'), (edge['target'], 'targetJoinProperty')):
                 obj = objects[endpoint]
-                if ((not edge.get(prop) and len(obj['primary_key']) != 1)
-                        or (edge.get(prop) and edge[prop] not in obj['fields'])):
+                join = edge.get(prop)
+                invalid = join not in obj['fields'] if join else len(obj['primary_key']) != 1
+                if invalid:
                     raise Failure('graph_join_required', '请明确关系两端的关联字段，不能推断复合主键', 422)
     return dict(relations=relations, skipped=skipped)
 
@@ -339,7 +371,8 @@ def apply_edits(draft, changes):
             edits.pop(key)
             continue
         if change.op in ('set_resource', 'exclude_object'):
-            if not obj or obj['source_intent'] == 'none' or change.field or change.column:
+            unavailable = not obj or obj['source_intent'] == 'none'
+            if unavailable or change.field or change.column:
                 raise Failure('invalid_object', '请选择可映射对象', 422)
             if change.op == 'set_resource' and change.table not in draft['tables']:
                 raise Failure('table_missing', '目标资源不存在', 422)
@@ -483,14 +516,26 @@ def direct_graph(connection, ontology_id, mapping=None, *, catalog=None):
                         matched = matched or row is not None
                     if not matched:
                         raise Failure('graph_empty', '当前隔离范围未匹配图数据，请核对隔离字段和值', 422)
+        return None
     except Failure:
         raise
     except Exception as exc:
         raise Failure('graph_check_unavailable', '无法读取目标图结构或属性，请检查权限及隔离范围', 422) from exc
 
 
+def trial_matches(result, expected, objects):
+    if result.get('ok') is not True or result.get('schema_match') is not True:
+        return False
+    if any(result.get(key) != value for key, value in expected.items()):
+        return False
+    checks = result.get('checks', [])
+    if len(checks) != len(objects):
+        return False
+    return {item.get('object') for item in checks if item.get('ok') is True} == set(objects)
+
+
 def register(app, prefix, actor, store, packages, sources, consumer, http, ref_type):
-    path = prefix + '/mapping-drafts'
+    path = f"{prefix}/mapping-drafts"
     workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='mapping-check')
     capacity = BoundedSemaphore(16)
     app.state.mapping_workers = workers
@@ -522,7 +567,8 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             if catalog is not None:
                 catalog['graph_import'] = True
             return {name: sorted(table['columns']) for name, table in tables.items()}
-        if source.get('provider') == 'neo4j' and source['mode'] == 'connection' and not source.get('import_data') and not source.get('direct_runtime'):
+        graph_connection = source.get('provider') == 'neo4j' and source['mode'] == 'connection'
+        if graph_connection and not source.get('import_data') and not source.get('direct_runtime'):
             return direct_graph(store.decrypt(source['connection']), ontology_id, catalog=catalog)
         if source['mode'] == 'dataset':
             if not dataset(source):
@@ -625,12 +671,12 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             store.put_setting('dataset-run:' + check_id, None)
             store.put_setting('mapping-trial:' + check_id, None)
 
-    @app.get(prefix + '/mapping-families')
+    @app.get(f"{prefix}/mapping-families")
     def families(request: Request, offset: int = 0):
         owner, _ = actor(request)
         return store.list(owner, 'mapping-families', max(0, offset))
 
-    @app.patch(prefix + '/mapping-families/{family_id}')
+    @app.patch(f"{prefix}/mapping-families/{{family_id}}")
     def edit_family(family_id: str, body: FamilyPatch, request: Request):
         owner, token = actor(request)
         with publication_locks[hash(owner) % len(publication_locks)]:
@@ -689,16 +735,18 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         except Failure as exc:
             raise Failure('removal_unavailable', '无法核实版本和工作空间选用情况，请刷新后重试。',
                           exc.status, 'dependency') from exc
-        if (not isinstance(reply, dict) or reply.get('mapping_ids') != sorted(versions)
-                or type(reply.get('active')) is not int or not isinstance(reply.get('workspaces'), list)
-                or (confirm and not reply['workspaces'] and reply.get('removed') is not True)):
+        if not isinstance(reply, dict) or reply.get('mapping_ids') != sorted(versions):
+            raise Failure('removal_unavailable', '无法确认删除结果，请刷新后重试。', 502)
+        if type(reply.get('active')) is not int or not isinstance(reply.get('workspaces'), list):
+            raise Failure('removal_unavailable', '无法确认删除结果，请刷新后重试。', 502)
+        if confirm and not reply['workspaces'] and reply.get('removed') is not True:
             raise Failure('removal_unavailable', '无法确认删除结果，请刷新后重试。', 502)
         result['active'] = reply['active']
         result['workspaces'] = [dict(name=item['name'], version=versions[item['mapping_id']])
                                 for item in reply['workspaces']]
         return result
 
-    @app.get(prefix + '/mapping-families/{family_id}/removal')
+    @app.get(f"{prefix}/mapping-families/{{family_id}}/removal")
     def preview_removal(family_id: str, request: Request):
         owner, token = actor(request)
         with publication_locks[hash(owner) % len(publication_locks)]:
@@ -707,14 +755,15 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
                 state = removal_state(owner, family_id)
         return removal_impact(token, *state)
 
-    @app.delete(prefix + '/mapping-families/{family_id}')
+    @app.delete(f"{prefix}/mapping-families/{{family_id}}")
     def remove_family(family_id: str, request: Request, fingerprint: str = ''):
         owner, token = actor(request)
         with publication_locks[hash(owner) % len(publication_locks)]:
             reconcile(owner, token, family_id)
             with store.transaction():
                 family, drafts, versions = removal_state(owner, family_id)
-                if (fingerprint or drafts or versions) and fingerprint != digest([family, drafts, versions]):
+                has_state = fingerprint or drafts or versions
+                if has_state and fingerprint != digest([family, drafts, versions]):
                     raise Failure('revision_conflict', 'Mapping 已变更，请重新确认删除范围。', 409)
                 impact = removal_impact(token, family, drafts, versions, confirm=True)
                 if impact['workspaces']:
@@ -738,8 +787,9 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         if family_id is not None:
             family = store.get(owner, workspace_sources.identifier(family_id), 'mapping-families')
             family_name, description = family['name'], family['description']
-        if (not isinstance(family_name, str) or not isinstance(description, str) or len(description) > 100
-                or (('family_name' in body or family_id) and not 1 <= len(family_name.strip()) <= 48)):
+        if not isinstance(family_name, str) or not isinstance(description, str) or len(description) > 100:
+            raise Failure('invalid_name', 'Mapping 名称应为 1～48 个字符，描述最多 100 个字符', 422)
+        if ('family_name' in body or family_id) and not 1 <= len(family_name.strip()) <= 48:
             raise Failure('invalid_name', 'Mapping 名称应为 1～48 个字符，描述最多 100 个字符', 422)
         origin = body.get('schema_source')
         if (not isinstance(origin, dict) or not isinstance(origin.get('data_source_id'), str)
@@ -747,9 +797,10 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             raise Failure('source_required', '请选择数据源', 422)
         source = store.get(owner, origin['data_source_id'], 'data-sources')
         kind = 'upload' if source['mode'] == 'dataset' else source['mode']
-        if kind != origin.get('kind') or (kind == 'workspace' and (
-                source['workspace_ref'] != origin.get('workspace_ref') or
-                source['workspace_ref']['ontology_id'] != ref['ontology_id'])):
+        if kind != origin.get('kind'):
+            raise Failure('target_changed', '结构来源与数据源不一致', 409)
+        if kind == 'workspace' and (source['workspace_ref'] != origin.get('workspace_ref')
+                                    or source['workspace_ref']['ontology_id'] != ref['ontology_id']):
             raise Failure('target_changed', '结构来源与数据源不一致', 409)
         raw, base = packages.fetch(ref, token)
         if base['kind'] != 'release':
@@ -759,8 +810,13 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         catalog = {'field_names': display}
         if 'tables' in origin:
             supplied = origin['tables']
-            if (source.get('provider') != 'nl2sql_template' or not isinstance(supplied, dict) or not 1 <= len(supplied) <= 500
-                    or any(not isinstance(columns, list) or not 1 <= len(columns) <= 256 for columns in supplied.values())):
+            if (
+                source.get('provider') != 'nl2sql_template'
+                or not isinstance(supplied, dict)
+                or not 1 <= len(supplied) <= 500
+            ):
+                raise Failure('schema_invalid', '仅模板来源可手工提供表名和列名列表', 422)
+            if any(not isinstance(columns, list) or not 1 <= len(columns) <= 256 for columns in supplied.values()):
                 raise Failure('schema_invalid', '仅模板来源可手工提供表名和列名列表', 422)
             if kind == 'workspace':
                 workspace_sources.resolve(consumer, token, source['workspace_ref'])
@@ -776,9 +832,13 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         if parent_id is not None:
             parent_id = workspace_sources.identifier(parent_id)
             parent = packages.call('GET', f"/api/packages/{ref['ontology_id']}/mappings/{parent_id}", token)
-            if (parent.get('family_id') != family_id or parent.get('mapping_id') != parent_id or parent.get('ontology_id') != ref['ontology_id']
-                    or parent.get('mode') != mode or parent.get('status') not in ('tested', 'verified')
-                    or not isinstance(parent.get('edits'), list)):
+            expected_parent = dict(family_id=family_id, mapping_id=parent_id, ontology_id=ref['ontology_id'], mode=mode)
+            mismatch = any(parent.get(key) != value for key, value in expected_parent.items())
+            if (
+                mismatch
+                or parent.get('status') not in ('tested', 'verified')
+                or not isinstance(parent.get('edits'), list)
+            ):
                 raise Failure('incompatible_parent', '父版本不兼容或没有可重放的编辑记录', 409)
             inherited = [Edit.model_validate(item).model_dump(exclude_defaults=True)
                          for item in parent.get('effective_edits', parent['edits'])]
@@ -868,7 +928,9 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             raise Failure('invalid_mapping', '请先处理未匹配字段或主键', 422, details={'issues': draft['issues']})
         source = store.get(owner, draft['data_source_id'], 'data-sources')
         check_id = uuid.uuid4().hex
-        if not dataset(source) and source['mode'] != 'workspace' and not source.get('direct_runtime') and (source['mode'] != 'connection' or source['provider'] not in ('nl2sql_http', 'nl2sql_template', 'neo4j')):
+        managed = dataset(source) or source['mode'] == 'workspace' or source.get('direct_runtime')
+        if not managed and (source['mode'] != 'connection' or source['provider'] not in (
+                'nl2sql_http', 'nl2sql_template', 'neo4j')):
             raise Failure('capability_missing', '当前来源尚不支持独立只读试查', 422)
         if not capacity.acquire(blocking=False):
             raise Failure('trial_busy', '试查队列已满，请稍后重试', 429)
@@ -939,21 +1001,14 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             result = consumer.call('POST', f"/ontologies/{ref['ontology_id']}/data-mapping/test", token,
                                    ref['workspace_id'], json=dict(expected, mode=draft['mode'], revision=draft['revision'],
                                                                   binding_extension=draft.get('binding_extension'), mapping=draft['mapping']))
-            checks = result.get('checks', [])
-            if (result.get('ok') is not True or result.get('schema_match') is not True
-                    or any(result.get(key) != value for key, value in expected.items())
-                    or len(checks) != len(draft['mapping']['objects'])
-                    or {item.get('object') for item in checks if item.get('ok') is True} != set(draft['mapping']['objects'])):
+            if not trial_matches(result, expected, draft['mapping']['objects']):
                 raise Failure('trial_failed', '工作空间试查回执与草稿不一致', 422)
         elif source.get('direct_runtime'):
             result = workspace_sources.direct_request(consumer, token, source['provider'], source['purpose'],
                 store.decrypt(source['connection']), 'trial', ontology_id=draft['package_ref']['ontology_id'],
                 mapping=draft['mapping'], binding_extension=draft.get('binding_extension'))
-            checks = result.get('checks', [])
-            if (result.get('ok') is not True or result.get('schema_match') is not True
-                    or result.get('effective_digest') != draft['effective_digest']
-                    or len(checks) != len(draft['mapping']['objects'])
-                    or {item.get('object') for item in checks if item.get('ok') is True} != set(draft['mapping']['objects'])):
+            expected = {'effective_digest': draft['effective_digest']}
+            if not trial_matches(result, expected, draft['mapping']['objects']):
                 raise Failure('trial_failed', '连接试查回执与草稿不一致', 422)
         elif draft.get('graph_import'):
             from .graph_import import GraphImports
@@ -997,9 +1052,13 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         draft = read(rid, request)
         reconcile(owner, token, draft.get('family_id'))
         trial = draft['checks']['trial']
-        if (trial['state'] != 'passed' or trial.get('check_id') != body.check_id
-                or body.revision != draft['revision'] or body.effective_digest != draft.get('effective_digest')
-                or trial.get('effective_digest') != body.effective_digest or time.time() - trial['checked_at'] > 600):
+        if trial['state'] != 'passed' or trial.get('check_id') != body.check_id or body.revision != draft['revision']:
+            raise Failure('check_expired', '试查记录与草稿不一致或已过期', 409)
+        if (
+            body.effective_digest != draft.get('effective_digest')
+            or trial.get('effective_digest') != body.effective_digest
+            or time.time() - trial['checked_at'] > 600
+        ):
             raise Failure('check_expired', '试查记录与草稿不一致或已过期', 409)
         source = store.get(owner, draft['data_source_id'], 'data-sources')
         if not recheck(owner, source, token, draft):
@@ -1051,13 +1110,13 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
             raise
         return store.finish_publication(owner, task, receipt)
 
-    @app.get(prefix + '/mappings')
+    @app.get(f"{prefix}/mappings")
     def versions(request: Request, ontology_id: str, offset: int = 0):
         _, token = actor(request)
         package = workspace_sources.identifier(ontology_id)
         return packages.call('GET', f'/api/packages/{package}/mappings', token, params={'offset': offset})
 
-    @app.post(prefix + '/mappings/{mapping_id}/verify')
+    @app.post(f"{prefix}/mappings/{{mapping_id}}/verify")
     def verify(mapping_id: str, request: Request, body: dict):
         from .mcp_cases import verification
         owner, token = actor(request)
@@ -1068,10 +1127,10 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         endpoint = f'/api/packages/{package}/mappings/{workspace_sources.identifier(mapping_id)}'
         version = packages.call('GET', endpoint, token)
         evidence = verification(run, version)
-        result = packages.call('POST', endpoint + '/status', token, json=dict(status='verified', evidence=evidence))
+        result = packages.call('POST', f"{endpoint}/status", token, json=dict(status='verified', evidence=evidence))
         return dict(result, run_id=run['id'])
 
-    @app.post(prefix + '/mappings/{mapping_id}/withdraw')
+    @app.post(f"{prefix}/mappings/{{mapping_id}}/withdraw")
     def withdraw(mapping_id: str, request: Request, body: dict):
         _, token = actor(request)
         package = workspace_sources.identifier(body.get('ontology_id'))
@@ -1079,7 +1138,7 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
         return packages.call('POST', endpoint, token, json=dict(status='withdrawn', note=body.get('note'),
                                                                expected_revision=body.get('revision')))
 
-    @app.get(prefix + '/mappings/diff')
+    @app.get(f"{prefix}/mappings/diff")
     def compare(request: Request, left: str, right: str, ontology_id: str = ''):
         _, token = actor(request)
         if left.startswith('draft:') or right.startswith('draft:'):
@@ -1101,19 +1160,22 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
                     continue
                 endpoint = f'/api/packages/{workspace_sources.identifier(ontology_id)}/mappings/{workspace_sources.identifier(key)}'
                 record = packages.call('GET', endpoint, token)
-                content = packages.call('GET', endpoint + '/content', token)
+                content = packages.call('GET', f"{endpoint}/content", token)
                 if record['content_digest'] != 'sha256:' + digest(content):
                     raise Failure('content_corrupt', '映射校验失败', 409)
                 sides[key] = (dict(mapping_id=key, seq=record['seq'], family_id=record.get('family_id'), version_label=record.get('version_label')), content['objects'], record.get('effective_edits', record['edits']), record['base_release_id'],
                               record.get('binding_extension'))
-            if sides[left][0]['family_id'] != sides[right][0]['family_id']:
+            left_side, right_side = sides.get(left), sides.get(right)
+            if left_side is None or right_side is None:
+                raise Failure('invalid_reference', '映射版本不存在', 422)
+            if left_side[0]['family_id'] != right_side[0]['family_id']:
                 raise Failure('family_mismatch', '只能对比同一份 Mapping 的版本', 409)
-            before, after = sides[left][1], sides[right][1]
+            before, after = left_side[1], right_side[1]
             changes, reasons = [], []
-            manual = {(edit['object'], edit['field']) for edit in sides[right][2] if edit not in sides[left][2]}
+            manual = {(edit['object'], edit['field']) for edit in right_side[2] if edit not in left_side[2]}
             for name in sorted(before.keys() | after.keys()):
                 old, new = before.get(name, {}), after.get(name, {})
-                rules = [(sides[key][4] or {}).get('objects', {}).get(name) for key in (left, right)]
+                rules = [(side[4] or {}).get('objects', {}).get(name) for side in (left_side, right_side)]
                 if rules[0] != rules[1]:
                     changes.append(dict(object=name, kind='operation', before=rules[0], after=rules[1]))
                 if not old or not new:
@@ -1132,8 +1194,8 @@ def register(app, prefix, actor, store, packages, sources, consumer, http, ref_t
                         changes.append(dict(object=name, field=field, kind='field', before=previous, after=current))
                         if len(changes) <= 500 and (name, field) in manual:
                             reasons.append(dict(object=name, field=field, reason='manual_edit'))
-            return dict(left=sides[left][0], right=sides[right][0], changes=changes[:500], total=len(changes),
-                        reasons=reasons, base_changed=sides[left][3] != sides[right][3], truncated=len(changes)>500)
+            return dict(left=left_side[0], right=right_side[0], changes=changes[:500], total=len(changes),
+                        reasons=reasons, base_changed=left_side[3] != right_side[3], truncated=len(changes)>500)
         package = workspace_sources.identifier(ontology_id)
         return packages.call('GET', f'/api/packages/{package}/mappings/diff', token,
                              params={'left': workspace_sources.identifier(left), 'right': workspace_sources.identifier(right)})

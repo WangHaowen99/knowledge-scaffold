@@ -931,8 +931,13 @@ class Engine:
             if (completed.get('context_workspace') and completed.get('snapshot_id')
                     and completed['status'] in ('completed', 'cancelled')):
                 try:
-                    self.consumer.call('DELETE', '/evaluation-contexts/' + completed['snapshot_id'], self.token(owner, rid),
-                                       completed['context_workspace'], headers=self.consumer.traffic())
+                    self.consumer.call(
+                        'DELETE',
+                        f"/evaluation-contexts/{completed['snapshot_id']}",
+                        self.token(owner, rid),
+                        completed['context_workspace'],
+                        headers=self.consumer.traffic(),
+                    )
                 except Failure:
                     self.update(owner, rid, context_cleanup_pending=True)
             with self.guard:
@@ -1195,8 +1200,8 @@ class Engine:
                 expected = mcp_cases.qa_receipt_target(run)
                 if not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items()):
                     raise Failure('target_changed', '问答回执与本轮固定目标不一致', 409, 'cases')
-                case['evidence'].update(expected, **{key:receipt.get(key) for key in (
-                    'mapping_used','observed_fields','positive','receipt_ref','operations')})
+                receipt_keys = ('mapping_used', 'observed_fields', 'positive', 'receipt_ref', 'operations')
+                case['evidence'].update(expected, **{key: receipt.get(key) for key in receipt_keys})
             answer=final_answer(response)
             blocker = answer_blocker(response, terminal, revised=uses_revised_scoring(run['judge'])) \
                 if uses_run_contract(run['judge']) else None

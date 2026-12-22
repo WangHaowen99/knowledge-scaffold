@@ -65,7 +65,8 @@ def graph_read_filter(config, ontology_id):
 
 def check_graph_access(consumer, token, config, importing=False):
     if importing:
-        return check_import_workspace(consumer, token, config)
+        check_import_workspace(consumer, token, config)
+        return
     validate_graph_scope(config)
     value = config.get('workspace_value', '').strip()
     if not value:

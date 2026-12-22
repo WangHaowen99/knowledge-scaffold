@@ -26,8 +26,9 @@ def direct_request(consumer, token, provider, purpose, config, action, **kwargs)
 
 
 def direct_config(store, provider, purpose, config, existing):
-    if (not isinstance(config, dict) or not config or len(config) > 64 or
-            any(type(value) not in (str, int, bool, float) or len(str(value)) > 4096 for value in config.values())):
+    if not isinstance(config, dict) or not config or len(config) > 64:
+        raise Failure('connection_invalid', '连接参数格式错误', 422)
+    if any(type(value) not in (str, int, bool, float) or len(str(value)) > 4096 for value in config.values()):
         raise Failure('connection_invalid', '连接参数格式错误', 422)
     result = dict(config)
     if existing and existing.get('provider') == provider and existing.get('connection'):
@@ -95,11 +96,13 @@ def connections(consumer, token):
 
 
 def resolve(consumer, token, ref):
-    if (not isinstance(ref, dict) or set(ref) != REFERENCE_KEYS
-            or not ref['workspace_id'] or not ref['ontology_id']
-            or ref['purpose'] not in ('business', 'search')
-            or not isinstance(ref['target_ref'], str) or not 0 < len(ref['target_ref']) <= 256
-            or type(ref['source_revision']) is not int or ref['source_revision'] < 1):
+    if not isinstance(ref, dict) or set(ref) != REFERENCE_KEYS:
+        raise Failure('reference_invalid', '请选择有效的数据源引用', 422)
+    if not ref['workspace_id'] or not ref['ontology_id'] or ref['purpose'] not in ('business', 'search'):
+        raise Failure('reference_invalid', '请选择有效的数据源引用', 422)
+    if not isinstance(ref['target_ref'], str) or not 0 < len(ref['target_ref']) <= 256:
+        raise Failure('reference_invalid', '请选择有效的数据源引用', 422)
+    if type(ref['source_revision']) is not int or ref['source_revision'] < 1:
         raise Failure('reference_invalid', '请选择有效的数据源引用', 422)
     targets = options(consumer, token, ref['workspace_id'], ref['ontology_id'])
     for target in targets:

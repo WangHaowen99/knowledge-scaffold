@@ -113,7 +113,7 @@ def test_local_mapping_runs_without_daily_configuration(environment, monkeypatch
 
 
 def run_check(client, path, revision, **options):
-    response = client.post(path + '/checks', json={'revision': revision, **options})
+    response = client.post(f"{path}/checks", json={'revision': revision, **options})
     assert response.status_code == 202, response.text
     assert response.json()['trial']['state'] == 'pending'
     for _ in range(100):
@@ -257,7 +257,7 @@ def test_manual_field_uses_live_schema_without_rebinding_or_reusing_evidence(env
     columns[:] = ['id', 'value']
     publication = dict(revision=passed['revision'], request_id='publish', effective_digest=passed['effective_digest'],
                        check_id=passed['checks']['trial']['check_id'])
-    assert client.post(record + '/publications', json=publication).status_code == 409
+    assert client.post(f"{record}/publications", json=publication).status_code == 409
 
 
 def test_uploaded_trial_cleans_isolated_database_after_failure_and_success(environment, monkeypatch):
@@ -282,7 +282,7 @@ def test_uploaded_trial_cleans_isolated_database_after_failure_and_success(envir
     url = '/evaluation/api/mapping-drafts'
     draft = client.post(url, json=dict(package_ref=dict(ontology_id='knowledge_package_demo', release_id='release_demo'),
         schema_source=dict(kind='upload', data_source_id=source['id']))).json()
-    check = url + '/' + draft['id'] + '/checks'
+    check = f"{url}/{draft['id']}/checks"
     failed = run_check(client, check.removesuffix('/checks'), 1)
     assert failed['checks']['trial']['state'] == 'failed'
     assert run_check(client, check.removesuffix('/checks'), failed['revision'])['checks']['trial']['state'] == 'passed'
@@ -343,7 +343,7 @@ def test_named_draft_idempotency_and_isolation(environment):
                 schema_source=dict(kind='connection', data_source_id=saved['id']), family_name=' Items ', request_id='initial')
     first = client.post(url, json=body).json()
     assert first['family_name'] == 'Items'
-    blocked = client.delete('/evaluation/api/data-sources/' + saved['id'])
+    blocked = client.delete(f"/evaluation/api/data-sources/{saved['id']}")
     assert blocked.status_code == 409 and 'Items' in blocked.json()['message']
     assert client.post(url, json=body).json()['id'] == first['id']
     assert client.post(url, json=dict(body, request_id='again', family_name='items')).status_code == 409
@@ -351,14 +351,14 @@ def test_named_draft_idempotency_and_isolation(environment):
     assert client.post(url, json=another).status_code == 409
     assert client.get('/evaluation/api/mapping-families').json()['total'] == 1
     assert client.get(url).json()['total'] == 1
-    family_url = '/evaluation/api/mapping-families/' + first['family_id']
+    family_url = f"/evaluation/api/mapping-families/{first['family_id']}"
     details = dict(name='New name', description='Updated', revision=1)
     assert client.patch(family_url, json=details).is_success
     assert client.patch(family_url, json=details).status_code == 409
     assert client.get(url + '/' + first['id']).json()['family_name'] == 'New name'
     assert {draft['description'] for draft in client.get(url).json()['items']} == {'Updated'}
     assert client.delete(family_url).status_code == 409
-    preview = client.get(family_url + '/removal').json()
+    preview = client.get(f"{family_url}/removal").json()
     assert preview['drafts'] == 1 and preview['versions'] == 0
     assert client.delete(url + '/' + first['id']).is_success
     second = client.post(url, json=another).json()
@@ -366,7 +366,7 @@ def test_named_draft_idempotency_and_isolation(environment):
     assert client.delete(family_url, params={'fingerprint': preview['fingerprint']}).status_code == 409
     assert client.delete(url + '/' + second['id']).is_success
     assert client.delete(family_url).is_success
-    assert client.delete('/evaluation/api/data-sources/' + saved['id']).is_success
+    assert client.delete(f"/evaluation/api/data-sources/{saved['id']}").is_success
     assert client.get('/evaluation/api/mapping-families').json()['total'] == 0
 
 
@@ -423,8 +423,8 @@ def test_independent_draft_edits_and_trial(environment, named):
                 raise Failure('dependency_rejected', '名称已存在', 409, upstream_status=409)
             return dependency(method, base, path, **kwargs)
         deps.json = rejected
-        assert client.post(record + '/publications', json=publication).status_code == 409
-        family_url = '/evaluation/api/mapping-families/' + draft['family_id']
+        assert client.post(f"{record}/publications", json=publication).status_code == 409
+        family_url = f"/evaluation/api/mapping-families/{draft['family_id']}"
         assert client.patch(family_url, json=dict(name='Renamed', description='', revision=1)).is_success
         def timeout(method, base, path, **kwargs):
             if method == 'POST' and path.endswith('/mappings'):
@@ -433,18 +433,18 @@ def test_independent_draft_edits_and_trial(environment, named):
                 return {'receipt': None}
             return dependency(method, base, path, **kwargs)
         deps.json = timeout
-        assert client.post(record + '/publications', json=publication).status_code == 504
+        assert client.post(f"{record}/publications", json=publication).status_code == 504
         assert client.patch(family_url, json=dict(name='Recovered', description='', revision=2)).is_success
         deps.json = dependency
-    assert client.post(record + '/publications', json=publication).status_code == 201
+    assert client.post(f"{record}/publications", json=publication).status_code == 201
     if named:
         assert client.get(url).json()['total'] == 0
         assert client.delete(family_url).status_code == 409
         assert client.get(record).status_code == 404
-        assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
+        assert client.post(f"{record}/publications", json=publication).json()['mapping_id'] == 'map_demo'
         another = client.post(url, json=dict(creation, family_id=draft['family_id'], request_id='edit_demo')).json()
         assert another['id'] != draft['id']
-        assert client.post(record + '/publications', json=publication).is_success
+        assert client.post(f"{record}/publications", json=publication).is_success
         assert client.get(url).json()['items'][0]['id'] == another['id']
         occupied = []
 
@@ -456,7 +456,7 @@ def test_independent_draft_edits_and_trial(environment, named):
             return dependency(method, base, path, **kwargs)
 
         deps.json = removal
-        preview = client.get(family_url + '/removal').json()
+        preview = client.get(f"{family_url}/removal").json()
         assert preview['versions'] == preview['drafts'] == 1
         params = {'fingerprint': preview['fingerprint']}
         occupied.append(dict(name='Demo', mapping_id='map_demo'))
@@ -469,13 +469,13 @@ def test_independent_draft_edits_and_trial(environment, named):
         assert client.post(url, json=dict(creation, family_name='Recovered', request_id='recreate')).is_success
         return
     assert client.patch(record, json=dict(patch, revision=trial['revision'])).json()['checks']['trial']['state'] == 'stale'
-    assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
-    assert client.post(record + '/publications', json=dict(publication, note='other')).status_code == 409
-    assert client.post(record + '/publications', json=dict(publication, request_id='fresh')).status_code == 409
+    assert client.post(f"{record}/publications", json=publication).json()['mapping_id'] == 'map_demo'
+    assert client.post(f"{record}/publications", json=dict(publication, note='other')).status_code == 409
+    assert client.post(f"{record}/publications", json=dict(publication, request_id='fresh')).status_code == 409
     assert client.delete(record + '?revision=1').status_code == 409
     assert client.delete(record).status_code == 200
     assert client.get(record).status_code == 404
-    assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
+    assert client.post(f"{record}/publications", json=publication).json()['mapping_id'] == 'map_demo'
 
 
 def test_workspace_source_rechecks_target_and_excludes_connection(environment):
@@ -572,7 +572,7 @@ def test_workspace_projection_requires_matching_trial_receipt(environment):
     url = '/evaluation/api/mapping-drafts'
     draft = client.post(url, json=dict(package_ref=dict(ontology_id=ref['ontology_id'], release_id='release_demo'),
         schema_source=dict(kind='workspace', data_source_id=source['id'], workspace_ref=ref))).json()
-    check = url + '/' + draft['id'] + '/checks'
+    check = f"{url}/{draft['id']}/checks"
     failed = run_check(client, check.removesuffix('/checks'), 1)
     assert failed['checks']['trial']['state'] == 'failed'
     mismatch = False
@@ -643,10 +643,10 @@ def test_cancelled_trial_cannot_overwrite_edit(environment):
     draft = client.post(url, json=dict(package_ref=dict(ontology_id='knowledge_package_demo', release_id='release_demo'),
         schema_source=dict(kind='connection', data_source_id=source['id']))).json()
     record = url + '/' + draft['id']
-    pending = client.post(record + '/checks', json={'revision':1}).json()
+    pending = client.post(f"{record}/checks", json={'revision':1}).json()
     assert entered.wait(2)
     try:
-        cancel = record + '/checks/' + pending['trial']['check_id'] + '/cancel'
+        cancel = f"{record}/checks/{pending['trial']['check_id']}/cancel"
         for _ in range(2):
             assert client.post(cancel, json={'revision':1,'request_id':'stop'}).json()['state'] == 'cancelled'
         revision = client.get(record).json()['revision']
@@ -694,7 +694,7 @@ def test_retired_tool_evaluation_cannot_create_or_reuse_records(environment):
     package = dict(ontology_id='knowledge_package_demo', release_id='release_demo')
     run = store.create(owner, 'runs', dict(status='interrupted', execution_kind='mcp', package_ref=package))
     path = root + 'runs/' + run['id']
-    assert client.post(path + '/resume').status_code == 409
-    assert client.post(path + '/reruns', json=dict(request_id='new_request', package_ref=package)).status_code == 409
+    assert client.post(f"{path}/resume").status_code == 409
+    assert client.post(f"{path}/reruns", json=dict(request_id='new_request', package_ref=package)).status_code == 409
     assert store.get(owner, run['id'], 'runs')['status'] == 'interrupted'
     assert not deps.submissions and not deps.judge_calls

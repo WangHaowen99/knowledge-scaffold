@@ -52,7 +52,7 @@ def test_legacy_preparation_is_readable_but_cannot_start_a_new_data_run(environm
     owner = client.get('/evaluation/api/session').json()['subject']
     preparation = app.state.store.create(owner, 'preparations', dict(status='ready', intent={},
         base=deps.receipt, package_ref=deps.receipt, source={'mode': 'connection'}, mapping=None))
-    assert client.get('/evaluation/api/package-preparations/' + preparation['id']).status_code == 200
+    assert client.get(f"/evaluation/api/package-preparations/{preparation['id']}").status_code == 200
     response = client.post('/evaluation/api/runs', json=dict(request_id='fresh', preparation_id=preparation['id'], eval_set_id='set'))
     assert response.status_code == 422 and response.json()['code'] == 'mapping_required'
     assert not deps.submissions and not deps.requests

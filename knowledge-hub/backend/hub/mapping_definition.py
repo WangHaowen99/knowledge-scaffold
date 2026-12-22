@@ -36,7 +36,7 @@ def parse_document(raw, legacy=None):
         key = next((values[name] for name in ('英文名称', '字段key', 'fieldkey', 'key') if name in values), '')
         if key.lower() in ('', '无', '-', '—', '–', 'n/a') or key.startswith('{'):
             continue
-        if key in fields or type(stored.get(key, True)) is not bool:
+        if key in fields or not isinstance(stored.get(key, True), bool):
             raise ValueError('invalid_field')
         rule = values.get('属性规则', '')
         persisted = stored.get(key, True) and not any(marker in rule for marker in ('派生：', '派生:', '非库字段'))
@@ -44,12 +44,19 @@ def parse_document(raw, legacy=None):
         if values.get('主键') in ('是', 'true', 'yes', 'Y'):
             explicit.append(key)
     primary = header.get('primary_key', explicit)
-    if (not isinstance(primary, list) or (primary and legacy and legacy != primary) or (explicit and explicit != primary)
-            or any(not isinstance(key, str) or not fields.get(key, {}).get('stored') for key in primary)
-            or len(primary) != len(set(primary))):
+    if not isinstance(primary, list):
+        raise ValueError('invalid_key')
+    if primary and legacy and legacy != primary:
+        raise ValueError('invalid_key')
+    if explicit and explicit != primary:
+        raise ValueError('invalid_key')
+    if any(not isinstance(key, str) or not fields.get(key, {}).get('stored') for key in primary):
+        raise ValueError('invalid_key')
+    if len(primary) != len(set(primary)):
         raise ValueError('invalid_key')
     definition = dict(fields=fields, source_intent=intent, primary_key=primary)
-    if relations := relation_dependencies(text):
+    relations = relation_dependencies(text)
+    if relations:
         definition['relations'] = relations
     return definition
 
@@ -99,7 +106,8 @@ def legacy_keys(files):
         raise ValueError('invalid_legacy_mapping')
     result = {}
     for name, item in pairs:
-        if not isinstance(name, str) or not name.strip() or not isinstance(item, dict) or name.strip() in result:
+        invalid_name = not isinstance(name, str) or not name.strip()
+        if invalid_name or not isinstance(item, dict) or name.strip() in result:
             raise ValueError('invalid_legacy_mapping')
         primary = item.get('primary_key')
         result[name.strip()] = [primary] if isinstance(primary, str) else primary

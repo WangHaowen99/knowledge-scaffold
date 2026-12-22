@@ -225,7 +225,8 @@ class Transport:
                                      'import_receipt_mismatch': '导入回执与当前字段不符，请核对导入数据。'}
                             if reason and reason.group(1) in hints:
                                 raise Failure(reason.group(1), hints[reason.group(1)], 422)
-                        if (method == 'POST' and response.status_code == 422 and
+                        rejected_post = method == 'POST' and response.status_code == 422
+                        if (rejected_post and
                                 re.fullmatch(r'/agentic/(?:evaluation-connections|evaluation-contexts|ontologies/[\w-]+/data-mapping/test)', path)
                                 and re.fullmatch(r'\s*\{\s*"(?:detail|code)"\s*:\s*"graph_empty"\s*\}\s*', text)):
                             raise Failure('graph_empty', '当前隔离范围未匹配图数据，请核对隔离字段和值', 422)
@@ -234,7 +235,7 @@ class Transport:
                             raise Failure('trial_failed', '实际目标试查失败，请检查映射和连接', 422, 'data_import')
                         if path.startswith('/agentic/evaluation-contexts/') and response.status_code == 409:
                             raise Failure('context_changed', '评测上下文或目标已变化，已暂停下发', 409, 'cases')
-                        if (response.status_code == 422 and method == 'POST' and workspace
+                        if (rejected_post and workspace
                                 and re.fullmatch(r'/agentic/ontologies/[\w-]+/data-mapping/test', path)):
                             if re.fullmatch(r'\s*\{\s*"code"\s*:\s*"trial_input_required"\s*\}\s*', text):
                                 raise Failure('trial_input_required', '请联系接口管理员为只读操作配置试查值', 422)

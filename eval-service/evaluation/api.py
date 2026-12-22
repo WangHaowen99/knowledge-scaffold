@@ -165,8 +165,9 @@ def public(record):
     if 'cases' in record: value['case_count']=len(record['cases'])
     source = record.get('source') or {}
     if source.get('mode') == 'workspace' or source.get('independent_mapping'):
-        value['mapping_snapshot'] = {key:source[key] for key in ('mapping_id','draft_id','draft_revision','effective_digest',
-            'object_digest','check_id','family_id','family_name','version_label','id','name','revision') if key in source}
+        snapshot_keys = ('mapping_id', 'draft_id', 'draft_revision', 'effective_digest', 'object_digest', 'check_id',
+                         'family_id', 'family_name', 'version_label', 'id', 'name', 'revision')
+        value['mapping_snapshot'] = {key: source[key] for key in snapshot_keys if key in source}
     if 'mapping' in record:
         value['mapping']=bool(record['mapping'])
     if 'preview' in record:
@@ -587,9 +588,9 @@ def create_app(config=None,transport=None):
             target = workspace_sources.direct_request(consumer, token, provider, purpose, config, 'validate')
             if target.get('provider_id') != provider or target.get('purpose') != purpose:
                 raise Failure('target_changed', '数据源能力不匹配', 409)
+            public_keys = workspace_sources.TARGET_KEYS - {'target_ref', 'source_revision', 'scope_label'}
             return dict(name=body['name'], mode='connection', provider=provider, purpose=purpose,
-                        direct_runtime=True, target={key: target[key] for key in workspace_sources.TARGET_KEYS if key in target
-                                                    and key not in ('target_ref', 'source_revision', 'scope_label')},
+                        direct_runtime=True, target={key: target[key] for key in public_keys if key in target},
                         connection=store.encrypt(config), import_data=False, input_ids=[])
         if set(body)-{'name','mode','provider','input_ids','connection','tables','import_data','revision'}:
             raise Failure('definition_invalid','未知数据源字段',422)
@@ -860,7 +861,8 @@ def create_app(config=None,transport=None):
                 return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
                     package_ref=base, source=source, mapping=mapping, preview={}, changed=False,
                     execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
-            if (body.mapping_id or body.draft_id or source.get('direct_runtime')) and source['mode'] in ('connection','dataset'):
+            uses_mapping = body.mapping_id or body.draft_id or source.get('direct_runtime')
+            if uses_mapping and source['mode'] in ('connection', 'dataset'):
                 if solver and source.get('direct_runtime'):
                     raise Failure('execution_mismatch', '请选择问答评测', 422)
                 raw,base = packages.fetch(body.package_ref.model_dump(),token)
@@ -1061,15 +1063,21 @@ def create_app(config=None,transport=None):
         if prep.get('execution_kind') == 'mcp':
             raise Failure('execution_mismatch', '请重新准备问答评测', 422)
         if prep['status']!='ready': raise Failure('not_ready','包准备尚未完成',409)
-        if (not solver and prep['source'].get('provider') == 'neo4j' and prep['source'].get('import_data')
-                and not (prep['source'].get('mapping_id') or prep['source'].get('draft_id'))):
-            raise Failure('mapping_required', '请返回选择 Mapping 和版本后重新准备', 422)
-        if (not solver and prep['source']['mode'] in ('connection', 'dataset')
-                and not prep['source'].get('independent_mapping') and prep['intent'].get('run_type') != 'solver'):
-            raise Failure('mapping_required', '旧准备记录仅供追溯，请按独立映射流程重新准备', 422)
+        if not solver:
+            source = prep['source']
+            graph_import = source.get('provider') == 'neo4j' and source.get('import_data')
+            has_mapping = source.get('mapping_id') or source.get('draft_id')
+            if graph_import and not has_mapping:
+                raise Failure('mapping_required', '请返回选择 Mapping 和版本后重新准备', 422)
+            legacy_source = source['mode'] in ('connection', 'dataset') and not source.get('independent_mapping')
+            if legacy_source and prep['intent'].get('run_type') != 'solver':
+                raise Failure('mapping_required', '旧准备记录仅供追溯，请按独立映射流程重新准备', 422)
         prep=checked_preparation(owner,prep,token)
-        if ((not solver and prep['intent'].get('run_type') == 'solver') or
-                (solver and (prep['source']['mode'] == 'workspace' or prep['source'].get('independent_mapping')))):
+        if solver:
+            mismatch = prep['source']['mode'] == 'workspace' or prep['source'].get('independent_mapping')
+        else:
+            mismatch = prep['intent'].get('run_type') == 'solver'
+        if mismatch:
             raise Failure('execution_mismatch', '求解验证与数据评测的准备记录不可混用', 422)
         binding=prep.get('workspace_binding')
         if binding:

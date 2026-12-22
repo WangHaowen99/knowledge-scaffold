@@ -11,8 +11,8 @@ from .source_config import check_graph_access, ontology_filter
 def freeze(store, owner, body, source, base, packages, token, raw):
     from .mapping_drafts import definitions, definition_hashes
     target = source['target']
-    if (body.execution_kind not in target['execution_kinds'] or body.workspace_id or base['kind'] != 'release'
-            or source['workspace_ref']['purpose'] != 'business'):
+    unsupported = body.execution_kind not in target['execution_kinds'] or body.workspace_id
+    if unsupported or base['kind'] != 'release' or source['workspace_ref']['purpose'] != 'business':
         raise Failure('capability_missing', '运行方式与生效目标不一致', 422)
     if body.mapping_id:
         if body.draft_id or body.draft_revision is not None:
@@ -25,12 +25,14 @@ def freeze(store, owner, body, source, base, packages, token, raw):
                 or version['base_digest'].removeprefix('sha256:') != base['package_digest']):
             raise Failure('mapping_required', 'Mapping 与所选知识包版本不一致，请到「配置 → Mapping 管理」为该版本发布映射。', 409)
         objects = definitions(raw)
-        mapping = packages.call('GET', path + '/content', token)
+        mapping = packages.call('GET', f"{path}/content", token)
         if version['content_digest'] != 'sha256:' + digest(mapping):
             raise Failure('content_corrupt', '映射校验失败', 409)
         if any(version.get(key) != value for key, value in definition_hashes(objects).items()):
-            changed = [name for name, obj in mapping['objects'].items() if name not in objects
-                       or set(obj['fields']) - set(objects[name]['fields'])]
+            changed = []
+            for name, obj in mapping['objects'].items():
+                if name not in objects or set(obj['fields']) - set(objects[name]['fields']):
+                    changed.append(name)
             detail = '涉及对象：' + '、'.join(changed[:20]) + '。' if changed else ''
             raise Failure('mapping_required', '知识包对象或关系已变化。' + detail + '请到「配置 → Mapping 管理」核对后重新发布。', 409)
         effective = effective_digest(version['mode'], version['content_digest'], version.get('binding_extension'), mapping)
@@ -50,10 +52,13 @@ def freeze(store, owner, body, source, base, packages, token, raw):
     trial = draft['checks']['trial']
     reference = store.get(owner, draft['data_source_id'], 'data-sources') if draft.get('family_id') else source
     if (draft['revision'] != body.draft_revision or draft['data_source_id'] != reference['id']
-            or draft['data_source_revision'] != reference['revision'] or trial['state'] != 'passed'
-            or (draft.get('family_id') and draft['mode'] not in target['mapping_modes'])
-            or time.time() - trial['checked_at'] > 600 or draft['content_digest'] != trial['content_digest']
-            or any(draft['package_ref'][key] != base[key] for key in ('ontology_id', 'release_id', 'package_digest'))):
+                or draft['data_source_revision'] != reference['revision']):
+        raise Failure('check_expired', '草稿、包或数据源发生变化，请重新试查', 409)
+    if trial['state'] != 'passed' or (draft.get('family_id') and draft['mode'] not in target['mapping_modes']):
+        raise Failure('check_expired', '草稿、包或数据源发生变化，请重新试查', 409)
+    if time.time() - trial['checked_at'] > 600 or draft['content_digest'] != trial['content_digest']:
+        raise Failure('check_expired', '草稿、包或数据源发生变化，请重新试查', 409)
+    if any(draft['package_ref'][key] != base[key] for key in ('ontology_id', 'release_id', 'package_digest')):
         raise Failure('check_expired', '草稿、包或数据源发生变化，请重新试查', 409)
     return dict(source, check_id=trial['check_id'], effective_digest=draft.get('effective_digest', draft['content_digest']),
                 **{key: draft[key] for key in ('family_id', 'family_name') if key in draft},
@@ -151,14 +156,22 @@ def verification(run, version):
     source, package = run['source'], run['package_ref']
     def invalid():
         raise Failure('evidence_mismatch', '需要同一目标和映射下完整通过的运行及每个对象的实际字段回执', 422)
-    if (source.get('family_id') != version.get('family_id')
-            or (version.get('family_id') and source.get('mapping_id') and source['mapping_id'] != version['mapping_id'])
-            or run['status'] != 'completed' or not run['cases'] or not run.get('snapshot_id') or not run.get('mapping')
-            or version['status'] not in ('tested', 'verified') or version['base_release_id'] != package['release_id']
-            or version.get('effective_digest', version['content_digest']) != source['effective_digest']
-            or version.get('binding_extension') != source.get('binding_extension') or version['object_digest'] != source['object_digest']
-            or version.get('relation_digest') != source.get('relation_digest')
-            or 'sha256:' + digest(run['mapping']) != version['content_digest']):
+    if source.get('family_id') != version.get('family_id'):
+        invalid()
+    if version.get('family_id') and source.get('mapping_id') and source['mapping_id'] != version['mapping_id']:
+        invalid()
+    if run['status'] != 'completed' or not run['cases'] or not run.get('snapshot_id'):
+        invalid()
+    if (not run.get('mapping') or version['status'] not in ('tested', 'verified')
+                or version['base_release_id'] != package['release_id']):
+        invalid()
+    if version.get('effective_digest', version['content_digest']) != source['effective_digest']:
+        invalid()
+    if (version.get('binding_extension') != source.get('binding_extension')
+                or version['object_digest'] != source['object_digest']
+                or version.get('relation_digest') != source.get('relation_digest')):
+        invalid()
+    if 'sha256:' + digest(run['mapping']) != version['content_digest']:
         invalid()
     expected = receipt_target(run)
     if run['execution_kind'] != 'qa':
@@ -168,10 +181,10 @@ def verification(run, version):
     objects = run['mapping']['objects']
     for case in run['cases']:
         evidence = case.get('evidence') or {}
-        if (case['status'] != 'settled' or case.get('override') or case.get('overrides')
-                or case.get('judgement', {}).get('verdict') != 'pass'
-                or not evidence.get('receipt_ref')
-                or any(evidence.get(key) != value for key, value in required.items())):
+        if case['status'] != 'settled' or case.get('override') or case.get('overrides'):
+            invalid()
+        if (case.get('judgement', {}).get('verdict') != 'pass' or not evidence.get('receipt_ref')
+                        or any(evidence.get(key) != value for key, value in required.items())):
             invalid()
         receipts.append(evidence['receipt_ref'])
         if evidence.get('mapping_used') is not True:
@@ -181,8 +194,9 @@ def verification(run, version):
             if not isinstance(observed, dict):
                 invalid()
             obj = objects.get(observed.get('object'), {})
-            if (not obj or observed.get('resource') != obj['resource'] or not observed.get('source')
-                    or obj['fields'].get(observed.get('field'), {}).get('source') != observed['source']):
+            if not obj or observed.get('resource') != obj['resource'] or not observed.get('source'):
+                invalid()
+            if obj['fields'].get(observed.get('field'), {}).get('source') != observed['source']:
                 invalid()
             if source.get('target', {}).get('mapping_modes') == ['api']:
                 rule = (source.get('binding_extension') or {}).get('objects', {}).get(observed['object'], {})
