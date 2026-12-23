@@ -159,6 +159,9 @@ cd backend && ONTO_WEB_AUTH_URL=http://127.0.0.1:5056 ONTO_WEB_AUTH_ISSUER=http:
   再给后端设 `ONTO_WEB_CONNECTOR_GATEWAY_URL=http://127.0.0.1:8120`。
 - 接入数据源（ADR-0104）也走这个网关：本机起网关时再设 `ONTO_CONNECTOR_PLUGINS_DIR`、`ONTO_CONNECTOR_SECRETS_DIR`
   到可写的临时目录，装上 `PyMySQL`、`pg8000`。接口与格式见 `docs/plugin-architecture/design/data-sources.md`。
+  数据源字段画像保留采集事实中的源列类型与脱敏标记；金额区间、关联键哈希等不作为原始取值判定类型。
+  脱敏列按源类型核验声明，未知类型标为未验证；普通表格和未脱敏异常样本仍执行原有检查。
+  类型声明一致不代表原始取值或导入验证通过。锁定旧 core 的项目需升级基础建模能力，重新运行类型检查。
 
 模型接入通过环境变量注入（见 `.env.example`），不落盘、不进仓库。
 
