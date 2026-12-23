@@ -877,6 +877,8 @@ Onto 工作区，新建、导入和克隆项目无需额外关联。
   `revert_project_version` 带预览给出的确认令牌回退（权限 `project.version.revert`）。
 - 发布：`preview_package_publish` 预览，`publish_package_version` 发布到 Hub（求解能力未验证时须带
   `solver_unverified_acknowledged: true`），`get_package_publish_status` 查发布状态（权限 `package.publish`）。
+  首次确认会在冻结输入时核对当前主线发布内容；预览后内容变化须重新预览，不会发布旧快照或自动改发新内容。
+  已冻结任务恢复使用原快照，成功任务重试复用回执；网页显式选择历史提交发布的行为不变。
 - 默认按访问工作台的地址生成 MCP 地址。反向代理部署可选用
   `ONTO_WEB_MCP_PUBLIC_BASE_URL` 指定公开地址，例如 `https://example.com`。
 

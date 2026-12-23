@@ -183,9 +183,15 @@ def _pin(pid, receipt, linked):
         package_evaluations.pin_release(pid, linked)
 
 
-def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None, *,
+           expected_input_digest=None):
     # Serialize publication input capture with beginning a dependency update.
     with manager._project_lock(pid):
+        if expected_input_digest is not None:
+            # 首次确认须仍对应主线内容；冻结后恢复任务则使用持久化快照和回执。
+            _, current_digest = transport.source_state(manager, pid, allow_unbound, binding, graph)
+            if current_digest != expected_input_digest:
+                raise WorkspaceError('建模内容发生变化，请重新预览发布', 409, 'publish_preview_stale')
         return _freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
 
 
@@ -458,7 +464,8 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
 
             if kind == 'release':
                 publish_stages.ensure(manager, pid)
-            value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
+            value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, commit,
+                                         expected_input_digest=expected_input_digest)
             if expected_revision is not None:
                 # 提交导出的树就是要发布的内容：检查之后主线又有提交（或检查的改动还没合入主线）时不发布
                 actual = content_revision(folder / 'input')
