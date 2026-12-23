@@ -20,7 +20,7 @@ from app import config
 from app.services import publish as publish_service
 from app.main import app
 from app.api import deps
-from app.services import auth, hub_packages, release_store, service_tokens
+from app.services import auth, hub_packages, publish_checks, release_store, service_tokens
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
 from tests.test_release_publish import commit_all, rich_project
 
@@ -105,8 +105,12 @@ def test_unknown_project_is_404(client):
 def test_release_records_and_download_read_stored_package(client, manager, tmp_path):
     pid, root = owned_project(manager)
     first = _publish(manager, pid, tmp_path / "first.zip", author=OWNER)
-    (root / "ontology" / "rule" / "新规则.md").write_text("# 新规则\n", encoding="utf-8")
+    (root / "ontology" / "rule" / "新规则.md").write_text(
+        "# 规则描述\n测试规则。\n\n# 适用对象\n[[订单]]\n\n# 约束表达\n通用约束。\n",
+        encoding="utf-8",
+    )
     commit_all(root, "test: second release")
+    publish_checks.run_and_record(root)
     second = _publish(manager, pid, tmp_path / "second.zip", author=OWNER)
 
     listed = client.get(f"/api/v1/projects/{pid}/releases", headers=OWNER_HEADERS).json()

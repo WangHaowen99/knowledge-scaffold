@@ -53,8 +53,7 @@ FROM python:3.11-slim
 WORKDIR /app
 
 # git：每个项目 workspace 是独立 git 仓库；procps：运维排查用；tini：见文件末尾 ENTRYPOINT
-RUN sed -i 's|http://deb\.debian\.org/|https://mirrors.ustc.edu.cn/|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update -o APT::Update::Error-Mode=any \
+RUN apt-get update \
     && apt-get install -y --no-install-recommends git procps ca-certificates tini \
     && rm -rf /var/lib/apt/lists/*
 
