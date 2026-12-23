@@ -27,6 +27,13 @@ SERIES = (
     "manager-web/0003-manager-web-private-skillhub.patch",
     "manager-web/0004-manager-mcp-user-token.patch",
     "manager-web/0005-manager-mcp-delegated-identity.patch",
+    "manager-web/0006-manager-preset-catalog.patch",
+    "manager-web/0007-manager-self-service-presets.patch",
+    "manager-web/0008-manager-market-filters.patch",
+    "manager-web/0009-manager-unify-publish-status.patch",
+    "manager-web/0010-manager-preset-artifact.patch",
+    "manager-web/0011-manager-expert-availability.patch",
+    "manager-web/0012-manager-expert-list-refresh.patch",
 )
 PROVIDER = Path("applications/manager/identity_center/src/identity_center/core/federation/oauth_userinfo.py")
 FALLBACK = "    location / {\n        try_files $uri $uri/ /index.html;\n    }\n"

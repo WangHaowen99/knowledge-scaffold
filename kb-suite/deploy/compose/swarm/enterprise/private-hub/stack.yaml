@@ -54,6 +54,7 @@ services:
       retries: 20
   hub-mysql:
     image: mysql:8.0
+    init: true
     user: mysql:mysql
     restart: unless-stopped
     entrypoint: [/bin/bash, /usr/local/bin/skillhub-mysql-credentials.sh]
@@ -118,6 +119,9 @@ services:
     volumes:
       - ./combined.py:/adapter/combined.py:ro
       - ./enterprise_market.py:/adapter/enterprise_market.py:ro
+      - ./preset_catalog.py:/adapter/preset_catalog.py:ro
+      - presets:/catalog:ro
+      - trust:/etc/skillhub:ro
       - ./enterprise_policy.py:/adapter/enterprise_policy.py:ro
       - ./enterprise_sso.py:/adapter/enterprise_sso.py:ro
       - ./identity_extensions:/adapter/identity_extensions:ro
@@ -126,6 +130,7 @@ services:
       - db-app:/run/skillhub/mysql-app:ro,nocopy
       - object-auth:/run/skillhub/s3:ro,nocopy
     environment:
+      ENTERPRISE_PRESET_DIR: /catalog
       ENTERPRISE_MANAGER_ORIGIN: ${HUB_MANAGER_ORIGIN}
       ENTERPRISE_USER_ORIGIN: ${HUB_USER_ORIGIN}
       ENTERPRISE_MANAGER_URL: http://hub-edge:8000
@@ -183,7 +188,9 @@ services:
     depends_on:
       hub-backend: {condition: service_healthy}
     networks:
-      default: {}
+      default:
+        aliases:
+          - skills.example.org
       link:
         aliases: [enterprise-market, skills.example.org]
     volumes:
@@ -216,6 +223,7 @@ volumes:
   tls: {}
   trust: {}
   state: {}
+  presets: {}
   db-root: *database-files
   db-app: *database-files
   object-auth:

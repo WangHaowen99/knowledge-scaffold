@@ -1,0 +1,110 @@
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+index 6e620ad..30c462c 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+@@ -931,4 +931,9 @@ class ManagementRequests:
+                 payload = {}
+             elif method == ReqMethod.AGENT_TEMPLATES_DELETE:
++                from jiuwenswarm.enterprise import is_enterprise
++                if is_enterprise():
++                    from jiuwenswarm.enterprise.capabilities.experts.request_packages import _is_user_owned
++                    if not _is_user_owned("agent_template", name):
++                        raise PermissionError("仅能删除自己的本地专家，广场专家请使用卸载")
+                 runtime_name = package_manager.resolve_equipment_runtime_id("agent_templates", name)
+                 unload_live = getattr(host, "_unload_live_equipment", None)
+@@ -970,4 +975,6 @@ class ManagementRequests:
+             logger.warning("[extension_package_manager] request %s failed: %s", method, exc)
+             error_code = getattr(exc, "code", None)
++            if method == ReqMethod.AGENT_TEMPLATES_DELETE and isinstance(exc, PermissionError):
++                error_code = "FORBIDDEN"
+             if isinstance(exc, HubNotFoundError):
+                 error_code = "HUB_ASSET_NOT_FOUND"
+diff --git a/jiuwenswarm/server/runtime/assets/service.py b/jiuwenswarm/server/runtime/assets/service.py
+index 9f63e3c..420caf5 100644
+--- a/jiuwenswarm/server/runtime/assets/service.py
++++ b/jiuwenswarm/server/runtime/assets/service.py
+@@ -267,5 +267,7 @@ def _import_directory(work_dir: Path, root_name: str | None, kind: AssetKind | N
+         if expert and (nested / "plugin.yaml").is_file():
+             return _market_expert_dir(nested)
+-        return nested
++        if not expert or not (nested / "manifest.json").is_file():
++            return nested
++        root = nested
+     if not (root / "manifest.json").is_file():
+         raise AssetError(AssetErrorCode.INVALID_PACKAGE, "资产包缺少根目录或 manifest.json")
+@@ -274,5 +276,5 @@ def _import_directory(work_dir: Path, root_name: str | None, kind: AssetKind | N
+         if not isinstance(manifest, dict) or manifest.get("package_type") not in ("agent_template", "agent_group"):
+             raise ValueError
+-        identity = validate_asset_id(manifest.get("id") or manifest.get("name"))
++        identity = validate_asset_id(manifest.get("id") or manifest.get("name") or root_name)
+     except (ValueError, OSError) as error:
+         raise AssetError(AssetErrorCode.INVALID_PACKAGE, "专家清单或标识无效") from error
+@@ -294,4 +296,14 @@ def import_asset(params: Any) -> dict[str, Any]:
+         package_dir = _import_directory(work_dir, extracted.root_name, kind_hint)
+         kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
++        if kind in (AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP):
++            from jiuwenswarm.server.runtime.assets.adapters.agent import _group_manifests
++
++            for manifest in _group_manifests(package_dir):
++                links = manifest.get("mcps", [])
++                if not isinstance(links, list) or any(
++                    not isinstance(link, dict) or not isinstance(link.get("connector"), str)
++                    or not link["connector"].strip() for link in links
++                ):
++                    raise AssetError(AssetErrorCode.INVALID_PACKAGE, "专家连接器引用无效，请检查 mcps[].connector")
+         adapter = get_asset_adapter(kind)
+         if adapter is None:
+diff --git a/jiuwenswarm/server/runtime/mcp/marketplace.py b/jiuwenswarm/server/runtime/mcp/marketplace.py
+index 3c2139b..cf125f6 100644
+--- a/jiuwenswarm/server/runtime/mcp/marketplace.py
++++ b/jiuwenswarm/server/runtime/mcp/marketplace.py
+@@ -1008,4 +1008,40 @@ async def list_mcps_with_hub(
+ 
+ 
++def _staged_connector(path: str, work: Path) -> Path:
++    import re
++    import yaml
++    from jiuwenswarm.common.safe_archive import extract_archive_safely
++    from jiuwenswarm.server.runtime.assets.errors import AssetError
++    from jiuwenswarm.server.runtime.assets.service import _resolve_upload_path
++
++    unpacked = work / "unpacked"
++    try:
++        extracted = extract_archive_safely(_resolve_upload_path(Path(path)), unpacked)
++        root = unpacked if (unpacked / "manifest.json").is_file() else unpacked / (extracted.root_name or "")
++        descriptor = root / "plugin.yaml"
++        if descriptor.is_file():
++            if descriptor.stat().st_size > 262144 or (root / "manifest.json").exists():
++                raise ValueError
++            metadata = yaml.safe_load(descriptor.read_bytes())
++            name = metadata["name"]
++            if metadata["runtime"]["type"] != "agent-mcp" or not re.fullmatch(r"[a-z][a-z0-9-]*", name):
++                raise ValueError
++            if list(root.glob("*/manifest.json")) != [root / name / "manifest.json"]:
++                raise ValueError
++            root = root / name
++        manifest = json.loads((root / "manifest.json").read_bytes())
++        identity = manifest["id"]
++        if manifest["package_type"] != "mcp" or not re.fullmatch(r"[a-z][a-z0-9-]*", identity):
++            raise ValueError
++        if descriptor.is_file() and identity != name:
++            raise ValueError
++    except (AssetError, KeyError, TypeError, ValueError, OSError, yaml.YAMLError, RecursionError) as exc:
++        raise ValueError("连接器包无效，请检查清单、连接器 ID 和市场包装") from exc
++    target = work / "normalized" / identity
++    target.parent.mkdir()
++    root.rename(target)
++    return target
++
++
+ def import_local_mcp(path: str) -> dict[str, str]:
+     """Import an MCP package (zip/tar/dir) into ``mcp/mcp_local/<id>/``.
+@@ -1027,6 +1063,7 @@ def import_local_mcp(path: str) -> dict[str, str]:
+     )
+ 
+-    src = _resolve_import_source_path({"path": path})
+     with tempfile.TemporaryDirectory(prefix="jiuwenswarm_mcp_import_") as temp:
++        src = (_staged_connector(path, Path(temp)) if _is_enterprise_edition()
++               else _resolve_import_source_path({"path": path}))
+         if src.is_dir():
+             package_root = _find_import_root(src, "mcp")

@@ -1,0 +1,138 @@
+diff --git a/jiuwenswarm/common/mcp_config.py b/jiuwenswarm/common/mcp_config.py
+index 1ba78d4..0e19c13 100644
+--- a/jiuwenswarm/common/mcp_config.py
++++ b/jiuwenswarm/common/mcp_config.py
+@@ -303,5 +303,8 @@ def build_mcp_server_config(
+             payload["params"] = params
+ 
+-    if server_id_scope and "server_id" not in payload:
++    owner = mcp_owner_prefix()
++    if owner:
++        payload["server_id"] = _stable_mcp_server_id(server_id_scope or "jiuwenswarm", name, payload)
++    elif server_id_scope and "server_id" not in payload:
+         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
+ 
+@@ -1125,4 +1128,13 @@ async def prewarm_connected_mcps(
+ 
+ 
++def mcp_owner_prefix() -> str:
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    owner = TenantContext.current_tenant_key()
++    if not owner:
++        return ""
++    return "tenant_" + hashlib.sha256(owner.encode()).hexdigest()[:20] + "_"
++
++
+ def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str:
+     stable_payload = {
+@@ -1140,5 +1152,5 @@ def _stable_mcp_server_id(scope: str, name: str, payload: dict[str, Any]) -> str
+     safe_scope = _safe_id_part(scope, default="scope")
+     safe_name = _safe_id_part(name, default="server")
+-    return f"mcp_{safe_scope}_{safe_name}_{digest}"
++    return mcp_owner_prefix() + f"mcp_{safe_scope}_{safe_name}_{digest}"
+ 
+ 
+diff --git a/jiuwenswarm/server/runtime/mcp/apps.py b/jiuwenswarm/server/runtime/mcp/apps.py
+index 2b31858..3b4cfae 100644
+--- a/jiuwenswarm/server/runtime/mcp/apps.py
++++ b/jiuwenswarm/server/runtime/mcp/apps.py
+@@ -59,5 +59,10 @@ def _live_client(name: str) -> Any | None:
+             if getattr(res.config, "server_name", "") == name:
+                 server_ids.append(sid)
++    from jiuwenswarm.common.mcp_config import mcp_owner_prefix
++
++    owner = mcp_owner_prefix()
+     for sid in server_ids:
++        if owner and not str(sid).startswith(owner):
++            continue
+         client = tool_mgr.get_mcp_client(sid)
+         if client is not None and _session_of(client) is not None:
+diff --git a/jiuwenswarm/server/runtime/mcp/cli_driver.py b/jiuwenswarm/server/runtime/mcp/cli_driver.py
+index 6ab84c2..31eea36 100644
+--- a/jiuwenswarm/server/runtime/mcp/cli_driver.py
++++ b/jiuwenswarm/server/runtime/mcp/cli_driver.py
+@@ -30,5 +30,5 @@ from typing import Any, Callable
+ 
+ from jiuwenswarm.common.runtime_platform import is_harmony_runtime as _is_harmony_runtime
+-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir  # re-export for test patches
+ from jiuwenswarm.server.runtime.mcp.package_manifest import resolve_mcp_package
+ 
+diff --git a/jiuwenswarm/server/runtime/mcp/credential.py b/jiuwenswarm/server/runtime/mcp/credential.py
+index 2474ee2..25e2926 100644
+--- a/jiuwenswarm/server/runtime/mcp/credential.py
++++ b/jiuwenswarm/server/runtime/mcp/credential.py
+@@ -34,5 +34,5 @@ from pathlib import Path
+ from typing import Any
+ 
+-from jiuwenswarm.common.utils import get_workspace_dir
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir
+ 
+ from jiuwenswarm.server.runtime.mcp.paths import load_json
+diff --git a/jiuwenswarm/server/runtime/mcp/marketplace.py b/jiuwenswarm/server/runtime/mcp/marketplace.py
+index 0588ba2..172a603 100644
+--- a/jiuwenswarm/server/runtime/mcp/marketplace.py
++++ b/jiuwenswarm/server/runtime/mcp/marketplace.py
+@@ -25,5 +25,5 @@ from urllib.parse import urlparse
+ from uuid import uuid4
+ 
+-from jiuwenswarm.common.utils import get_workspace_dir
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir
+ from jiuwenswarm.extensions.sdk.connector_source import (
+     ConnectorCandidate,
+diff --git a/jiuwenswarm/server/runtime/mcp/oauth_flow.py b/jiuwenswarm/server/runtime/mcp/oauth_flow.py
+index 75db818..464f2fe 100644
+--- a/jiuwenswarm/server/runtime/mcp/oauth_flow.py
++++ b/jiuwenswarm/server/runtime/mcp/oauth_flow.py
+@@ -20,5 +20,5 @@ import httpx
+ 
+ from jiuwenswarm.common.mcp_oauth import McpOAuthError
+-from jiuwenswarm.common.utils import get_workspace_dir
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir
+ from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+ 
+diff --git a/jiuwenswarm/server/runtime/mcp/registry.py b/jiuwenswarm/server/runtime/mcp/registry.py
+index 1c65245..050298e 100644
+--- a/jiuwenswarm/server/runtime/mcp/registry.py
++++ b/jiuwenswarm/server/runtime/mcp/registry.py
+@@ -16,5 +16,5 @@ from pathlib import Path
+ from typing import Any
+ 
+-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir  # re-export for test patches
+ 
+ from jiuwenswarm.server.runtime.mcp.paths import (
+@@ -796,5 +796,10 @@ def get_mcp_tools(name: str) -> list[dict[str, Any]]:
+         tools: list[dict[str, Any]] = []
+         seen: set[str] = set()
++        from jiuwenswarm.common.mcp_config import mcp_owner_prefix
++
++        owner = mcp_owner_prefix()
+         for sid in server_ids:
++            if owner and not str(sid).startswith(owner):
++                continue
+             for tid in tool_mgr.get_mcp_tool_ids(sid):
+                 tool = getattr(tool_mgr, "_tools", {}).get(tid)
+diff --git a/jiuwenswarm/server/runtime/mcp/skill_installer.py b/jiuwenswarm/server/runtime/mcp/skill_installer.py
+index be56860..cc3a909 100644
+--- a/jiuwenswarm/server/runtime/mcp/skill_installer.py
++++ b/jiuwenswarm/server/runtime/mcp/skill_installer.py
+@@ -24,5 +24,5 @@ from pathlib import Path
+ from typing import Any
+ 
+-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir  # re-export for test patches
+ 
+ from jiuwenswarm.server.runtime.mcp.paths import has_skill_file as _has_skill_file
+diff --git a/jiuwenswarm/server/runtime/mcp/state_store.py b/jiuwenswarm/server/runtime/mcp/state_store.py
+index 1a3d0d9..fb976e5 100644
+--- a/jiuwenswarm/server/runtime/mcp/state_store.py
++++ b/jiuwenswarm/server/runtime/mcp/state_store.py
+@@ -47,5 +47,5 @@ from pathlib import Path
+ from typing import Any
+ 
+-from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test patches
++from jiuwenswarm.common.utils import get_agent_workspace_dir as get_workspace_dir  # re-export for test patches
+ 
+ logger = logging.getLogger(__name__)

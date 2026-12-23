@@ -1,0 +1,196 @@
+diff --git a/applications/manager/manager_server/src/manager_server/core/template/expert_package_template.py b/applications/manager/manager_server/src/manager_server/core/template/expert_package_template.py
+index 6fa5973..c3e517f 100644
+--- a/applications/manager/manager_server/src/manager_server/core/template/expert_package_template.py
++++ b/applications/manager/manager_server/src/manager_server/core/template/expert_package_template.py
+@@ -80,5 +80,9 @@ def normalize_package_items(items: list[Any]) -> list[dict[str, str]]:
+             continue
+         seen.add(key)
+-        normalized.append({"kind": kind, "asset_id": asset_id, "version": version})
++        entry = {"kind": kind, "asset_id": asset_id, "version": version}
++        display_name = str(item.get("display_name") or "").strip()
++        if display_name and display_name != asset_id:
++            entry["display_name"] = display_name[:256]
++        normalized.append(entry)
+     if not normalized:
+         raise ValueError("packages must contain at least one hub package")
+@@ -107,4 +111,5 @@ def packages_from_row(row: Any) -> list[dict[str, str]]:
+             "asset_id": asset_id,
+             "version": str(item.get("version") or ""),
++            "display_name": str(item.get("display_name") or "")[:256],
+         })
+     return packages
+@@ -119,5 +124,5 @@ def _matches_search(row: Any, query: str) -> bool:
+         str(getattr(row, "template_name", "") or ""),
+         str(getattr(row, "description", "") or ""),
+-        *(item["asset_id"] for item in packages_from_row(row)),
++        *(value for item in packages_from_row(row) for value in (item["asset_id"], item["display_name"])),
+     ]
+     return any(needle in field.lower() for field in fields)
+diff --git a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+index bfb92fb..23bc809 100644
+--- a/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
++++ b/applications/manager/manager_server/src/manager_server/schemas/template_schemas.py
+@@ -1701,4 +1701,5 @@ class ExpertPackageItem(BaseModel):
+     asset_id: str = Field(..., min_length=1, max_length=128)
+     version: str = Field(default="", max_length=64)
++    display_name: str = Field(default="", max_length=256)
+ 
+ 
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index bfaa03d..5dcd35d 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -1303,4 +1303,8 @@
+     },
+     "catalogEmpty": "Hub has no packages to choose",
++    "offline": "Delisted",
++    "offlineCount": "Delisted: {{count}}",
++    "unverified": "Status unknown",
++    "catalogUnavailable": "The marketplace is unavailable. Saved selections are retained.",
+     "pickRequired": "Select at least one expert or expert group",
+     "selectedCount": "{{count}} selected",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index dec73c1..a0666e2 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -1303,4 +1303,8 @@
+     },
+     "catalogEmpty": "Hub 暂时没有可选项",
++    "offline": "已下线",
++    "offlineCount": "{{count}} 项已下线",
++    "unverified": "状态待确认",
++    "catalogUnavailable": "暂时无法加载企业广场目录，已保留原有选择。",
+     "pickRequired": "请至少选择一个专家或专家团",
+     "selectedCount": "已选 {{count}} 个",
+diff --git a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
+index 3c8a79f..006176f 100644
+--- a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
+@@ -59,5 +59,5 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+       kind: item.kind,
+       id: item.asset_id,
+-      displayName: item.asset_id,
++      displayName: item.display_name || '',
+       version: item.version || '',
+     }));
+@@ -70,8 +70,11 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+       selected: nextSelected.map(item => `${item.kind}:${item.id}:${item.version}`).sort(),
+     });
++    let cancelled = false;
++    setCatalog([]);
+     setCatalogLoading(true);
+     setCatalogError('');
+     PackageCatalogApi.catalog()
+       .then((page) => {
++        if (cancelled) return;
+         const items = page.items ?? [];
+         setCatalog(items);
+@@ -82,5 +85,5 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+           return {
+             ...item,
+-            displayName: found.display_name || item.id,
++            displayName: found.display_name && found.display_name !== item.id ? found.display_name : item.displayName,
+             version: item.version || found.version || '',
+           };
+@@ -88,8 +91,10 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+       })
+       .catch((error: unknown) => {
++        if (cancelled) return;
+         setCatalog([]);
+         setCatalogError(error instanceof ApiError ? error.detail : (error as Error).message);
+       })
+-      .finally(() => setCatalogLoading(false));
++      .finally(() => { if (!cancelled) setCatalogLoading(false); });
++    return () => { cancelled = true; };
+   }, [open, template, copyFrom, markClean]);
+ 
+@@ -105,5 +110,5 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+           kind: item.kind,
+           id: item.id,
+-          displayName: item.display_name || item.id,
++          displayName: item.display_name !== item.id ? item.display_name : '',
+           version: item.version || '',
+         },
+@@ -125,4 +130,5 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+       kind: item.kind,
+       asset_id: item.id,
++      display_name: item.displayName.slice(0, 256),
+       version: item.version.slice(0, 64),
+     }));
+@@ -186,6 +192,6 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+                   onClick={() => toggle(item)}
+                 >
+-                  <div className="font-medium">{active ? '✓ ' : ''}{item.display_name || item.id}</div>
+-                  <div className="mono text-[11px] text-muted break-all">{item.id}</div>
++                  <div className="font-medium break-words">{active ? '✓ ' : ''}{item.display_name && item.display_name !== item.id ? item.display_name : title}</div>
++                  <div className="text-[11px] text-muted">{item.version} · #{item.id.slice(-8)}</div>
+                 </button>
+               );
+@@ -199,6 +205,9 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+                 onClick={() => setSelected((current) => current.filter((row) => itemKey(row) !== itemKey(item)))}
+               >
+-                <div className="font-medium">✓ {item.displayName}</div>
+-                <div className="mono text-[11px] text-muted break-all">{item.id}</div>
++                <div className="font-medium break-words">✓ {item.displayName && item.displayName !== item.id ? item.displayName : title}</div>
++                <div className="text-xs text-muted">
++                  {t(catalogError ? 'expertPackageTemplate.unverified' : 'expertPackageTemplate.offline')}
++                  {item.version ? ' · ' + item.version : ''} · #{item.id.slice(-8)}
++                </div>
+               </button>
+             ))}
+@@ -234,6 +243,6 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+       </div>
+       <div>
+-        {catalogError && !catalogLoading && catalog.length === 0 ? (
+-          <div className="mb-2 text-sm text-muted">{t('expertPackageTemplate.catalogEmpty')}</div>
++        {catalogError && !catalogLoading ? (
++          <div className="mb-2 text-sm text-muted">{t('expertPackageTemplate.catalogUnavailable')}</div>
+         ) : null}
+         <div className="mb-2 text-sm text-muted">
+diff --git a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
+index a09b6a3..28e9786 100644
+--- a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
++++ b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
+@@ -3,5 +3,5 @@ import { useTranslation } from 'react-i18next';
+ import { useAsync } from '../../hooks/useAsync';
+ import { useListSearch } from '../../hooks/useListSearch';
+-import { ExpertPackageTemplateApi } from '../../services/api';
++import { ExpertPackageTemplateApi, PackageCatalogApi } from '../../services/api';
+ import type { ExpertPackageTemplate } from '../../types';
+ import { Pagination } from '../../components/Pagination';
+@@ -35,4 +35,19 @@ export function ExpertPackageTemplatesPage() {
+   const [items, setItems] = useState<ExpertPackageTemplate[]>([]);
+   const [togglingId, setTogglingId] = useState<string | null>(null);
++  const { data: catalog, loading: catalogLoading, error: catalogError } = useAsync(
++    async () => {
++      const page = await PackageCatalogApi.catalog();
++      return page.error ? null : new Set(page.items.map(item => item.kind + ':' + item.id));
++    },
++    [modalOpen],
++  );
++  const availability = (row: ExpertPackageTemplate) => {
++    if (catalogLoading || !row.packages?.length) return null;
++    if (catalogError || !catalog) return <div className="text-xs text-muted">{t('expertPackageTemplate.unverified')}</div>;
++    const missing = row.packages.filter(item => !catalog.has(item.kind + ':' + item.asset_id));
++    return missing.length ? (
++      <div className="text-xs text-danger">{t('expertPackageTemplate.offlineCount', { count: missing.length })}</div>
++    ) : null;
++  };
+ 
+   useEffect(() => {
+@@ -177,4 +192,5 @@ export function ExpertPackageTemplatesPage() {
+                             groups: (row.packages ?? []).filter((item) => item.kind === 'agent_group').length,
+                           })}
++                          {availability(row)}
+                         </td>
+                         <td>
+diff --git a/applications/manager/manager_web/src/types/template.ts b/applications/manager/manager_web/src/types/template.ts
+index b49db0f..992932e 100644
+--- a/applications/manager/manager_web/src/types/template.ts
++++ b/applications/manager/manager_web/src/types/template.ts
+@@ -117,4 +117,5 @@ export interface ExpertPackageItem {
+   kind: ExpertPackageKind;
+   asset_id: string;
++  display_name?: string;
+   version: string;
+ }

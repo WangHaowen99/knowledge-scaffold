@@ -319,7 +319,7 @@ def test_settings_test_requires_manage_and_capability(v11):
     assert client.post("/v1/settings/test?backend=v", json=[], headers=auth()).status_code == 400
 
 
-def test_settings_test_requires_administrator(env, providers, tmp_path, monkeypatch):
+def test_settings_preview_is_personal_and_does_not_change_global_settings(env, providers, tmp_path, monkeypatch):
     from kb_gateway.trust import Trust, Verifier, parse_jwks
     from test_trust import AUDIENCE, ISSUER, _jwks, as_user, token
 
@@ -329,8 +329,13 @@ def test_settings_test_requires_administrator(env, providers, tmp_path, monkeypa
     extra = [{"id": "v", "label": "V11", "base_url": "https://v.example.com", "id_prefix": "v_"}]
     with make_client(env, providers, tmp_path, monkeypatch, extra, trust=trust) as client:
         path = "/v1/settings/test?backend=v"
-        assert client.post(path, json={}, headers=as_user(token("operator_a", roles=[]))).status_code == 403
-        assert client.post(path, json={}, headers=as_user(token("operator_a", roles=["kb-admin"]))).status_code == 200
+        for roles in ([], ["kb-admin"]):
+            headers = as_user(token("operator_a", roles=roles))
+            preview = client.post(path, json={"parse_pdf": False}, headers=headers)
+            assert preview.status_code == 200 and preview.json() == {"parse_pdf": False}
+            assert client.get("/v1/settings?backend=v", headers=headers).json() == {}
+            assert client.post(path, json={"kind": "chat"}, headers=headers).status_code == 400
+        assert not any(call[1].startswith("/v1/settings") for call in providers["v"].calls)
 
 
 def test_settings_validation_error_details_pass_through(v11, monkeypatch):

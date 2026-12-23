@@ -4,7 +4,7 @@ import hashlib
 import json
 import sys
 import tarfile
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -42,6 +42,19 @@ def test_stale_web_image_cannot_be_packaged(role):
         probe.return_value.returncode = 1
         with pytest.raises(ValueError, match='missing WorkSwarm marketplace sign-in'):
             pack.web_image(role, 'old-test-image', None)
+
+
+@pytest.mark.parametrize('stale', ['manager', 'manager-web', 'hub-frontend'])
+def test_rejects_partial_preset_rollout(stale):
+    manifest = {'platform': {'manager': 'manager', 'manager-web': 'manager-web'},
+                'hub': {'hub-frontend': 'hub-frontend'}}
+
+    def probe(*args, **kwargs):
+        return Mock(returncode=int(stale in args))
+
+    with patch.object(pack.start, 'docker_path', return_value=sys.executable), patch.object(pack, 'run', probe):
+        with pytest.raises(ValueError, match=f'{stale}: preset synchronization missing'):
+            pack.verify_preset_images(manifest)
 
 
 def test_export_rejects_incomplete_image_stream(tmp_path):

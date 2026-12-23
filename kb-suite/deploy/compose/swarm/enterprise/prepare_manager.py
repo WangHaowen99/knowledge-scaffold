@@ -29,6 +29,13 @@ KNOWLEDGE_SERIES = (
 SKILLHUB_PATCH = "manager-web/0003-manager-web-private-skillhub.patch"
 MCP_SWITCH_PATCH = "manager-web/0004-manager-mcp-user-token.patch"
 MCP_IDENTITY_PATCH = "manager-web/0005-manager-mcp-delegated-identity.patch"
+PRESET_PATCH = "manager-web/0006-manager-preset-catalog.patch"
+SELF_SERVICE_PATCH = "manager-web/0007-manager-self-service-presets.patch"
+MARKET_FILTER_PATCH = "manager-web/0008-manager-market-filters.patch"
+PUBLISH_STATUS_PATCH = "manager-web/0009-manager-unify-publish-status.patch"
+PRESET_ARTIFACT_PATCH = "manager-web/0010-manager-preset-artifact.patch"
+EXPERT_AVAILABILITY_PATCH = "manager-web/0011-manager-expert-availability.patch"
+EXPERT_LIST_REFRESH_PATCH = "manager-web/0012-manager-expert-list-refresh.patch"
 NGINX_TEMPLATE = "docker/jiuwenswarm-ee/manager-web.nginx.conf.template"
 
 
@@ -77,7 +84,9 @@ def prepare_manager(archives: Path, checkout: Path, *, knowledge=True) -> None:
         if knowledge:
             apply_series(KNOWLEDGE_SERIES)
             install_proxy(source)
-        apply_series((SKILLHUB_PATCH, MCP_SWITCH_PATCH, MCP_IDENTITY_PATCH))
+        apply_series((SKILLHUB_PATCH, MCP_SWITCH_PATCH, MCP_IDENTITY_PATCH, PRESET_PATCH,
+                      SELF_SERVICE_PATCH, MARKET_FILTER_PATCH, PUBLISH_STATUS_PATCH, PRESET_ARTIFACT_PATCH,
+                      EXPERT_AVAILABILITY_PATCH, EXPERT_LIST_REFRESH_PATCH))
         source.rename(checkout)
 
 

@@ -299,7 +299,7 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 1. **配置广场目录**：内置企业版首装会自动创建并引用 `corp-skills` 源，见[接入企业私有技能广场](private-hub/README.md)。接入其他广场或独立部署时，Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
 2. **自动安装给用户**：在“预置技能 → 新建预置 Skill”中选“技能包”，填写 Skill ID、可直接下载的 ZIP 地址及可选的 SHA256；或选“技能源”，填写实际 source_id、Skill ID 与版本 ID。在 Agent模板的“预置技能”中引用，切换到已获授权的 Agent 后在“我的技能 → 预置”核验。ZIP 直链须在运行端下载白名单内；表单不接收本地 ZIP。
 3. **迁移模板**：预置技能列表的“导出”生成模板工作簿，目标环境通过“导入”选择原始 XLSX，预检后确认。相同配置复用，冲突须先处理。工作簿不包含技能包本体，不会自动创建技能源或给用户授权。
-4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业广场 → 官方快捷发布”，选择技能、插件、连接器、专家、专家团或应用的 ZIP，预检并确认发布。给用户配置入口还需完成第 1 步；专家和专家团另需加入专家包。当前 Swarm 企业版用户端不提供应用市场，网关也不转发应用市场请求，已发布的应用只在广场站点展示，企业用户暂不能安装。
+4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 企业广场 → 官方快捷发布”，选择技能、插件、连接器、专家、专家团或应用的 ZIP，预检并确认发布。给用户配置入口还需完成第 1 步；专家和专家团另需加入专家包。当前 Swarm 企业版用户端不提供应用市场，网关也不转发应用市场请求，已发布的应用只在广场站点展示，企业用户暂不能安装。
 
 技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；内置托管广场的执行端地址只读。用户可点“投稿到企业广场”，在浏览器中用 WorkSwarm 账号登录并投稿，由平台管理员在广场审核。登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
 

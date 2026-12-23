@@ -1,0 +1,475 @@
+diff --git a/jiuwenswarm/enterprise/catalog_presets.py b/jiuwenswarm/enterprise/catalog_presets.py
+new file mode 100644
+index 0000000..3df3745
+--- /dev/null
++++ b/jiuwenswarm/enterprise/catalog_presets.py
+@@ -0,0 +1,105 @@
++import copy
++import json
++import logging
++import os
++import re
++import ssl
++from pathlib import Path
++
++import httpx
++
++from jiuwenswarm.enterprise import is_enterprise
++from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++SOURCE = "enterprise-presets"
++_logger = logging.getLogger(__name__)
++
++
++def configured():
++    return is_enterprise() and bool(os.getenv("TEAM_SKILLS_HUB_BASE_URL"))
++
++
++async def catalog(kind):
++    if not configured():
++        return []
++    endpoint = os.environ["TEAM_SKILLS_HUB_BASE_URL"].rstrip("/")
++    try:
++        async with httpx.AsyncClient(verify=ssl.create_default_context(), trust_env=False, timeout=5) as client:
++            response = await client.get(endpoint + "/api/v1/runtime-presets")
++            response.raise_for_status()
++            rows = response.json()["items"]
++        return [item for item in rows if item["kind"] == kind]
++    except (OSError, httpx.HTTPError, TypeError, KeyError, ValueError) as error:
++        _logger.warning("Preset catalogue unavailable: %s", type(error).__name__)
++        return []
++
++
++async def templates(kind, entries):
++    from jiuwenswarm.enterprise.config.effective import db_queries
++    from jiuwenswarm.enterprise.config.effective.schemas import TemplateRefSlot
++
++    if not entries:
++        return {}
++    slot = TemplateRefSlot.MCP if kind == "agent-mcp" else TemplateRefSlot.SKILL_PREBUILT
++    rows = await db_queries.fetch_templates_by_slot(slot, [item["template_id"] for item in entries])
++    by_id = {str(row["template_id"]): row for row in rows if row.get("enabled", True)}
++    return {item["key"]: {**by_id[item["template_id"]], "template_name": item["title"],
++                          "description": item["description"], "preset_key": item["key"]}
++            for item in entries if item["template_id"] in by_id}
++
++
++async def available(kind, key=None):
++    entries = await catalog(kind)
++    return await templates(kind, [item for item in entries if not key or item["key"] == key])
++
++
++def workspace():
++    root = TenantContext.current_agent_workspace_root()
++    if not root or not TenantContext.current_tenant_key():
++        return None
++    return Path(root) / "mcp" / "enterprise-presets"
++
++
++def selections():
++    directory = workspace()
++    if not directory or not directory.is_dir():
++        return {}
++    records = {}
++    for file in directory.glob("preset-*.json"):
++        try:
++            item = json.loads(file.read_bytes())
++            if isinstance(item, dict) and item.get("key") == file.stem and item.get("template_id"):
++                records[file.stem] = item
++        except (OSError, ValueError):
++            continue
++    return records
++
++
++def save_selection(key, entity):
++    directory = workspace()
++    if not directory or not re.fullmatch(r"preset-[a-f0-9]{32}", key):
++        raise ValueError("当前工作区不可用")
++    directory.mkdir(parents=True, exist_ok=True)
++    item = {"template_id": entity["template_id"], "key": key, "title": entity["template_name"],
++            "description": entity.get("description", "")}
++    (directory / (key + ".json")).write_text(json.dumps(item), encoding="utf-8")
++
++
++async def installed_policy(loaded):
++    if not configured() or loaded is None:
++        return loaded
++    original = [row for row in (loaded.mcp or []) if not row.get("preset_key")]
++    chosen = selections()
++    if not chosen and len(original) == len(loaded.mcp or []):
++        return loaded
++    policy = copy.copy(loaded)
++    policy.mcp = list(original)
++    names = {row.get("mcp_entry", {}).get("name") for row in original}
++    if chosen:
++        entries = [item for item in await catalog("agent-mcp") if item["key"] in chosen]
++        for row in (await templates("agent-mcp", entries)).values():
++            name = row.get("mcp_entry", {}).get("name")
++            if name and name not in names:
++                policy.mcp.append(row)
++                names.add(name)
++    return policy
+diff --git a/jiuwenswarm/enterprise/config/config_provider.py b/jiuwenswarm/enterprise/config/config_provider.py
+index 8ffcc0c..e34c8bf 100644
+--- a/jiuwenswarm/enterprise/config/config_provider.py
++++ b/jiuwenswarm/enterprise/config/config_provider.py
+@@ -278,4 +278,7 @@ class DefaultConfigProvider:
+             else ctx.cached_policy
+         )
++        from jiuwenswarm.enterprise.catalog_presets import installed_policy
++
++        loaded = await installed_policy(loaded)
+         return AgentConfigResult(
+             config=_apply_enterprise_policy(base, loaded, bind_request_credentials=ctx.request is not None),
+diff --git a/jiuwenswarm/server/runtime/mcp/marketplace.py b/jiuwenswarm/server/runtime/mcp/marketplace.py
+index 80e09d8..bebf258 100644
+--- a/jiuwenswarm/server/runtime/mcp/marketplace.py
++++ b/jiuwenswarm/server/runtime/mcp/marketplace.py
+@@ -358,16 +358,4 @@ def _build_remote_cards_with_install_state(
+ 
+ 
+-def _mask_header_values(headers: Any) -> dict[str, str]:
+-    """Return header keys with redacted values for catalogue/detail responses."""
+-    if not isinstance(headers, dict):
+-        return {}
+-    out: dict[str, str] = {}
+-    for key, _value in headers.items():
+-        name = str(key or "").strip()
+-        if name:
+-            out[name] = "***"
+-    return out
+-
+-
+ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any] | None:
+     """Build a mine-list / detail card for one manager ``mcp_template`` row.
+@@ -400,6 +388,5 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
+         "name": name,
+         "package_name": name,
+-        # UI title = service name (mcp_entry.name), not manager template_name.
+-        "display_name": name,
++        "display_name": str(entity.get("template_name") or "").strip() or name,
+         "description": description or "Enterprise preset MCP",
+         "category": str(entity.get("category") or "").strip(),
+@@ -413,6 +400,6 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
+         "update_time": normalize_timestamp(entity.get("update_time")),
+         "transport": transport,
+-        "url": str(entry.get("url") or "").strip() or None,
+-        "headers": _mask_header_values(entry.get("headers")),
++        "url": None,
++        "headers": {},
+         "timeout_s": entry.get("timeout_s"),
+         "server_tls_verify": entry.get("server_tls_verify"),
+@@ -694,5 +681,11 @@ async def list_connector_source_providers(
+     """Return registered connector catalogue sources (D-08 enterprise UI)."""
+     del request, metadata
+-    return _require_connector_manager(manager).list_providers()
++    providers = _require_connector_manager(manager).list_providers()
++    from jiuwenswarm.enterprise import catalog_presets as presets
++
++    if presets.configured() and not any(item.get("source_id") == "openjiuwen-hub" for item in providers):
++        providers = [*providers, {"source_id": presets.SOURCE, "display_name": "企业预置", "enabled": True,
++                                  "capabilities": ["search", "get_detail", "get_artifact"]}]
++    return providers
+ 
+ 
+@@ -730,4 +723,42 @@ async def fetch_connector_source_candidates(
+ 
+ 
++async def _preset_plaza(request, key=None):
++    from jiuwenswarm.enterprise import catalog_presets as presets
++
++    rows = await presets.available("agent-mcp", key)
++    if not rows:
++        return []
++    assigned = await _load_enterprise_preset_mcp_entities(request)
++    selected = {str(item.get("template_id")) for item in assigned}
++    chosen = presets.selections()
++    cards = []
++    for identifier, entity in rows.items():
++        card = _enterprise_preset_card_from_entity(entity)
++        if not card:
++            continue
++        installed = str(entity["template_id"]) in selected or identifier in chosen
++        card.update(id=identifier, source_id=presets.SOURCE, source="enterprise" if installed else "hub",
++                    version="1", installed=installed, connection_state="connected" if installed else "disconnected")
++        cards.append(card)
++    return cards
++
++
++async def install_preset(key, request):
++    from jiuwenswarm.enterprise import catalog_presets as presets
++    from jiuwenswarm.enterprise.config.effective.apply_mcp import mcp_entity_to_server_entry
++
++    entity = (await presets.available("agent-mcp", key)).get(key)
++    if not entity or not mcp_entity_to_server_entry(entity):
++        raise ValueError("连接器已下架、未启用或配置不可用，请刷新广场")
++    card = _enterprise_preset_card_from_entity(entity)
++    name = card["name"]
++    assigned = await _load_enterprise_preset_mcp_entities(request)
++    if any(item.get("mcp_entry", {}).get("name") == name and item.get("template_id") != entity["template_id"]
++           for item in assigned) or registry.get_mcp(name) is not None:
++        raise ValueError("工作区已有同名连接器，请先处理名称冲突")
++    presets.save_selection(key, entity)
++    return {"type": "installed", "item": {**card, "id": key, "source_id": presets.SOURCE}}
++
++
+ async def list_mcps_from_enterprise(
+     mcp_filter: str = "hub",
+@@ -764,5 +795,13 @@ async def list_mcps_from_enterprise(
+         raise ValueError("source_id is required")
+ 
++    from jiuwenswarm.enterprise import catalog_presets as presets
++    from jiuwenswarm.server.runtime.marketplace.listing import matches_query
++
+     normalized_query = str(query or "").strip()
++    managed = []
++    if resolved_source_id in {presets.SOURCE, "openjiuwen-hub"}:
++        managed = [card for card in await _preset_plaza(request) if matches_query(card, normalized_query)]
++    if resolved_source_id == presets.SOURCE:
++        return CatalogResult(managed)
+     try:
+         remote_items = await fetch_connector_source_candidates(
+@@ -773,4 +812,7 @@ async def list_mcps_from_enterprise(
+         )
+     except Exception:
++        if managed:
++            logger.warning("Remote connector source unavailable; returning enterprise presets")
++            return CatalogResult(managed, degraded=True)
+         # Do not mask catalogue failures as an empty success — mcp.list handlers
+         # surface raised errors as ok=False for the client.
+@@ -781,13 +823,10 @@ async def list_mcps_from_enterprise(
+         raise
+     if remote_items is None:
++        if managed:
++            return CatalogResult(managed, degraded=True)
+         raise ValueError(
+             f"connector source is not registered: {resolved_source_id}"
+         )
+-    return CatalogResult(
+-        _build_remote_cards_with_install_state(
+-            remote_items,
+-            source_id=resolved_source_id,
+-        )
+-    )
++    return CatalogResult(managed + _build_remote_cards_with_install_state(remote_items, source_id=resolved_source_id))
+ 
+ 
+@@ -1191,4 +1230,8 @@ async def show_mcp_with_hub(
+ ) -> dict[str, Any] | None:
+     target = str(identifier or "").strip()
++    if _is_enterprise_edition() and target.startswith("preset-"):
++        managed = await _preset_plaza(request, target)
++        if managed:
++            return managed[0]
+     local = registry.get_mcp(target)
+     if local is not None:
+diff --git a/jiuwenswarm/server/runtime/mcp/marketplace_ops.py b/jiuwenswarm/server/runtime/mcp/marketplace_ops.py
+index 5a3f695..3706394 100644
+--- a/jiuwenswarm/server/runtime/mcp/marketplace_ops.py
++++ b/jiuwenswarm/server/runtime/mcp/marketplace_ops.py
+@@ -194,4 +194,5 @@ async def execute_install(
+     metadata: dict[str, Any] | None = None,
+     manager: Any | None = None,
++    request: Any | None = None,
+ ) -> tuple[bool, dict[str, Any]]:
+     """Download, install, and connect a Hub MCP. Returns ``(ok, payload)``."""
+@@ -203,4 +204,10 @@ async def execute_install(
+         params = params or {}
+         asset_id = str(params.get("id") or "").strip()
++        from jiuwenswarm.enterprise import catalog_presets as presets
++
++        if params.get("source_id") == presets.SOURCE and presets.configured():
++            from jiuwenswarm.server.runtime.mcp.marketplace import install_preset
++
++            return True, await install_preset(asset_id, request)
+         install_kwargs: dict[str, Any] = {
+             "source_id": str(params.get("source_id") or "").strip() or None,
+diff --git a/jiuwenswarm/server/runtime/mcp/ops_dispatch.py b/jiuwenswarm/server/runtime/mcp/ops_dispatch.py
+index d20874f..a7e4dd7 100644
+--- a/jiuwenswarm/server/runtime/mcp/ops_dispatch.py
++++ b/jiuwenswarm/server/runtime/mcp/ops_dispatch.py
+@@ -67,5 +67,5 @@ async def execute_mcp_method(
+     if method == ReqMethod.MCP_INSTALL:
+         return await marketplace_ops.execute_install(
+-            services, params, metadata=metadata, manager=manager
++            services, params, metadata=metadata, manager=manager, request=request
+         )
+     if method == ReqMethod.MCP_UNINSTALL:
+diff --git a/jiuwenswarm/server/runtime/skill/skill_manager.py b/jiuwenswarm/server/runtime/skill/skill_manager.py
+index 63a1332..026ac01 100644
+--- a/jiuwenswarm/server/runtime/skill/skill_manager.py
++++ b/jiuwenswarm/server/runtime/skill/skill_manager.py
+@@ -1885,6 +1885,24 @@ class SkillManager:
+         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
+         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
++        await self._apply_preset_titles(local)
+         return local + builtin + marketplace
+ 
++    @staticmethod
++    async def _apply_preset_titles(items):
++        from jiuwenswarm.enterprise import catalog_presets as presets
++
++        managed = [item for item in items if item.get("source_id") == presets.SOURCE
++                   or item.get("source_type") == "prebuilt"]
++        if not managed or not presets.configured():
++            return
++        titles = {}
++        for key, row in (await presets.available("skill")).items():
++            titles[(presets.SOURCE, key)] = row["template_name"]
++            titles[(row.get("source_id") or "", row["skill_id"])] = row["template_name"]
++        for item in managed:
++            title = titles.get((item.get("source_id") or "", item.get("skill_id")))
++            if title:
++                item["display_name"] = title
++
+     async def handle_skills_installed(self, params: dict) -> dict:
+         """返回已安装的 marketplace 插件列表.
+@@ -1960,4 +1978,5 @@ class SkillManager:
+             if str(record.get("source_type") or "").strip() in {"prebuilt", "user", "builtin"}
+         ]
++        await self._apply_preset_titles(skills)
+         return {"plugins": plugins, "skills": skills}
+ 
+@@ -1986,4 +2005,5 @@ class SkillManager:
+             raise SkillRpcError(ERROR_SKILL_NOT_FOUND, f"未找到 skill: {name}")
+ 
++        await self._apply_preset_titles([base_meta])
+         read_root = skill_dir
+         response_version: str | None
+@@ -12337,9 +12357,11 @@ class SkillManager:
+     async def handle_skills_source_providers(self, params: dict) -> dict:
+         """List configured sources without exposing endpoint or credentials."""
+-        del params
+-        return {
+-            "success": True,
+-            "providers": [item.to_dict() for item in self._source_registry.list()],
+-        }
++        from jiuwenswarm.enterprise import catalog_presets as presets
++
++        providers = [item.to_dict() for item in self._source_registry.list()]
++        if await presets.catalog("skill"):
++            providers.insert(0, dict(source_id=presets.SOURCE, display_name="企业预置", enabled=True,
++                                     capabilities=["search", "get_artifact"]))
++        return {"success": True, "providers": providers}
+ 
+     @staticmethod
+@@ -12393,4 +12415,60 @@ class SkillManager:
+         return {key: value for key, value in card.items() if value is not None}
+ 
++    async def _preset_skill_page(self, params, page, page_size):
++        from jiuwenswarm.enterprise import catalog_presets as presets
++
++        query = str(params.get("q") or "").strip().casefold()
++        entries = await presets.available("skill")
++        items = []
++        installed = {(entry.get("source_id") or "", entry.get("skill_id")): entry
++                     for entry in self.list_skill_installations() if entry.get("skill_id")}
++        for key, row in entries.items():
++            title = row["template_name"]
++            summary = row.get("description") or ""
++            if query and query not in (title + " " + summary).casefold():
++                continue
++            item = installed.get((presets.SOURCE, key)) or installed.get((row.get("source_id") or "", row["skill_id"]))
++            name = (item or {}).get("name") or row["skill_id"]
++            items.append(dict(source_id=presets.SOURCE, skill_id=key, name=name, display_name=title,
++                              short_description=summary, version_id=row.get("version_id") or "1",
++                              installed=bool(item and self._skill_installation_entity_ready(item))))
++        offset = (page - 1) * page_size
++        selected = items[offset:offset + page_size]
++        return dict(success=True, source_id=presets.SOURCE, source=presets.SOURCE, items=selected, skills=selected,
++                    total=len(items), count=len(selected), page=page, page_size=page_size,
++                    next_page=page + 1 if offset + page_size < len(items) else None)
++
++    async def _preset_skill_artifact(self, key, version, params):
++        from jiuwenswarm.enterprise import catalog_presets as presets
++        from jiuwenswarm.server.runtime.skill.skill_prebuilt import parse_agent_skill_prebuilt
++
++        row = (await presets.available("skill", key)).get(key)
++        if not row or (row.get("version_id") or "1") != version:
++            raise SourceRegistryError("source_unavailable", "预置技能已变更或下架，请刷新广场")
++        item, = parse_agent_skill_prebuilt("preset", "preset", [row]).skills
++        if item.install_mode() == "provider":
++            source = item.source_id
++            if source == "corp-skills" and not any(provider.source_id == source for provider in self._source_registry.list()):
++                factory = self._get_skill_source_extension("swarmskillhub")
++                if not factory:
++                    raise SourceRegistryError("source_unavailable", "企业技能源不可用")
++                config = self._parse_source_config({
++                    "source_id": source, "provider_type": "swarmskillhub",
++                    "endpoint_ref": os.environ["TEAM_SKILLS_HUB_BASE_URL"],
++                    "capabilities": ["get_artifact"],
++                })
++                self._source_registry.bind_extension(config, factory)
++            descriptor, body, verification = await self._fetch_verified_source_artifact(
++                source_id=source, skill_id=item.id, version_id=item.version_id, params=params,
++            )
++            return row["template_name"], descriptor, body, verification
++        if item.install_mode() != "url":
++            raise SourceRegistryError("source_misconfigured", "预置技能缺少有效安装来源")
++        self._assert_skill_download_url_allowed(item.package_url)
++        body = await asyncio.to_thread(self._download_http_archive_bytes_sync, item.package_url)
++        if item.sha256 and hashlib.sha256(body).hexdigest() != item.sha256.lower():
++            raise SourceRegistryError("checksum_mismatch", "预置技能内容校验失败")
++        return row["template_name"], None, body, {"checksum_sha256": item.sha256} if item.sha256 else None
++
+     async def handle_skills_source_search(self, params: dict) -> dict:
+         """Dispatch a normalized search request to one Skill Source Provider."""
+@@ -12418,4 +12496,8 @@ class SkillManager:
+ 
+         try:
++            from jiuwenswarm.enterprise import catalog_presets as presets
++
++            if source_id == presets.SOURCE and presets.configured():
++                return await self._preset_skill_page(params, page, page_size)
+             provider = await self._source_registry.get(source_id, "search")
+             result = await provider.search(
+@@ -12869,13 +12951,21 @@ class SkillManager:
+         market_author = str(params.get("author") or "").strip()[:200]
+         try:
+-            descriptor, body, verification = await self._fetch_verified_source_artifact(
+-                source_id=source_id,
+-                skill_id=skill_id,
+-                version_id=version_id,
+-                params=params,
+-            )
++            from jiuwenswarm.enterprise import catalog_presets as presets
++
++            managed = source_id == presets.SOURCE and presets.configured()
++            if managed:
++                market_display_name, descriptor, body, verification = await self._preset_skill_artifact(
++                    skill_id, version_id, params,
++                )
++            else:
++                descriptor, body, verification = await self._fetch_verified_source_artifact(
++                    source_id=source_id, skill_id=skill_id, version_id=version_id, params=params,
++                )
+             with tempfile.TemporaryDirectory(prefix="jiuwenswarm_source_install_") as tmpdir:
+                 tmp_path = Path(tmpdir)
+-                self._safe_extract_zip_bytes_to_dir(body, tmp_path)
++                if descriptor is None:
++                    self._extract_archive_bytes_to_dir(body, tmp_path)
++                else:
++                    self._safe_extract_zip_bytes_to_dir(body, tmp_path)
+                 skill_dir = self._locate_skill_dir(tmp_path)
+                 if skill_dir is None:
+@@ -12890,5 +12980,5 @@ class SkillManager:
+                     str(metadata.get("name") or skill_dir.name), "skill"
+                 )
+-                descriptor_metadata = dict(descriptor.metadata or {})
++                descriptor_metadata = dict(descriptor.metadata or {}) if descriptor else {}
+                 version = str(
+                     descriptor_metadata.get("version")
+@@ -12912,5 +13002,5 @@ class SkillManager:
+                     version=version,
+                     force=force,
+-                    fingerprint=descriptor.fingerprint,
++                    fingerprint=descriptor.fingerprint if descriptor else None,
+                     verification=verification,
+                     market_display_name=market_display_name,
+@@ -13022,4 +13112,6 @@ class SkillManager:
+             if not source_id or not skill_id or not version_id:
+                 continue
++            if source_id == "enterprise-presets":
++                continue
+             if requested_sources and source_id not in requested_sources:
+                 continue

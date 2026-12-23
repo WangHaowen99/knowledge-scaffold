@@ -122,9 +122,12 @@ def volumes(config, names):
     result = {}
     for name in names:
         for mount in config["services"][name].get("volumes", []):
-            if mount["type"] == "volume" and not (mount["source"] == "hub-trust" and
-                                                   config["volumes"]["hub-trust"].get("external")):
-                result[f"{name}:{mount['target']}"] = config["volumes"][mount["source"]]["name"]
+            if mount["type"] != "volume":
+                continue
+            volume = config["volumes"][mount["source"]]
+            if mount["source"] in {"hub-trust", "hub-presets"} and volume.get("external"):
+                continue
+            result[f"{name}:{mount['target']}"] = volume["name"]
     return result
 
 

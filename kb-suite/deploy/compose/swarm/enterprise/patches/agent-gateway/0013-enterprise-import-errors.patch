@@ -1,0 +1,24 @@
+diff --git a/agent_gateway/channel_manager/web/web_http_routes.py b/agent_gateway/channel_manager/web/web_http_routes.py
+index 86af0c9..ab012b9 100644
+--- a/agent_gateway/channel_manager/web/web_http_routes.py
++++ b/agent_gateway/channel_manager/web/web_http_routes.py
+@@ -234,4 +234,7 @@ def _envelope_from_res(
+         if isinstance(pending, list) and pending:
+             err_code = "CONNECTORS_REQUIRED"
++        elif str(details.get("error") or "").startswith("package not allowed:"):
++            err_code = "FORBIDDEN"
++            frame = {**frame, "error": "该专家未分配给当前助手，请联系管理员分配，或从企业广场下载后导入。"}
+     if err_code == "INTERNAL_ERROR" and rpc_method in {"mcp.install", "mcp.connect"}:
+         if details.get("code") in ("MCP_NOT_FOUND", "MCP_BAD_REQUEST"):
+@@ -267,6 +270,11 @@ def _envelope_from_res(
+         "CONFLICT": 409,
+         "CONNECTORS_REQUIRED": 409,
++        "ASSET_INVALID_PACKAGE": 400,
++        "ASSET_ALREADY_EXISTS": 409,
++        "ASSET_LIMIT_EXCEEDED": 413,
++        "ASSET_UNSAFE_PATH": 400,
+         "MCP_NOT_FOUND": 404,
+         "MCP_BAD_REQUEST": 400,
++        "MCP_AUTH_REJECTED": 403,
+         "TIMEOUT": 504,
+         "SERVICE_UNAVAILABLE": 503,

@@ -3,7 +3,6 @@ import { loadBackends } from './backend';
 import {
   MASK,
   MEDIA_KINDS,
-  addressNote,
   defaultMedia,
   initialMedia,
   mediaBackendRow,
@@ -25,18 +24,13 @@ import { Button, Modal, Spinner, Switch } from './ui';
  * knowledge backend that takes it. Opens on the saved setting; 测试 asks each backend whether it reaches the
  * address, from its own network.
  */
-// Session cache per media kind so switching tabs renders immediately without a blocking spinner.
-const cachedOverview: Partial<Record<MediaKind, MediaOverview>> = {};
-const cachedStatuses: Partial<Record<MediaKind, MediaBackend[]>> = {};
-
 export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind; onClose: () => void; head?: ReactNode }) {
   const meta = MEDIA_KINDS[kind];
   const notify = useToast();
-  const initial = cachedOverview[kind] ?? null;
-  const [overview, setOverview] = useState<MediaOverview | null>(initial);
-  const [form, setForm] = useState<MediaSetting>(() => (initial ? initialMedia(initial) : defaultMedia(kind)));
-  const [statuses, setStatuses] = useState<MediaBackend[] | null>(() => cachedStatuses[kind] ?? null);
-  const [loadingStatus, setLoadingStatus] = useState(() => !cachedStatuses[kind]);
+  const [overview, setOverview] = useState<MediaOverview | null>(null);
+  const [form, setForm] = useState<MediaSetting>(() => defaultMedia(kind));
+  const [statuses, setStatuses] = useState<MediaBackend[] | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
   const [tested, setTested] = useState<MediaTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,7 +43,6 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
       rpc
         .call<{ backends: MediaBackend[] }>('media.status', { kind })
         .then((data) => {
-          cachedStatuses[kind] = data.backends;
           if (!alive) return;
           setStatuses(data.backends);
           setLoadingStatus(false);
@@ -64,11 +57,9 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
     rpc
       .call<MediaOverview>('media.get', { kind })
       .then((data) => {
-        const had = Boolean(cachedOverview[kind]);
-        cachedOverview[kind] = data;
         if (!alive) return;
         setOverview(data);
-        if (!had) setForm(initialMedia(data));
+        setForm(initialMedia(data));
         fetchStatus();
       })
       .catch((err) => {
@@ -107,8 +98,6 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
     setSaving(true);
     try {
       const data = await rpc.call<MediaOverview>('media.put', { kind, ...form, api_url: url });
-      cachedOverview[kind] = data;
-      cachedStatuses[kind] = data.backends;
       setOverview(data);
       setForm(data.saved ?? form);
       setStatuses(data.backends);
@@ -117,7 +106,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
       // the file types a backend takes follow this setting (audio and video once speech to text is on)
       await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
-      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存，对所有知识后端生效', failed.length > 0);
+      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置，仅用于本人后续上传', failed.length > 0);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -127,7 +116,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
 
   const rows = statuses ?? overview?.backends ?? [];
   const pendingStatus = statuses === null && loadingStatus;
-  const note = addressNote(form.api_url);
+  const note = form.api_url.trim() ? '' : '请填写个人服务地址';
   return (
     <Modal
       title={meta.label}
@@ -144,6 +133,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
         </>
       }
     >
+      <div className="field-hint">仅用于你后续上传的文件，不会修改其他用户的解析配置。</div>
       {error ? <div className="field-hint field-error">{error}</div> : null}
       {!overview && !error ? <Spinner /> : null}
       {overview ? (
@@ -190,7 +180,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
                 type="password"
                 autoComplete="new-password"
                 value={form.api_key}
-                placeholder={url ? '服务不需要密钥时留空' : '留空：用主模型服务的密钥'}
+                placeholder="服务不需要密钥时留空"
                 title={form.api_key === MASK ? '已保存的密钥不显示；不改就保持不动，清空则删除' : undefined}
                 onFocus={(e) => form.api_key === MASK && e.target.select()}
                 onChange={(e) => edit({ api_key: e.target.value })}

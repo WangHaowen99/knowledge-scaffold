@@ -1,0 +1,10 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+index c6de98b..bb54837 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+@@ -235,4 +235,5 @@ const ROUTES: Record<string, RouteRow> = {
+   'agent_templates.update': { verb: 'POST', path: '/agent-templates/{id}/actions/update', kind: 'unary' },
+   'agent_templates.show': { verb: 'GET', path: '/agent-templates/{id}', kind: 'unary' },
++  'agent_templates.delete': { verb: 'POST', path: '/agent-templates/{id}/actions/delete', kind: 'unary' },
+   'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
+   'agent_templates.file.read': { verb: 'GET', path: '/agent-templates/{id}/files/content', kind: 'unary' },

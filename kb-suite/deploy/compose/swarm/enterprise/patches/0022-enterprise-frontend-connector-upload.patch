@@ -1,0 +1,108 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/UploadFileCreateModal.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/UploadFileCreateModal.tsx
+index 8c4be7b..0f6d9c9 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/UploadFileCreateModal.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/UploadFileCreateModal.tsx
+@@ -2,4 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
+ import { createPortal } from 'react-dom';
+ import { useTranslation } from 'react-i18next';
++import { isEnterprise } from '../../edition';
++import { uploadAssetPackage } from '../../features/assetTransfer';
+ import { X, UploadCloud, Info, FileArchive, Loader2 } from 'lucide-react';
+ import {
+@@ -64,5 +66,8 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+   const [submitPhase, setSubmitPhase] = useState<'checking' | 'importing' | null>(null);
+   const [pendingConflictPath, setPendingConflictPath] = useState<string | null>(null);
+-  const locked = submitPhase === 'checking' || pendingConflictPath !== null;
++  const locked = submitPhase !== null || pendingConflictPath !== null || browsing;
++  const browserUpload = kind === 'mcp' && isEnterprise();
++  const input = useRef<HTMLInputElement>(null);
++  const [uploadError, setUploadError] = useState('');
+   const desktopReady = useDesktopLocalFilePickerReady();
+   const dropAcceptUntilRef = useRef(0);
+@@ -80,6 +85,26 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+   }, [locked]);
+ 
++  async function stage(file?: File) {
++    if (!file || locked || filePick) return;
++    setUploadError('');
++    setInvalid(!/\.zip$/i.test(file.name));
++    if (!/\.zip$/i.test(file.name)) return;
++    setBrowsing(true);
++    try {
++      const path = await uploadAssetPackage(file);
++      acceptPick({ path, filename: file.name, size: file.size, mime_type: file.type, kind: 'document' });
++    } catch (reason) {
++      setUploadError(reason instanceof Error ? reason.message : t('assetTransfer.errors.requestFailed'));
++    } finally {
++      setBrowsing(false);
++    }
++  }
++
+   async function handleBrowse() {
+-    if (browsing || filePick) return;
++    if (locked || filePick) return;
++    if (browserUpload) {
++      input.current?.click();
++      return;
++    }
+     setBrowsing(true);
+     try {
+@@ -100,5 +125,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+   // 消费者（同一时刻只有一边真的挂载着）。
+   useEffect(() => {
+-    if (!desktopReady) return undefined;
++    if (browserUpload || !desktopReady) return undefined;
+     const unregister = registerDesktopLocalFilesConsumer((detail, files) => {
+       if (detail?.source && detail.source !== 'drop') return;
+@@ -122,5 +147,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+     });
+     return unregister;
+-  }, [desktopReady, acceptPick]);
++  }, [browserUpload, desktopReady, acceptPick]);
+ 
+   useEffect(() => {
+@@ -155,5 +180,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+   }
+ 
+-  const displayError = error
++  const displayError = uploadError || (error
+     ? mapLocalPackageImportError(error, t, {
+         readme: 'connectorMarket.upload.missingReadme',
+@@ -164,5 +189,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+         alreadyInstalled: 'connectorMarket.upload.alreadyInstalled',
+       })
+-    : null;
++    : null);
+ 
+   // createPortal 到 document.body：统一所有连接器市场弹窗的挂载方式，避免 `fixed inset-0` 遮罩
+@@ -185,9 +210,16 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+         </div>
+ 
++        {browserUpload && (
++          <input ref={input} type="file" accept=".zip" hidden data-testid="connector-market-upload-input"
++            onChange={(event) => {
++              void stage(event.currentTarget.files?.[0]);
++              event.currentTarget.value = '';
++            }} />
++        )}
+         <div
+           onDragOver={(event) => {
+             if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+             event.preventDefault();
+-            if (!desktopReady) {
++            if (!desktopReady && !browserUpload) {
+               event.dataTransfer.dropEffect = 'none';
+               return;
+@@ -201,4 +233,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+             event.preventDefault();
+             setDragActive(false);
++            if (browserUpload) void stage(event.dataTransfer.files[0]);
+             // 真正带 path 的文件经桌面桥接的 registerDesktopLocalFilesConsumer 异步到达，这里
+             // 只负责吃掉浏览器原生 drop 事件，避免触发系统默认的"在新标签页打开文件"行为。
+@@ -242,5 +275,5 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
+               <UploadCloud size={22} />
+               <span className="text-[13px]" data-testid="connector-market-upload-placeholder">
+-                {t(desktopReady ? 'connectorMarket.upload.dropHint' : 'connectorMarket.upload.webHint')}
++                {t(desktopReady || browserUpload ? 'connectorMarket.upload.dropHint' : 'connectorMarket.upload.webHint')}
+               </span>
+             </div>

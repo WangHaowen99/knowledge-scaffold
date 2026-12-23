@@ -1,0 +1,189 @@
+diff --git a/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+index 21c36c2..eb421d5 100644
+--- a/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
++++ b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+@@ -49,6 +49,32 @@ def public_entry(kind, row):
+ 
+ 
+-async def snapshot(handler):
++async def sync_presets(handler, rows, delivered):
++    from manager_server.core.template.push_template_to_gateway import (
++        _create_template_on_gateway, _reachable_gateway_cluster_ids, _resolve_row_to_sync,
++    )
++
++    targets = await _reachable_gateway_cluster_ids(handler)
++    if not targets:
++        return False
++    complete = True
++    for kind, record in rows.values():
++        section = "mcp_templates" if kind == "agent-mcp" else "skill_prebuilt_templates"
++        for target in targets:
++            identity = (target, kind, record.template_id)
++            if identity in delivered and delivered[identity] == record.updated_at:
++                continue
++            try:
++                payload = _resolve_row_to_sync(section)(record)
++                await _create_template_on_gateway(target, section, payload)
++                delivered[identity] = record.updated_at
++            except Exception as error:
++                _log.warning("preset_delivery_retry", reason=type(error).__name__)
++                complete = False
++    return complete
++
++
++async def snapshot(handler, delivered):
+     entries = {}
++    records = {}
+     for kind, table in _tables.items():
+         offset = 0
+@@ -60,8 +86,11 @@ async def snapshot(handler):
+                 if key not in entries or entries[key]["updated"] < item["updated"]:
+                     entries[key] = item
++                    item["template_id"] = str(row.template_id)
++                    item["enabled"] = bool(row.enabled)
++                    records[key] = (kind, row)
+             if len(rows) < 200:
+                 break
+             offset += len(rows)
+-    return list(entries.values())
++    return list(entries.values()), await sync_presets(handler, records, delivered)
+ 
+ 
+@@ -83,9 +112,11 @@ async def run_preset_export(handler):
+         return
+     target = Path(directory) / "catalog.json"
++    delivered = {}
+     while True:
+         _dirty.clear()
+         try:
+-            await asyncio.to_thread(_replace, target, await snapshot(handler))
+-            delay = 60
++            items, complete = await snapshot(handler, delivered)
++            await asyncio.to_thread(_replace, target, items)
++            delay = 60 if complete else 8
+         except Exception as error:
+             _log.warning("preset_export_retry", reason=type(error).__name__)
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index eded04b..1c3b65e 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -2537,5 +2537,8 @@
+   "enterpriseMarket": {
+     "preset": "Enterprise preset",
+-    "presetAbout": "Saving lists the name and description for all enterprise users. Omit internal addresses and credentials. Assign assistants separately.",
++    "allValues": "All",
++    "searchColumn": "Search {{title}}",
++    "columnMatches": "Column filters",
++    "presetAbout": "Enabled presets are available for all enterprise users to install. Do not include endpoints or credentials in public names and descriptions.",
+     "presetOff": "Remove “{{name}}” from the marketplace without changing assistant assignments. You can relist it here.",
+     "restore": "Relist",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 9cd40ec..8519e22 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -2538,5 +2538,8 @@
+   "enterpriseMarket": {
+     "preset": "企业预置",
+-    "presetAbout": "保存后，名称和简介会自动同步到企业广场，企业内所有用户可见。请勿填写内部地址或凭据。助手分配需另外配置。",
++    "allValues": "全部",
++    "searchColumn": "搜索{{title}}",
++    "columnMatches": "列筛选",
++    "presetAbout": "保存并启用后，所有企业用户都可从广场安装使用。名称和简介对全员可见，请勿填写内部地址或凭据。",
+     "presetOff": "仅从企业广场下架「{{name}}」，不改变已分配助手的配置。可在本页重新上架。",
+     "restore": "重新上架",
+diff --git a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+index 43c7d75..4db5793 100644
+--- a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
++++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+@@ -1,3 +1,3 @@
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { ConfirmDialog } from '../../components/ConfirmDialog';
+@@ -47,11 +47,13 @@ const reviewLabel: Record<string, string> = {
+ const kinds = ['skill', 'agent-plugin', 'agent-mcp', 'agent-template', 'agent-group'];
+ /** Overview card filter: one asset type, or versions awaiting review; empty shows everything. */
+-type Filter = { kind?: string; review?: 'pending' };
++type Column = 'name' | 'kind' | 'version' | 'publisher' | 'moderation' | 'status' | 'action';
++type Filter = Partial<Record<Column, string>> & { review?: 'pending' };
+ 
+ function catalogPath(filter: Filter, page: number) {
+   const query = new URLSearchParams();
+   if (page > 1) query.set('page', String(page));
+-  if (filter.kind) query.set('kind', filter.kind);
+-  if (filter.review) query.set('review', filter.review);
++  for (const [key, value] of Object.entries(filter)) {
++    if (value?.trim()) query.set(key, value.trim());
++  }
+   const suffix = query.toString();
+   return suffix ? 'catalog?' + suffix : 'catalog';
+@@ -163,10 +165,33 @@ export function EnterpriseMarket() {
+   const [removing, setRemoving] = useState<Asset>();
+   const [filter, setFilter] = useState<Filter>({});
++  const [path, setPath] = useState('catalog');
++  useEffect(() => {
++    const timer = window.setTimeout(() => setPath(catalogPath(filter, page)), 220);
++    return () => window.clearTimeout(timer);
++  }, [filter, page]);
+   const { data: overview, loading, error: catalogError, reload } = useAsync(
+-    () => enterpriseMarket<Overview>(catalogPath(filter, page)), [filter, page]);
++    () => enterpriseMarket<Overview>(path), [path]);
+   const packages = useAsync(packageReferences);
+   const items = loading ? [] : overview?.items ?? [];
+-  const filtered = Boolean(filter.kind || filter.review);
+-  const filterLabel = filter.review ? t('enterpriseMarket.pendingReview') : filter.kind ? t('enterpriseMarket.types.' + filter.kind) : '';
++  const fields: { key: Column; title: string; options?: string[][] }[] = [
++    { key: 'name', title: t('enterpriseMarket.name') },
++    { key: 'kind', title: t('enterpriseMarket.type'), options: [...kinds, 'app'].map(value => [value, t('enterpriseMarket.types.' + value)]) },
++    { key: 'version', title: t('enterpriseMarket.version') },
++    { key: 'publisher', title: t('enterpriseMarket.publisher') },
++    { key: 'moderation', title: t('enterpriseMarket.review'), options: Object.keys(reviewLabel).map(value => [value, review(value)]) },
++    { key: 'status', title: t('enterpriseMarket.status'), options: [
++      ['listed', t('enterpriseMarket.presetActive')], ['offline', t('enterpriseMarket.presetStatus')],
++      ...Object.keys(statusLabel).map(value => [value, status(value)]),
++    ] },
++    { key: 'action', title: t('enterpriseMarket.actions'), options: [
++      ['offline', t('enterpriseMarket.offline')], ['restore', t('enterpriseMarket.restore')],
++    ] },
++  ];
++  function setColumn(key: Column, value: string) {
++    setPage(1);
++    setFilter(previous => ({ ...previous, [key]: value, review: key === 'moderation' ? undefined : previous.review }));
++  }
++  const filtered = Object.values(filter).some(Boolean);
++  const filterLabel = filter.review ? t('enterpriseMarket.pendingReview') : t('enterpriseMarket.columnMatches');
+ 
+   async function openHub() {
+@@ -201,6 +226,8 @@ export function EnterpriseMarket() {
+   function choose(next: Filter) {
+     const same = next.kind === filter.kind && next.review === filter.review;
+-    const value = same ? {} : next;
+-    setFilter(value);
++    setFilter(next.kind || next.review
++      ? { ...filter, kind: same ? undefined : next.kind, review: same ? undefined : next.review,
++        moderation: next.review ? undefined : filter.moderation }
++      : {});
+     setPage(1);
+   }
+@@ -314,5 +341,20 @@ export function EnterpriseMarket() {
+       {message && <div role="status" className="text-sm">{message}</div>}
+       <div className="card overflow-x-auto !p-0">
+-        <table className="table w-full"><thead><tr><th>{t('enterpriseMarket.name')}</th><th>{t('enterpriseMarket.type')}</th><th>{t('enterpriseMarket.version')}</th><th>{t('enterpriseMarket.publisher')}</th><th>{t('enterpriseMarket.review')}</th><th>{t('enterpriseMarket.status')}</th><th>{t('enterpriseMarket.actions')}</th></tr></thead>
++        <table className="table w-full"><thead>
++          <tr>{fields.map(({ key, title }) => <th key={key}>{title}</th>)}</tr>
++          <tr>{fields.map(({ key, title, options }) => <th key={key} className="!pt-0">
++            {options ? (
++              <select aria-label={title} className="select w-full min-w-[7rem]" value={filter[key] ?? ''}
++                onChange={event => setColumn(key, event.target.value)}>
++                <option value="">{t('enterpriseMarket.allValues')}</option>
++                {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
++              </select>
++            ) : (
++              <input type="search" aria-label={title} placeholder={t('enterpriseMarket.searchColumn', { title })}
++                className="input w-full min-w-[7rem]" value={filter[key] ?? ''} maxLength={128}
++                onChange={event => setColumn(key, event.target.value)} />
++            )}
++          </th>)}</tr>
++        </thead>
+           <tbody>{items.map(item => <tr key={item.version_id}>
+             <td>{item.display_name} {item.preset && <span className="tag">{t('enterpriseMarket.preset')}</span>}

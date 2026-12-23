@@ -183,7 +183,7 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
             for key, volume in project["volumes"].items():
                 if active is not None and key not in active:
                     continue
-                if key == "hub-trust" and volume.get("external"):
+                if key in {"hub-trust", "hub-presets"} and volume.get("external"):
                     continue
                 managed.add(volume["name"])
         if managed.intersection(volumes) or any(directory.glob("*.ready")):

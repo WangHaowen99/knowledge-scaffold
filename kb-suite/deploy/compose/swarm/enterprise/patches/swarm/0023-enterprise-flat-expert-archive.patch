@@ -1,0 +1,37 @@
+diff --git a/jiuwenswarm/server/runtime/assets/service.py b/jiuwenswarm/server/runtime/assets/service.py
+index f1f563a..66d2cb3 100644
+--- a/jiuwenswarm/server/runtime/assets/service.py
++++ b/jiuwenswarm/server/runtime/assets/service.py
+@@ -245,10 +245,26 @@ def import_asset(params: Any) -> dict[str, Any]:
+     try:
+         extracted = extract_archive_safely(staged_path, work_dir / "unpacked")
+-        if extracted.root_name is None:
+-            raise AssetError(
+-                AssetErrorCode.INVALID_PACKAGE,
+-                "资产包必须为单层根目录结构（<id>/…）",
+-            )
+-        package_dir = work_dir / "unpacked" / extracted.root_name
++        package_dir = work_dir / "unpacked"
++        if extracted.root_name is not None:
++            package_dir = package_dir / extracted.root_name
++        elif (package_dir / "manifest.json").is_file():
++            import json
++
++            try:
++                manifest = json.loads((package_dir / "manifest.json").read_bytes())
++            except (ValueError, OSError) as error:
++                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "无法读取专家清单") from error
++            if not isinstance(manifest, dict) or manifest.get("package_type") not in ("agent_template", "agent_group"):
++                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "请上传专家或专家团的原生资产包")
++            try:
++                identity = validate_asset_id(manifest.get("id") or manifest.get("name"))
++            except ValueError as error:
++                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "专家标识无效") from error
++            target = work_dir / "normalized" / identity
++            target.parent.mkdir()
++            package_dir.rename(target)
++            package_dir = target
++        else:
++            raise AssetError(AssetErrorCode.INVALID_PACKAGE, "资产包缺少根目录或 manifest.json")
+         kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+         adapter = get_asset_adapter(kind)

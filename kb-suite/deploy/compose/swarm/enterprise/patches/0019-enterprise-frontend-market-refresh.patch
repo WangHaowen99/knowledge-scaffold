@@ -1,0 +1,105 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+index c9f477e..b4a984b 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+@@ -512,5 +512,5 @@ export function AgentManagementPanel({
+       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
+       // Experts that are no longer assigned stay on the mine page only, never in pickers or chat.
+-      const usableMine = mineCatalog.filter(item => item.catalogStatus !== 'unassigned');
++      const usableMine = mineCatalog.filter(item => item.source === 'local' && item.catalogStatus !== 'unassigned');
+       const catalog = Array.from(
+         new Map([...usableMine, ...marketplaceCatalog].map(item => [item.id, item])).values(),
+@@ -544,5 +544,4 @@ export function AgentManagementPanel({
+       const groups = await groupClient.listGroups({
+         filter: scope === 'catalog' ? 'builtin+hub' : 'local',
+-        ...(scope === 'catalog' && !query ? { cache_mode: 'prefer_cache' } : {}),
+         ...(scope === 'catalog' && query ? { query } : {}),
+         ...(scope === 'mine' ? { includeStopped: true } : {}),
+@@ -637,7 +636,26 @@ export function AgentManagementPanel({
+ 
+   useEffect(() => {
++    if (!isActive) return;
+     if (view === 'teams') void loadGroups('catalog');
+     if (view === 'mine' && mineKind === 'group') void loadGroups('mine');
+-  }, [loadGroups, mineKind, view]);
++  }, [isActive, loadGroups, mineKind, view]);
++
++  useEffect(() => {
++    if (!isActive || !isEnterprise() || !['catalog', 'teams', 'mine'].includes(view)) return;
++    const refresh = () => {
++      if (document.hidden || busyIds.size) return;
++      if (view === 'teams') void loadGroups('catalog', groupCatalogQuery.trim());
++      else if (view === 'mine' && mineKind === 'group') void loadGroups('mine');
++      else void loadCatalog(view === 'catalog' ? { query: query.trim() } : {});
++    };
++    window.addEventListener('focus', refresh);
++    document.addEventListener('visibilitychange', refresh);
++    const timer = window.setInterval(refresh, 30000);
++    return () => {
++      window.clearInterval(timer);
++      window.removeEventListener('focus', refresh);
++      document.removeEventListener('visibilitychange', refresh);
++    };
++  }, [isActive, view, mineKind, busyIds, groupCatalogQuery, query, loadCatalog, loadGroups]);
+ 
+   useEffect(() => {
+@@ -1538,4 +1556,5 @@ export function AgentManagementPanel({
+                 setActionNotice(null);
+                 if (nextView === 'teams') setGroupCategory('');
++                if (nextView === 'catalog' || nextView === 'mine') void loadCatalog();
+                 setView(nextView as 'catalog' | 'teams' | 'mine');
+               }}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/useHubMarketplace.ts b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/useHubMarketplace.ts
+index ff351ef..a6c903e 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/useHubMarketplace.ts
++++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/useHubMarketplace.ts
+@@ -199,7 +199,6 @@ export function useHubMarketplace({
+       ): Promise<CatalogItems<MarketplacePluginItem> | null> => {
+         try {
+-          // 一律先 prefer_cache：二次打开/预热命中可秒出；cold miss 再直连。
+           let items = await fetchHubRecommendByType(category, pluginType, HUB_HOME_TOP_K, {
+-            preferCache: true,
++            preferCache: silent,
+           });
+           if (seq !== hubFetchSeqRef.current || requestScope !== catalogScope()) return null;
+@@ -281,5 +280,4 @@ export function useHubMarketplace({
+       const seq = ++hubMoreFetchSeqRef.current;
+       const requestScope = catalogScope();
+-      // 先 prefer_cache；cold miss 且非静默时立刻直连（与首页一致）。
+       if (!silent) {
+         setHubMoreLoading(true);
+@@ -287,5 +285,5 @@ export function useHubMarketplace({
+       try {
+         let items = await fetchHubRecommendByType(category, kind, HUB_MORE_TOP_K, {
+-          preferCache: true,
++          preferCache: silent,
+         });
+         if (requestScope !== catalogScope() || seq !== hubMoreFetchSeqRef.current) return;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
+index eb6043f..3bdc011 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
+@@ -329,5 +329,5 @@ export function EnterpriseSkillSourcePanel({
+       // 串行：先主内容搜索，再补更新状态徽章，避免挂载/来源切换时 search 与
+       // updates.check 并发请求，打满后端 scope 队列（SCOPE_FULL_TIMEOUT）。
+-      await runSearch(1, { preferCache: true });
++      await runSearch(1);
+       if (!cancelled) void loadUpdates(sourceId);
+     })();
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/equipmentListRequest.ts b/jiuwenswarm/channels/web/frontend/src/features/equipmentListRequest.ts
+index 159b745..7f16a62 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/equipmentListRequest.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/equipmentListRequest.ts
+@@ -18,10 +18,10 @@ export function requestEquipmentList<T>(
+   options: EquipmentListOptions = {},
+ ): Promise<T> {
+-  const { preferCache = true, refresh = false } = options;
++  const { preferCache = false, refresh = false } = options;
+   return request<T>(
+     method,
+     {
+       ...params,
+-      ...(preferCache ? { cache_mode: 'prefer_cache' } : {}),
++      ...(preferCache && !['plaza', 'builtin+hub'].includes(String(params.filter)) ? { cache_mode: 'prefer_cache' } : {}),
+       ...(refresh ? { refresh: true } : {}),
+     },

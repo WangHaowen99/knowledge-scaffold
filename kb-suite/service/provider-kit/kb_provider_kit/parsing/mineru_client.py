@@ -41,7 +41,7 @@ _SPACE = re.compile(r"\s+")
 
 
 async def read_image(file_name: str, data: bytes, mineru: Mineru) -> ParseResult:
-    result = await _parse(file_name, data, mineru, with_pages=False)
+    result = await parse_document(file_name, data, mineru, with_pages=False)
     if not text_chars(result.markdown):
         raise ParseError("empty_content", "MinerU 没有在图片中识别出文字")
     return result
@@ -55,7 +55,7 @@ async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult, miner
     if chars >= get_settings().mineru_scanned_chars_per_page * pages:
         return parsed
     logger.info("PDF has %d characters on %d pages, reading it with MinerU", chars, pages)
-    result = await _parse(file_name, data, mineru, with_pages=True)
+    result = await parse_document(file_name, data, mineru, with_pages=True)
     if not text_chars(result.markdown):
         logger.info("MinerU found no text either, keeping the docreader result")
         return parsed
@@ -81,7 +81,7 @@ def page_count(parsed: ParseResult) -> int:
         return 1
 
 
-async def _parse(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
+async def parse_document(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
     settings = get_settings()
     base = mineru.api_url
     if not base:

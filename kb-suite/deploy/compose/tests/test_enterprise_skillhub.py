@@ -146,10 +146,11 @@ def test_missing_credentials_abort_resume_and_do_not_replace_database(monkeypatc
         skillhub.verify_project('docker', 'demo-skills', {'project': 'demo-skills', 'ready': False})
 
 
-def test_managed_trust_volume_not_treated_as_a_core_data_migration():
-    config = {'volumes': {'hub-trust': {'external': True}, 'data': {'name': 'original'}},
+@pytest.mark.parametrize('external', ['hub-trust', 'hub-presets'])
+def test_managed_volume_not_treated_as_a_core_data_migration(external):
+    config = {'volumes': {external: {'external': True}, 'data': {'name': 'original'}},
               'services': {'web': {'volumes': [{'source': name, 'type': 'volume', 'target': f'/{name}'}
-                                               for name in ('hub-trust', 'data')]}}}
+                                               for name in (external, 'data')]}}}
     assert releases.volumes(config, ['web']) == {'web:/data': 'original'}
 
 
