@@ -50,6 +50,8 @@ def fingerprint(role):
     """Hash only inputs copied or applied by this role's build."""
     inputs = [HERE / "native/Dockerfile", HERE / "pinned_sources.py"]
     patches = HERE / "patches"
+    if role in ("management", "manager-web", "user-web"):
+        inputs.append(HERE / "federation/login")
     if role in ("management", "manager-web"):
         inputs.extend([HERE / "dependencies/control-plane/BASE", HERE / "prepare_manager.py", patches / "manager"])
         inputs.extend([patches / "manager-web", patches / "identity-center", HERE / "federation/oauth_userinfo.py",

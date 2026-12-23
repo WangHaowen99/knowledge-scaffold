@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 250" fill="none" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <radialGradient id="keGlowWeb" cx="56%" cy="56%" r="54%">
+      <stop offset="0%" stop-color="#7AECE0" stop-opacity="0.30"/>
+      <stop offset="48%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A2240" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="keGridFadeWeb" x1="210" y1="36" x2="210" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0"/>
+      <stop offset="32%" stop-color="#7AECE0" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="kePlaneBaseWeb" x1="126" y1="154" x2="278" y2="226" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F3562" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#175485" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#0B2748" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="kePlaneMidWeb" x1="138" y1="124" x2="266" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A5C8E" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#2BB5C8" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#124270" stop-opacity="0.66"/>
+    </linearGradient>
+    <linearGradient id="keCubeTopWeb" x1="176" y1="84" x2="228" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D7FBF6" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#7AECE0" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="keCubeLeftWeb" x1="176" y1="100" x2="202" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#16538A" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="keCubeRightWeb" x1="202" y1="100" x2="228" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7AECE0" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#156B8B" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="keDocFillWeb" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#7AECE0" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="keFlowLineWeb" x1="88" y1="150" x2="368" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#7AECE0" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.58"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Ambient Core Aura -->
+  <rect x="0" y="0" width="420" height="250" fill="url(#keGlowWeb)"/>
+
+  <!-- Isometric Engineering Blueprint Grid -->
+  <g stroke="url(#keGridFadeWeb)" stroke-width="0.9">
+    <path d="M-20 198 L210 82 L440 198"/>
+    <path d="M-20 226 L210 110 L440 226"/>
+    <path d="M10 250 L210 148 L410 250"/>
+    <path d="M40 114 L310 250"/>
+    <path d="M110 86 L430 248"/>
+    <path d="M380 114 L110 250"/>
+    <path d="M310 86 L-10 248"/>
+  </g>
+
+  <!-- Engineering Calibration Arc (Upper Right Telemetry) -->
+  <path d="M276 58 A96 96 0 0 1 390 132" stroke="rgba(162, 230, 222, 0.22)" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M294 76 A74 74 0 0 1 372 134" stroke="rgba(186, 230, 253, 0.16)" stroke-width="1"/>
+
+  <!-- Stage 1 (Left): Enterprise Multi-source Documents & Structured Tables -->
+  <g>
+    <!-- Back Structured Sheet Card -->
+    <rect x="26" y="102" width="54" height="62" rx="6" fill="url(#keDocFillWeb)" stroke="rgba(186, 230, 253, 0.26)" stroke-width="1"/>
+    <path d="M35 114 H68 M35 123 H60 M35 132 H68 M35 141 H56 M35 150 H64" stroke="rgba(186, 230, 253, 0.36)" stroke-width="1.4" stroke-linecap="round"/>
+
+    <!-- Front Knowledge Document Card -->
+    <rect x="44" y="122" width="60" height="70" rx="7" fill="rgba(13, 46, 84, 0.72)" stroke="rgba(122, 236, 224, 0.48)" stroke-width="1.1"/>
+    <path d="M54 136 H76" stroke="#7AECE0" stroke-width="2" stroke-linecap="round"/>
+    <path d="M54 146 H92 M54 154 H86 M54 162 H92" stroke="rgba(226, 239, 255, 0.56)" stroke-width="1.4" stroke-linecap="round"/>
+    <!-- Mini Structured Schema Grid Inside Card -->
+    <rect x="54" y="170" width="38" height="12" rx="2.5" fill="rgba(122, 236, 224, 0.12)" stroke="rgba(122, 236, 224, 0.36)" stroke-width="0.9"/>
+    <path d="M67 170 V182 M80 170 V182 M54 176 H92" stroke="rgba(122, 236, 224, 0.32)" stroke-width="0.8"/>
+
+    <!-- Bottom Data Record Chip -->
+    <rect x="24" y="182" width="44" height="28" rx="5" fill="rgba(15, 56, 98, 0.78)" stroke="rgba(147, 197, 253, 0.36)" stroke-width="1"/>
+    <circle cx="33" cy="196" r="2.2" fill="#7AECE0"/>
+    <path d="M40 193 H60 M40 199 H55" stroke="rgba(226, 239, 255, 0.50)" stroke-width="1.3" stroke-linecap="round"/>
+  </g>
+
+  <!-- Ingestion Pipelines (Documents -> Knowledge Engineering Stack) -->
+  <g stroke="url(#keFlowLineWeb)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M80 124 H118 L138 140"/>
+    <path d="M104 156 H142"/>
+    <path d="M68 196 H112 L134 182"/>
+  </g>
+  <g fill="#7AECE0">
+    <circle cx="118" cy="124" r="2.1"/>
+    <circle cx="122" cy="156" r="2.4"/>
+    <circle cx="112" cy="196" r="2"/>
+  </g>
+
+  <!-- Stage 2 (Center): Layered Knowledge Engineering Stack (Corpus -> Ontology -> Core) -->
+  <g>
+    <!-- Layer 1: Corpus & Data Base Plane -->
+    <polygon points="202,150 282,190 202,230 122,190" fill="url(#kePlaneBaseWeb)" stroke="rgba(147, 197, 253, 0.36)" stroke-width="1.1"/>
+    <path d="M162 170 L242 210 M242 170 L162 210" stroke="rgba(147, 197, 253, 0.16)" stroke-width="0.9"/>
+
+    <!-- Vertical Engineering Pillars (Connecting Layers) -->
+    <g stroke="rgba(122, 236, 224, 0.42)" stroke-width="1" stroke-dasharray="2.5 3">
+      <line x1="150" y1="156" x2="150" y2="188"/>
+      <line x1="254" y1="156" x2="254" y2="188"/>
+      <line x1="202" y1="126" x2="202" y2="196"/>
+    </g>
+
+    <!-- Layer 2: Semantic Ontology & Schema Plane -->
+    <polygon points="202,120 272,155 202,190 132,155" fill="url(#kePlaneMidWeb)" stroke="rgba(122, 236, 224, 0.62)" stroke-width="1.2"/>
+    <!-- Mini Ontology Relation Graph Embedded on Plane -->
+    <g stroke="rgba(215, 251, 246, 0.56)" stroke-width="0.95">
+      <path d="M168 155 L202 140 L236 155 L202 170 Z"/>
+      <path d="M168 155 L236 155"/>
+    </g>
+    <circle cx="168" cy="155" r="2.2" fill="#BAE6FD"/>
+    <circle cx="236" cy="155" r="2.2" fill="#7AECE0"/>
+    <circle cx="202" cy="170" r="2.2" fill="#FFFFFF"/>
+
+    <!-- Layer 3: Isometric Knowledge Engine Core Cube -->
+    <polygon points="202,78 232,93 202,108 172,93" fill="url(#keCubeTopWeb)" stroke="#E0FCFA" stroke-width="1"/>
+    <polygon points="172,93 202,108 202,142 172,127" fill="url(#keCubeLeftWeb)" stroke="rgba(186, 230, 253, 0.65)" stroke-width="1"/>
+    <polygon points="232,93 202,108 202,142 232,127" fill="url(#keCubeRightWeb)" stroke="rgba(122, 236, 224, 0.72)" stroke-width="1"/>
+    <!-- Inner Prism Lattice Accent -->
+    <path d="M202 78 V108 M187 100.5 L187 134.5 M217 100.5 L217 134.5" stroke="rgba(255, 255, 255, 0.34)" stroke-width="0.9"/>
+    <circle cx="202" cy="93" r="3" fill="#FFFFFF"/>
+    <circle cx="202" cy="93" r="7.5" fill="#7AECE0" opacity="0.28"/>
+  </g>
+
+  <!-- Stage 3 (Right): Semantic Knowledge Graph & Reasoning Topology -->
+  <g stroke="url(#keFlowLineWeb)" stroke-width="1.2" stroke-linecap="round">
+    <path d="M232 106 L286 82 L348 68"/>
+    <path d="M232 118 L302 126 L372 104"/>
+    <path d="M272 155 L322 172 L378 152"/>
+    <path d="M286 82 L302 126 L322 172"/>
+    <path d="M348 68 L372 104 L378 152"/>
+  </g>
+
+  <!-- Semantic Entity & Ontology Nodes -->
+  <g>
+    <!-- Hexagonal Primary Ontology Node -->
+    <polygon points="302,115 312,120.5 312,131.5 302,137 292,131.5 292,120.5" fill="rgba(16, 62, 102, 0.85)" stroke="#7AECE0" stroke-width="1.35"/>
+    <circle cx="302" cy="126" r="3.4" fill="#FFFFFF"/>
+    <circle cx="302" cy="126" r="14" fill="#7AECE0" opacity="0.16"/>
+
+    <!-- Secondary Entity Nodes -->
+    <circle cx="286" cy="82" r="4" fill="#7AECE0"/>
+    <circle cx="286" cy="82" r="8.5" fill="#7AECE0" opacity="0.20"/>
+
+    <circle cx="348" cy="68" r="3.2" fill="#BAE6FD"/>
+    <circle cx="348" cy="68" r="7" stroke="rgba(186, 230, 253, 0.42)" stroke-width="1"/>
+
+    <!-- Structured Rule / Agent Output Node (Square Chip) -->
+    <rect x="364" y="96" width="16" height="16" rx="4" fill="rgba(14, 52, 92, 0.86)" stroke="#7AECE0" stroke-width="1.2"/>
+    <circle cx="372" cy="104" r="2.6" fill="#7AECE0"/>
+
+    <circle cx="322" cy="172" r="3.6" fill="#93C5FD"/>
+    <circle cx="322" cy="172" r="8" fill="#38BDF8" opacity="0.22"/>
+
+    <circle cx="378" cy="152" r="3" fill="#7AECE0" opacity="0.92"/>
+    <circle cx="378" cy="152" r="6.5" stroke="rgba(122, 236, 224, 0.36)" stroke-width="1"/>
+  </g>
+</svg>

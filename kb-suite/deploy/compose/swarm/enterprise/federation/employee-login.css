@@ -7,7 +7,7 @@
 .user-login-card [data-testid="user-login-submit-btn"] {
   display: none;
 }
-.user-login-card .user-login-federation button {
+.user-login-card .user-login-federation button:not(.btn-primary) {
   background: var(--color-action-primary);
   color: var(--color-text-inverse);
 }
