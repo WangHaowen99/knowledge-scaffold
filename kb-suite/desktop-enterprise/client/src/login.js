@@ -5,15 +5,19 @@ const keyForm = document.querySelector('#key-form');
 const passwordForm = document.querySelector('#password-form');
 const keyMethod = document.querySelector('#key-method');
 const passwordMethod = document.querySelector('#password-method');
+const modeEyebrow = document.querySelector('#mode-eyebrow');
+const eyebrowText = document.querySelector('#eyebrow-text');
 const keyInput = document.querySelector('#desktop-key');
 const keyFileInput = document.querySelector('#desktop-key-file');
 const keyDropzone = document.querySelector('#key-dropzone');
+const fileSelectBtn = document.querySelector('#select-key-file');
 const filePrimaryText = document.querySelector('#file-primary-text');
 const fileSecondaryText = document.querySelector('#file-secondary-text');
 const fileClearBtn = document.querySelector('#file-clear-btn');
 const serverInput = document.querySelector('#enterprise-url');
 const usernameInput = document.querySelector('#username');
 const passwordInput = document.querySelector('#password');
+const togglePasswordBtn = document.querySelector('#toggle-password-btn');
 const status = document.querySelector('#status');
 let busy = false;
 let droppedFile = null;
@@ -48,13 +52,25 @@ function clearSelectedFile() {
   syncFileDisplay();
 }
 
+function resetPasswordVisibility() {
+  passwordInput.type = 'password';
+  togglePasswordBtn.setAttribute('aria-pressed', 'false');
+}
+
+function syncModeEyebrow(useKey) {
+  modeEyebrow.className = useKey ? 'auth-eyebrow auth-eyebrow--key' : 'auth-eyebrow auth-eyebrow--password';
+  eyebrowText.textContent = useKey ? '桌面客户端 · 企业密钥认证' : '桌面客户端 · 账号密码登录';
+}
+
 function showLoginMethod(useKey) {
   if (busy) return;
   keyForm.hidden = !useKey;
   passwordForm.hidden = useKey;
   keyMethod.setAttribute('aria-pressed', String(useKey));
   passwordMethod.setAttribute('aria-pressed', String(!useKey));
+  syncModeEyebrow(useKey);
   status.textContent = '';
+  resetPasswordVisibility();
   if (useKey) {
     passwordInput.value = '';
     keyInput.focus();
@@ -68,16 +84,14 @@ function showLoginMethod(useKey) {
 keyMethod.addEventListener('click', () => showLoginMethod(true));
 passwordMethod.addEventListener('click', () => showLoginMethod(false));
 
-keyDropzone.addEventListener('click', (event) => {
-  if (busy || event.target === fileClearBtn) return;
-  keyFileInput.click();
+togglePasswordBtn.addEventListener('click', () => {
+  const showing = passwordInput.type === 'text';
+  passwordInput.type = showing ? 'password' : 'text';
+  togglePasswordBtn.setAttribute('aria-pressed', String(!showing));
 });
-keyDropzone.addEventListener('keydown', (event) => {
-  if (busy) return;
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    keyFileInput.click();
-  }
+
+fileSelectBtn.addEventListener('click', () => {
+  if (!busy) keyFileInput.click();
 });
 keyDropzone.addEventListener('dragover', (event) => {
   event.preventDefault();
@@ -99,11 +113,11 @@ keyDropzone.addEventListener('drop', (event) => {
   syncFileDisplay();
 });
 
-fileClearBtn.addEventListener('click', (event) => {
-  event.stopPropagation();
+fileClearBtn.addEventListener('click', () => {
   if (busy) return;
   clearSelectedFile();
   status.textContent = '';
+  fileSelectBtn.focus();
 });
 
 keyFileInput.addEventListener('change', () => {
@@ -117,16 +131,22 @@ keyInput.addEventListener('input', () => {
   status.textContent = '';
 });
 
-desktop.getLoginServer().then((server) => {
+desktop?.getLoginServer().then((server) => {
   if (!serverInput.value && server) serverInput.value = server;
 }).catch(() => {});
 
 async function submitLogin(form, authenticate) {
   if (busy) return;
+  if (!desktop) {
+    status.textContent = '请在桌面客户端中登录。';
+    return;
+  }
   busy = true;
   const button = form.querySelector('button[type="submit"]');
   const labelNode = button.querySelector('.btn-label') || button;
   const label = labelNode.textContent;
+  fileSelectBtn.disabled = true;
+  keyFileInput.disabled = true;
   keyMethod.disabled = true;
   passwordMethod.disabled = true;
   button.disabled = true;
@@ -140,11 +160,14 @@ async function submitLogin(form, authenticate) {
       keyInput.value = '';
       clearSelectedFile();
       passwordInput.value = '';
+      resetPasswordVisibility();
     }
   } catch {
     status.textContent = '登录未完成，请重试。';
   } finally {
     busy = false;
+    fileSelectBtn.disabled = false;
+    keyFileInput.disabled = false;
     keyMethod.disabled = false;
     passwordMethod.disabled = false;
     button.disabled = false;
@@ -177,6 +200,10 @@ keyForm.addEventListener('submit', (event) => {
 });
 passwordForm.addEventListener('submit', (event) => {
   event.preventDefault();
+  if (!serverInput.value.trim() || !usernameInput.value.trim() || !passwordInput.value) {
+    status.textContent = '请填写企业工作台地址、用户名和密码。';
+    return;
+  }
   void submitLogin(passwordForm, () => desktop.loginWithPassword({
     enterpriseUrl: serverInput.value, username: usernameInput.value, password: passwordInput.value,
   }));

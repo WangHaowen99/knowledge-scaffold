@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from build_frontend import stage_login_assets
 from enterprise_cli import executable, run
 from normalize_sources import normalize
 from pinned_sources import (
@@ -90,6 +91,7 @@ def stage_services(archives: Path, repos: Path) -> None:
         shutil.copyfile(adapter / module, web / module)
     shutil.copyfile(adapter / "desktop_extension_skill.py", swarm / "server/runtime/desktop_extension_skill.py")
     apply_series(repos / "jiuwenswarm", PATCHES.glob("*frontend*.patch"))
+    stage_login_assets(web / "frontend")
     apply_series(plugins, (PATCHES / "lite-plugins").glob("*.patch"))
 
 

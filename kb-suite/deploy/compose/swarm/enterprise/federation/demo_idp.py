@@ -103,6 +103,9 @@ def create_app(config: dict, passwords: dict[str, str], intranet_profile: bool =
     if passwords.keys() != PEOPLE.keys() or not all(passwords.values()):
         raise ValueError("Initialize the two synthetic employee accounts first")
     page = Path(__file__).with_name("demo_login.html").read_text(encoding="utf-8")
+    assets = Path(__file__).with_name("login")
+    page = page.replace("/*LOGIN_THEME*/", (assets / "theme.css").read_text(encoding="utf-8"))
+    page = page.replace("<!--BLUEPRINT-->", (assets / "blueprint.svg").read_text(encoding="utf-8"))
     clients = {c["connection_id"]: c for c in config["connections"]}
     oidc, oauth = clients.get("oidc"), clients["profile"]
     issuer = oidc["issuer"] if oidc else None
