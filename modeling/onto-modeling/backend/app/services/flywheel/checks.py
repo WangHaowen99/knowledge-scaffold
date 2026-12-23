@@ -6,14 +6,10 @@ generalization check of the revised documents. Modeling stages only require obje
 Hub have no research or validation reports. Each check keeps at most DETAIL_LIMIT messages.
 """
 import json
-import os
-from pathlib import Path
 import subprocess
-import sys
 import time
 
-from ... import config
-from .. import hub_packages
+from .. import hub_packages, publish_checks
 from ..publish import readiness
 from ..solver import service as solver_service
 from ..workspace import WorkspaceError, _git
@@ -32,18 +28,8 @@ def _item(key, group, label, passed, message, details=()):
 
 
 def _script(root, name, *args):
-    """Run a workspace-toolkit checker on the workspace; it only reads files and git."""
-    script = Path(config.ASSETS_DIR) / 'workspace-toolkit' / 'scripts' / name
-    # 只传必要的环境变量：检查脚本不需要服务凭据
-    env = {key: os.environ[key] for key in ('PATH', 'HOME', 'LANG') if key in os.environ}
-    env['PYTHONIOENCODING'] = 'utf-8'
-    # 检查脚本按对象来源定新检查的严重级别（ADR-0110）
-    from .. import schema_mode
-    env[schema_mode.CHECKER_ENV] = schema_mode.checker_env_value(Path(root))
-    result = subprocess.run(  # NOSONAR(S4721): fixed toolkit script and arguments, no shell
-        [sys.executable, '-E', '-s', str(script), *args], cwd=root, env=env, shell=False,
-        capture_output=True, text=True, encoding='utf-8', timeout=SCRIPT_TIMEOUT)
-    return json.loads(result.stdout or 'null')
+    """Run a workspace-toolkit checker on the workspace; delegates to shared publish_checks."""
+    return publish_checks.run_script(root, name, *args)
 
 
 def changed_paths(root, base):
@@ -71,9 +57,27 @@ def _rules(root):
     if not isinstance(issues, list):
         return _item('rules', 'quality', '规则检查', False, '规则检查未能完成，请在助手中运行 /ontology-validate')
     errors = [item for item in issues if isinstance(item, dict) and item.get('severity') == '错误']
-    return _item('rules', 'quality', '规则检查', not errors,
-                 f'{len(errors)} 个硬错误' if errors else '无硬错误',
-                 (f"{item.get('file', '')}：{item.get('message', '')}" for item in errors))
+    warnings = [item for item in issues if isinstance(item, dict) and item.get('severity') == '警告']
+    infos = [item for item in issues if isinstance(item, dict) and item.get('severity') not in ('错误', '警告')]
+    item = _item('rules', 'quality', '规则检查', not errors,
+                 f'{len(errors)} 个硬错误' if errors else (f'无硬错误（{len(warnings)} 条警告）' if warnings else '无硬错误'),
+                 (f"{entry.get('file', '')}：{entry.get('message', '')}" for entry in errors))
+    item['static_checks'] = {
+        'critical': len(errors),
+        'warning': len(warnings),
+        'info': len(infos),
+        'checker_version': publish_checks.checker_version(),
+    }
+    rev = publish_checks.current_content_revision(root)
+    if rev:
+        publish_checks.save_record(root, rev, {
+            'passed': not errors,
+            'errors': errors,
+            'warnings': warnings,
+            'infos': infos,
+            'static_checks': item['static_checks'],
+        })
+    return item
 
 
 def _generalization(root, base, report):
@@ -86,9 +90,12 @@ def _generalization(root, base, report):
         return _item('generalization', 'quality', '泛化性检查', True, findings.get('skipped') or '无需检查')
     if not isinstance(findings, list):
         return _item('generalization', 'quality', '泛化性检查', False, '泛化性检查未能完成')
-    return _item('generalization', 'quality', '泛化性检查', not findings,
-                 f'{len(findings)} 处应试痕迹' if findings else '修订内容无原文雷同与应试措辞',
-                 (f"{item.get('file', '')}：{item.get('message', '')}" for item in findings if isinstance(item, dict)))
+    hard = [item for item in findings if isinstance(item, dict) and item.get('severity', '错误') == '错误']
+    warns = [item for item in findings if isinstance(item, dict) and item.get('severity') == '警告']
+    return _item('generalization', 'quality', '泛化性检查', not hard,
+                 f'{len(hard)} 处应试痕迹' if hard else (
+                     f'无硬错误（{len(warns)} 处数值雷同告警）' if warns else '修订内容无原文雷同与应试措辞'),
+                 (f"{item.get('file', '')}：{item.get('message', '')}" for item in (hard or warns)))
 
 
 def _solver(manager, pid):
@@ -121,7 +128,8 @@ def evaluate(manager, pid, base=None, report=None):
     """Check the workspace as a candidate. ``base`` is the run's snapshot; restored content has none."""
     root = manager.project_root(pid)
     changed = changed_paths(root, base) if base else []
-    items = [_content(root), _rules(root)]
+    rules_item = _rules(root)
+    items = [_content(root), rules_item]
     if base:
         items.append(_generalization(root, base, report))
     items += quick(manager, pid)
@@ -132,7 +140,11 @@ def evaluate(manager, pid, base=None, report=None):
         items.append(_item('revision', 'stage', '内容一致性', False, str(exc)))
     return {'passed': all(item['passed'] for item in items), 'items': items, 'revision': revision,
             'head': _git(root, 'rev-parse', 'HEAD').strip(), 'changed': changed[:CHANGED_LIMIT],
-            'changed_count': len(changed), 'checked_at': time.time()}
+            'changed_count': len(changed), 'checked_at': time.time(),
+            'static_checks': rules_item.get('static_checks') or {
+                'critical': 0 if rules_item['passed'] else 1, 'warning': 0, 'info': 0,
+                'checker_version': publish_checks.checker_version(),
+            }}
 
 
 def failing(result):

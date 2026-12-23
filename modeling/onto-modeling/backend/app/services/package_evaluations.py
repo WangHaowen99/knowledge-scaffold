@@ -32,8 +32,21 @@ STATE_DIR = ('.ontology-state', 'eval-service')
 RESULT_PATTERN = r'^case-[1-9][0-9]{0,5}$'
 STATUS_PATTERN = r'^[a-z_]{1,32}$'
 VIEW_LIMIT = 2 * 1024 * 1024
-ARTIFACT_LIMITS = {'report.md': 8 * 1024 * 1024, 'suggestions.md': 256 * 1024,
-                   'answers.json': 8 * 1024 * 1024, 'context.json': 2 * 1024 * 1024}
+ARTIFACT_LIMITS = {
+    'report.md': 8 * 1024 * 1024,
+    'suggestions.md': 256 * 1024,
+    'answers.json': 8 * 1024 * 1024,
+    'context.json': 2 * 1024 * 1024,
+    'report.modeling.md': 8 * 1024 * 1024,
+    'suggestions.modeling.md': 256 * 1024,
+    'answers.modeling.json': 8 * 1024 * 1024,
+}
+MODELING_ARTIFACT_MAP = {
+    'report.md': 'report.modeling.md',
+    'answers.json': 'answers.modeling.json',
+    'suggestions.md': 'suggestions.modeling.md',
+    'context.json': 'context.json',
+}
 
 
 class _Model(BaseModel):
@@ -61,6 +74,9 @@ class Summary(_Model):
     manual: int = Field(ge=0)
     valid: int = Field(ge=0)
     score: int | None = Field(default=None, ge=0, le=100)
+    strict_score: int | None = Field(default=None, ge=0, le=100)
+    strict_score_basis: str | None = Field(default=None, max_length=16)
+    categories: dict[str, int] | None = None
     result_status: Literal['complete', 'partial', 'unavailable']
 
 
@@ -113,6 +129,8 @@ class Entry(_Model):
     origin: str = Field(default='evaluation', pattern=STATUS_PATTERN)
     optimization: Optimization | None = None
     solver_summary: SolverSummary | None = None
+    # 对比评测候选侧通知附带的对比结论（附录 A.4，M-05）
+    comparison: dict | None = None
 
 
 def bucket(origin, run_type='data'):
@@ -477,10 +495,23 @@ def _previous_import(root, run_id, artifacts):
     return None
 
 
+def _fetch_artifact_set(run_id, names, token, modeling=False):
+    responses = {}
+    for canonical in names:
+        remote = MODELING_ARTIFACT_MAP[canonical] if modeling else canonical
+        responses[canonical] = _download(run_id, remote, token)
+    return responses
+
+
 def _fetch_import(run_id, artifacts, token):
-    """All artifacts of one consistent revision; regeneration may start between the requests."""
+    """All artifacts of one consistent revision; prefers modeling-only artifacts (M-03) and falls back as a whole set."""
     names = ['report.md', 'answers.json', 'context.json'] + (['suggestions.md'] if artifacts.suggestions == 'ready' else [])
-    responses = {name: _download(run_id, name, token) for name in names}
+    try:
+        responses = _fetch_artifact_set(run_id, names, token, modeling=True)
+    except WorkspaceError as exc:
+        if exc.code != 'eval_not_found':
+            raise
+        responses = _fetch_artifact_set(run_id, names, token, modeling=False)
     versions = {(revision, stem) for _, revision, stem in responses.values()}
     if len(versions) != 1:
         raise WorkspaceError('评测产物正在更新，请稍后重试', 409, 'artifacts_changed')
@@ -552,6 +583,47 @@ def optimize(manager, pid, subject, token, run_id, any_version=False, flywheel_r
 WRITEBACK_NOTE = 1000
 # 被新的评测优化替换时还没写回的早先结果，最多留这么多条等其优化者回来写回
 EARLIER_LIMIT = 10
+DISPOSITIONS_FILE = ('.ontology-state', 'flywheel-dispositions.json')
+VALID_DISPOSITIONS = frozenset({'applied', 'rejected', 'deferred', 'resolved'})
+
+
+def normalize_dispositions(items):
+    """Validate and normalize Appendix A.9 per-item disposition list (`items`)."""
+    if not isinstance(items, list):
+        return []
+    cleaned = []
+    for item in items[:200]:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get('item_id') or '').strip()
+        disposition = str(item.get('disposition') or '').strip()
+        if not item_id or disposition not in VALID_DISPOSITIONS:
+            continue
+        entry = {
+            'item_id': item_id[:128],
+            'disposition': disposition,
+            'reason': str(item.get('reason') or '')[:500],
+            'candidate_id': item.get('candidate_id') if isinstance(item.get('candidate_id'), str) else None,
+            'change_units': [str(u)[:200] for u in (item.get('change_units') or []) if isinstance(u, str)][:20],
+        }
+        cleaned.append(entry)
+    return cleaned
+
+
+def read_dispositions(root):
+    """Read `.ontology-state/flywheel-dispositions.json` written by `/ontology-evolution` (M-10)."""
+    path = root.joinpath(*DISPOSITIONS_FILE)
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return normalize_dispositions(raw)
+
+
+def clear_dispositions(root):
+    root.joinpath(*DISPOSITIONS_FILE).unlink(missing_ok=True)
 
 
 def _optimization_path(pid):
@@ -569,7 +641,7 @@ def _save_optimization(pid, value):
     knowledge_hub.save(path, value)
 
 
-def remember(pid, subject, run, base, stem, flywheel_run=None):
+def remember(pid, subject, run, base, stem, flywheel_run=None, items=None):
     """The run whose suggestions the project's latest evaluation optimization imported; a new one replaces it.
 
     One whose pinned release is not written back yet is kept aside (``earlier``) for its optimizer's next visit:
@@ -577,13 +649,27 @@ def remember(pid, subject, run, base, stem, flywheel_run=None):
     ``flywheel_run``: the data flywheel run that revises the workspace for it. Until that revision ends
     (end_revision), releases do not count as its result: they carry half of the revision at most."""
     flywheel = dict(flywheel_run=flywheel_run, optimizing=True) if flywheel_run else {}
+    cleaned_items = normalize_dispositions(items)
     with _optimization_lock(pid):
         earlier = _earlier(_loaded(pid))
         _save_optimization(pid, dict(run_id=run['id'] if isinstance(run.get('id'), str) else '', stem=stem,
                                      origin=run.get('origin') or 'evaluation', base_release_id=base.get('release_id'),
                                      base_version=base.get('version'), optimizer=hub_packages.scope(subject),
                                      optimized_at=time.time(), result=None, **flywheel,
+                                     **({'items': cleaned_items} if cleaned_items else {}),
                                      **({'earlier': earlier} if earlier else {})))
+
+
+def record_dispositions(pid, subject, run_id, flywheel_run, items):
+    """Attach per-item dispositions (M-10) onto the current optimization record before write-back."""
+    cleaned = normalize_dispositions(items)
+    if not cleaned:
+        return
+    with _optimization_lock(pid):
+        state = _unsettled(pid)
+        if state and _belongs(state, subject, run_id, flywheel_run):
+            state['items'] = cleaned
+            _save_optimization(pid, state)
 
 
 def _loaded(pid):
@@ -598,7 +684,10 @@ def _earlier(state):
     earlier = list(state.get('earlier') or [])
     result = state.get('result') or {}
     if state.get('run_id') and state.get('release') and result.get('status') not in ('done', 'refused'):
-        earlier.append({key: state.get(key) for key in ('run_id', 'origin', 'base_version', 'optimizer', 'release')})
+        entry = {key: state.get(key) for key in ('run_id', 'origin', 'base_version', 'optimizer', 'release')}
+        if state.get('items'):
+            entry['items'] = state['items']
+        earlier.append(entry)
     return earlier[-EARLIER_LIMIT:]
 
 
@@ -720,6 +809,9 @@ def _send(record, release, token):
     body = dict(request_id='mr-' + hashlib.sha256(f"{record['run_id']}|{release_id}".encode()).hexdigest()[:32],
                 outcome='done', release_id=release_id,
                 note=f"建模按 {record.get('base_version') or '原版本'} 的优化建议修改后，发布新版本 {version}"[:WRITEBACK_NOTE])
+    items = normalize_dispositions(record.get('items'))
+    if items:
+        body['items'] = items
     try:
         optimization = _report(record['run_id'], token, body)
     except WorkspaceError as exc:
@@ -809,7 +901,7 @@ def writeback_view(pid, subject):
                 release_id=result.get('release_id'), version=result.get('version'), message=result.get('message') or '')
 
 
-def report_resolved(pid, subject, token, run_id, release_id, version):
+def report_resolved(pid, subject, token, run_id, release_id, version, items=None):
     """Tell the evaluation service the latest version no longer has this run's problems; nothing was published.
 
     The request ID is fixed per run and checked release, so a retry records the result once. When the project's
@@ -819,6 +911,9 @@ def report_resolved(pid, subject, token, run_id, release_id, version):
     note = f'建模核对后，最新版本 {version or release_id} 已不存在这些问题，未修改知识包'[:WRITEBACK_NOTE]
     body = dict(request_id='mr-' + hashlib.sha256(f'{run_id}|resolved|{release_id}'.encode()).hexdigest()[:32],
                 outcome='resolved', release_id=release_id, note=note)
+    cleaned_items = normalize_dispositions(items)
+    if cleaned_items:
+        body['items'] = cleaned_items
     optimization = _report(run_id, token, body)
     with _optimization_lock(pid):
         state = knowledge_hub.load(_optimization_path(pid))
@@ -826,5 +921,20 @@ def report_resolved(pid, subject, token, run_id, release_id, version):
             state['result'] = dict(status='done', outcome='resolved', release_id=release_id, version=version,
                                    message='', at=time.time())
             _save_optimization(pid, state)
+    _update_entry(linked['ontology_id'], subject, run_id, optimization)
+    return optimization
+
+
+def report_failure(pid, subject, token, run_id, note, items=None):
+    """Write back a modeling failure with optional per-item dispositions (Appendix A.9 / M-10)."""
+    _, linked = _linked_run(pid, subject, token, run_id)
+    clean_note = str(note or '建模处理失败').strip()[:WRITEBACK_NOTE]
+    cleaned_items = normalize_dispositions(items)
+    digest_src = f'{run_id}|failed|{clean_note}|{json.dumps(cleaned_items, sort_keys=True, ensure_ascii=False)}'
+    body = dict(request_id='mr-' + hashlib.sha256(digest_src.encode()).hexdigest()[:32],
+                outcome='failed', note=clean_note)
+    if cleaned_items:
+        body['items'] = cleaned_items
+    optimization = _report(run_id, token, body)
     _update_entry(linked['ontology_id'], subject, run_id, optimization)
     return optimization

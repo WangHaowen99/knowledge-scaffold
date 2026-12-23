@@ -10,7 +10,7 @@ import threading
 
 from .package_changes import (build_change, previous_release, read_change, read_text_member,
                               release_dir, text_diff, validate_member_path)
-from .package_contract import PackageError
+from .package_contract import EVIDENCE_DECISIONS, PackageError
 from .package_store import PackageStore, public
 from .storage import identifier
 
@@ -56,6 +56,35 @@ def metadata(path):
             or not isinstance(value.get('authorized_users'), dict)):
         raise ValueError('Invalid package metadata')
     return value
+
+
+
+RECOMMENDED_DECISIONS = ('pass', 'approved', 'override')
+
+
+def latest_gate(root, package_id, release_id):
+    folder = root / 'packages' / package_id / 'evidence' / release_id
+    try:
+        revs = sorted(
+            int(p.stem) for p in folder.iterdir()
+            if p.is_file() and p.suffix == '.json' and p.stem.isdigit() and int(p.stem) >= 1
+        )
+    except OSError:
+        return None
+    if not revs:
+        return None
+    rev = revs[-1]
+    try:
+        data = json.loads((folder / f'{rev}.json').read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    gate = data.get('gate')
+    decision = gate.get('decision') if isinstance(gate, dict) else None
+    if decision not in EVIDENCE_DECISIONS:
+        return None
+    return {'decision': decision, 'evidence_revision': rev}
 
 
 class PackageQueries:
@@ -137,7 +166,23 @@ class PackageQueries:
         # Deletion writes its tombstone before removing the publication records.
         self.owned(package_id, subject)
         rows.sort(key=lambda r: (r['committed_at'], r['release_id']), reverse=True)
-        return self.store.page(rows, offset, limit)
+        page = self.store.page(rows, offset, limit)
+        items = []
+        for row in page['items']:
+            gate = latest_gate(self.root, package_id, row['release_id'])
+            items.append(dict(row, gate=gate) if gate is not None else row)
+        page['items'] = items
+        return page
+
+    def recommended_release(self, package_id):
+        rows = [row for row in self.committed()
+                if row['ontology_id'] == package_id and row['kind'] == 'release']
+        rows.sort(key=lambda r: (r['committed_at'], r['release_id']), reverse=True)
+        for row in rows:
+            gate = latest_gate(self.root, package_id, row['release_id'])
+            if gate and gate['decision'] in RECOMMENDED_DECISIONS:
+                return row['release_id'], gate['decision'] == 'override'
+        return None, False
 
     def summary(self, package_id, subject):
         rows = self.listing(package_id, subject)['items']

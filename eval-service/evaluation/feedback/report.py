@@ -25,7 +25,8 @@ def render(run, stem, now):
     by_type = stats.get('by_type') or {}
     window = feedback.get('window') or {}
     ref = run.get('package_ref') or {}
-    errors = sum(by_type.get(key, 0) for key, _ in TYPES) + by_type.get('vote_down', 0)
+    # A user vote's error_qa repeats the vote: one vote is one erroneous answer, as the detail below says.
+    errors = by_type.get('vote_down', 0) + sum(by_type.get(key, 0) for key, _ in TYPES[1:])
     detail = ' · '.join(f'{label} {by_type[key]}' for key, label in (('vote_down', '用户投票'), *TYPES[1:]) if by_type.get(key))
     reasons = ' · '.join(f"{REASONS.get(key, key)} {count}" for key, count in (stats.get('reasons') or {}).items() if count)
     suggestions = feedback.get('suggestions') or []
@@ -58,6 +59,11 @@ def render(run, stem, now):
                   '- **标准答案**：', '', nested_quote(clip(case.get('reference'), REFERENCE_CHARS) or '（未提供）'), '',
                   '- **智能体回答**：', '', nested_quote(clip(case.get('answer'), ANSWER_CHARS) or '（无）'), '  >', *note, '',
                   '- **判分理由**：', '', nested_quote(clip(reason, REASON_CHARS) or '（无）'), '']
+        deterministic = (case.get('trace') or {}).get('deterministic')
+        if isinstance(deterministic, dict) and deterministic.get('operation_key'):
+            det_status = deterministic.get('status') or 'completed'
+            det_err = f"（错误码：{deterministic['error_code']}）" if deterministic.get('error_code') else ''
+            lines += [f"- **确定性执行**：操作 `{deterministic['operation_key']}` · 状态 `{det_status}`{det_err}", '']
         failures = [] if verdict == 'pass' else tool_failure_lines(case.get('trace'))
         if failures:
             lines += ['- **工具失败**：', '', *failures, '']

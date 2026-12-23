@@ -18,9 +18,10 @@ from . import checks, evaluation, grants, intake, optimize, store
 _log = logging.getLogger(__name__)
 RETRYABLE = ('hub_failed', 'publish_interrupted', 'hub_expired', 'request_conflict', 'authorization',
              'solver_unverified')
-# 发布时因内容本身被拒（阶段产出、数据绑定、脚本契约、脚本输出未验证）：重试同一请求没用，改好内容并重新检查后再发布
-PUBLISH_CHECKS = ('modeling_stages_incomplete', 'binding_problems', 'script_binding_conflict', 'script_argument_shape',
-                  'script_output_unverified', 'package_structure_invalid', 'release_tree_unsafe', 'invalid_commit')
+# 发布时因内容本身被拒（阶段产出、规则检查、数据绑定、脚本契约、脚本输出未验证）：重试同一请求没用，改好内容并重新检查后再发布
+PUBLISH_CHECKS = ('modeling_stages_incomplete', 'ontology_check_failed', 'binding_problems', 'script_binding_conflict',
+                  'script_argument_shape', 'script_output_unverified', 'package_structure_invalid', 'release_tree_unsafe',
+                  'invalid_commit')
 # 这些失败需要新的发布请求：原请求已过期，或同一请求 ID 已用于不同内容
 RENEW = ('hub_expired', 'request_conflict')
 # 飞轮不代用户确认求解能力尚未验证（网页与 MCP 发布由用户确认）：只发布已通过求解验证的求解契约修订

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
-import { Alert, Confirm } from './ui.jsx';
+import { Alert, Badge, Button, Confirm } from './ui.jsx';
 
 const SOURCES = { personal: '我的配置', settings: '默认配置', deployment: '默认配置' };
 
@@ -114,9 +114,13 @@ export function JudgeSettings({ onClose, onChanged }) {
     [busy, setBusy] = useState(false),
     [loadError, setLoadError] = useState(''),
     [feedback, setFeedback] = useState(null),
-    [confirmOff, setConfirmOff] = useState(false);
+    [confirmOff, setConfirmOff] = useState(false),
+    [calHealth, setCalHealth] = useState(null),
+    [calJson, setCalJson] = useState(''),
+    [anchorJson, setAnchorJson] = useState('');
   async function load() {
     const [defaults, personal] = await Promise.all([api('/judge-settings'), api('/judge-settings/me')]);
+    api('/judge-calibration').then(setCalHealth).catch(() => {});
     setShared(defaults);
     setMine(personal);
     setUseDefault(!personal.personal && defaults.enabled);
@@ -261,6 +265,56 @@ export function JudgeSettings({ onClose, onChanged }) {
             }
             onSaved={changed}
           />
+        </section>
+      )}
+      {calHealth && (
+        <section className="settings">
+          <h2>判分校准与锚定集监测（E-16）</h2>
+          <Feedback value={feedback} part="cal" />
+          <p>
+            校准状态：
+            <Badge tone={calHealth.calibration_target_met ? 'green' : 'amber'}>
+              {calHealth.calibrated ? `Wilson 下界 ${((calHealth.wilson_lower || 0) * 100).toFixed(1)}%` : '未校准（F5）'}
+            </Badge>
+            {' · '}锚定集：
+            <Badge tone={calHealth.anchor_drifted ? 'red' : calHealth.anchor_checked ? 'green' : 'neutral'}>
+              {calHealth.anchor_drifted ? '检测到漂移' : calHealth.anchor_checked ? '正常' : '未监测'}
+            </Badge>
+          </p>
+          {(calHealth.notes || []).length > 0 && <p>{calHealth.notes.join('；')}</p>}
+          {admin && (
+            <>
+              <div className="row-actions">
+                <Button disabled={busy} onClick={() => perform('cal', async () => { await api('/judge-calibration/run?split=test', {}); setCalHealth(await api('/judge-calibration')); }, '判分校准已完成')}>
+                  执行校准
+                </Button>
+                <Button disabled={busy} onClick={() => perform('cal', async () => { await api('/judge-anchor/check', {}); setCalHealth(await api('/judge-calibration')); }, '锚定集检查已完成')}>
+                  检查锚定集
+                </Button>
+              </div>
+              <details style={{ marginTop: 12 }}>
+                <summary>上传 / 编辑校准集与 40 题锚定集（JSON）</summary>
+                <label>
+                  校准集 JSON（items 数组）
+                  <textarea rows={3} value={calJson} onChange={(e) => setCalJson(e.target.value)} placeholder='{"name":"校准集","items":[{"question":"...","reference":"...","answer":"...","human_verdict":"pass","split":"test"}]}' />
+                </label>
+                <Button disabled={busy || !calJson.trim()} onClick={() => perform('cal', async () => {
+                  const parsed = JSON.parse(calJson);
+                  await api('/judge-calibration/set', Array.isArray(parsed) ? { name: '校准集', items: parsed } : parsed, 'PUT');
+                  setCalHealth(await api('/judge-calibration'));
+                }, '校准集已保存')}>保存校准集</Button>
+                <label style={{ marginTop: 8 }}>
+                  锚定集 JSON（items 数组）
+                  <textarea rows={3} value={anchorJson} onChange={(e) => setAnchorJson(e.target.value)} placeholder='{"name":"锚定集","items":[{"question":"...","reference":"...","answer":"...","human_verdict":"pass"}]}' />
+                </label>
+                <Button disabled={busy || !anchorJson.trim()} onClick={() => perform('cal', async () => {
+                  const parsed = JSON.parse(anchorJson);
+                  await api('/judge-anchor/set', Array.isArray(parsed) ? { name: '锚定集', items: parsed } : parsed, 'PUT');
+                  setCalHealth(await api('/judge-calibration'));
+                }, '锚定集已保存')}>保存锚定集</Button>
+              </details>
+            </>
+          )}
         </section>
       )}
       {confirmOff && (

@@ -2,13 +2,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  DELEGATION_OPTIONS, POLL_ACTIVE_MS, POLL_IDLE_MS, appendRecords, auditKey, canIgnore, canRollback, connection,
-  delegationHint, delegationNotice, evaluateBlock, evaluationHint, evaluationLine, formatAt,
-  holdHint, iteration, loginMissing, mode, nextPoll, nextVersion, optimizeBlock, optimizeFocus, publishBlock,
-  recordsSignature, runKey, switchWarning,
-  earlierChangesNote, publishFocus, rate, reasonText, reauthorizeNotice, sourceLine, statusOf, toggleNotice, transitions,
-  feedbackNote, isFeedback, ROUND_LIMITS, roundsLabel, canSkipEvaluation, confirmsPrompt, graphPrompt,
-  CHANGES_WORKSPACE, NOTICE_ICONS, chipTone, confirmPlan,
+  DAILY_CANDIDATE_LIMITS, DELEGATION_OPTIONS, EVALUATE_STEPS, POLL_ACTIVE_MS, POLL_IDLE_MS, RELEASE_BATCH_OPTIONS,
+  afterMainScore, appendRecords, auditKey, canDecideCandidate, canDecideReleaseGate, canIgnore,
+  canReleaseGatePublish, canRollback, connection, dailyCandidatesLabel, delegationHint, delegationNotice,
+  evaluateBlock, evaluationHint, evaluationLine, formatAt, holdHint, iteration, loginMissing, mainScore, mode,
+  nextPoll, nextVersion, optimizeBlock, optimizeFocus, passedCount, publishBlock, recordsSignature, runKey,
+  scoreLabel, switchWarning, earlierChangesNote, publishFocus, rate, reasonText, reasonTitle, reauthorizeNotice,
+  sourceLine, statusOf, toggleNotice, transitions, feedbackNote, isFeedback, ROUND_LIMITS, roundsLabel,
+  canSkipEvaluation, confirmsPrompt, graphPrompt, CHANGES_WORKSPACE, NOTICE_ICONS, chipTone, confirmPlan,
 } from '../src/pages/flywheel/flywheelModel.js';
 
 const run = (fields = {}) => ({
@@ -366,4 +367,65 @@ test('confirm plan picks the run action, body and notice for each confirm kind',
   assert.match(confirmPlan({ kind: 'skip-evaluation', run: run({ status: 'waiting_evaluation' }) }).notice[1], /已跳过/);
   assert.deepEqual(CHANGES_WORKSPACE, ['optimize', 'stop', 'rollback']);
   assert.ok(CHANGES_WORKSPACE.includes(confirmPlan({ kind: 'stop', run: run({ status: 'optimizing' }) }).name));
+});
+
+test('M-04 main score & passed count helpers align with evaluation strict_score', () => {
+  const scored = run({ strict_score: 82, score: 75, after_strict_score: 90, after_score: 80, cases: { pass: 3, total: 4 } });
+  assert.equal(mainScore(scored), 82);
+  assert.equal(afterMainScore(scored), 90);
+  assert.equal(passedCount(scored.cases), '3 / 4');
+  assert.equal(scoreLabel(scored), '主分');
+
+  const legacy = run({ score: 50, after_score: 75, cases: { pass: 2, total: 4 } });
+  assert.equal(mainScore(legacy), 50);
+  assert.equal(afterMainScore(legacy), 75);
+  assert.equal(scoreLabel(legacy), '通过题数');
+  assert.equal(passedCount(null), '—');
+});
+
+test('M-05 comparison evaluation steps, regression and inconclusive hints', () => {
+  assert.ok(EVALUATE_STEPS.some((s) => s.includes('对比评测')));
+  const regressed = run({ status: 'blocked', reason: 'regressed' });
+  assert.equal(reasonTitle(regressed), '对比评测判定退化');
+  assert.match(reasonText(regressed), /退化/);
+  assert.equal(canIgnore(regressed), true);
+  assert.equal(evaluationLine(run({ evaluation: { status: 'done', outcome: 'regressed', passed: false, score: 50 } })), '对比评测判定退化，自动循环已停止');
+
+  const inconclusive = run({ status: 'waiting_optimize', reason: 'comparison_inconclusive', human_hold: true });
+  assert.match(holdHint(inconclusive, 3), /结论不确定/);
+  assert.equal(evaluationLine(run({ evaluation: { status: 'done', outcome: 'inconclusive', passed: false, score: 75 } })), '对比评测结论不确定，等待人工确认');
+});
+
+test('M-07 / M-11 pattern candidates, release gates, actions and settings options', () => {
+  assert.deepEqual(DAILY_CANDIDATE_LIMITS.map(dailyCandidatesLabel), ['每天最多 5 个', '每天最多 10 个', '每天最多 20 个', '不限']);
+  assert.deepEqual(RELEASE_BATCH_OPTIONS.map((o) => o.value), ['each', 'batch']);
+
+  const patWait = run({ kind: 'pattern', pattern_id: 'pat_1', status: 'waiting_optimize', release_id: 'release-old' });
+  assert.equal(mode(patWait), '模式候选');
+  assert.equal(optimizeBlock(state(), patWait), '');
+
+  const awaiting = run({ kind: 'pattern', pattern_id: 'pat_1', status: 'awaiting_adoption', candidate: { recommendation: 'adopt' } });
+  assert.equal(canDecideCandidate(awaiting), true);
+  assert.equal(publishFocus([awaiting], 'release-a').kind, 'awaiting_adoption');
+  assert.deepEqual(confirmPlan({ kind: 'adopt-candidate', run: awaiting, reason: 'looks good' }).body,
+    { decision: 'adopt', reason: 'looks good' });
+  assert.deepEqual(confirmPlan({ kind: 'reject-candidate', run: awaiting, reason: 'too narrow' }).body,
+    { decision: 'reject', reason: 'too narrow' });
+
+  const held = run({ kind: 'release', status: 'release_hold', reason: 'gate_need_confirm', release_gate: { candidate_run_ids: ['FW-001'] } });
+  assert.equal(mode(held), '门禁发布');
+  assert.equal(canDecideReleaseGate(held), true);
+  assert.equal(publishFocus([held, awaiting], 'release-a').kind, 'release_hold');
+  assert.deepEqual(confirmPlan({ kind: 'gate-approve', run: held, reason: 'approved' }).body,
+    { decision: 'approve', reason: 'approved' });
+  assert.deepEqual(confirmPlan({ kind: 'gate-override', run: held, reason: 'acceptable risk' }).body,
+    { decision: 'override', reason: 'acceptable risk' });
+
+  const readyRel = run({ kind: 'release', status: 'release_hold', reason: 'ready_to_release' });
+  assert.equal(canReleaseGatePublish(readyRel), true);
+  assert.equal(confirmPlan({ kind: 'release-gate', run: readyRel }).name, 'release');
+
+  const conflict = run({ kind: 'release', status: 'blocked', reason: 'workspace_merge_conflict' });
+  assert.equal(publishFocus([conflict], 'release-a').kind, 'blocked');
+  assert.match(reasonText(conflict), /工作区/);
 });

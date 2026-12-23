@@ -1,9 +1,11 @@
 import { useViewState } from './viewState.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { api } from './api.js';
 import {
   ACTIVE,
   RUN_TYPES,
   STATUS,
+  comparisonHeadline,
   isSolverRun,
   needsAttention,
   optimizationState,
@@ -12,6 +14,7 @@ import {
   passRate,
   resultCounts,
   runStartTime,
+  mainScoreText,
   scoreText,
   shortId,
 } from './domain.js';
@@ -141,7 +144,7 @@ function ResultCell({ run }) {
           </span>
         ) : (
           <span className="tabular">
-            <b>{scoreText(run.summary)}</b> 分 · 通过率 <b>{passRate(run.summary)}</b>
+            主分 <b>{mainScoreText(run.summary)}</b> · 加权 {scoreText(run.summary)} · 通过率 <b>{passRate(run.summary)}</b>
           </span>
         )}
       </div>
@@ -154,6 +157,16 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
   const [tab, setTab] = useViewState('task_tab', 'all'),
     [search, setSearch] = useViewState('task_search', '');
   const [more, setMore] = useViewState('task_limit', 20);
+  const [comparisons, setComparisons] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    api('/comparisons?limit=10')
+      .then((res) => alive && setComparisons(res?.items || []))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [lastSync]);
   const visible = runs.filter(
     (r) =>
       (FILTERS[tab] || FILTERS.all)(r) &&
@@ -306,6 +319,42 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
           </span>
         </footer>
       </section>
+      {comparisons.length > 0 && (
+        <section className="panel table-panel">
+          <div className="section-title">
+            <h3>对比评测任务（{comparisons.length}）</h3>
+            <Button variant="text" onClick={() => navigate('/compare')}>查看全部对比</Button>
+          </div>
+          <div className="table-scroll">
+            <table className="task-table">
+              <thead>
+                <tr>
+                  <th>编号</th>
+                  <th>知识包</th>
+                  <th>用途</th>
+                  <th>状态</th>
+                  <th>结论</th>
+                  <th className="align-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparisons.map((cmp) => (
+                  <tr key={cmp.id} className="clickable" onClick={() => navigate(`/comparisons/${cmp.id}`)}>
+                    <td>#{cmp.id.slice(0, 8)}</td>
+                    <td>{cmp.ontology_id}</td>
+                    <td>{cmp.purpose || 'explore'}</td>
+                    <td><Badge tone={cmp.status === 'ready' ? 'green' : cmp.status === 'failed' ? 'red' : 'blue'}>{cmp.status}</Badge></td>
+                    <td>{comparisonHeadline(cmp)}</td>
+                    <td className="align-right">
+                      <Button variant="text" onClick={(e) => { e.stopPropagation(); navigate(`/comparisons/${cmp.id}`); }}>查看对比</Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </>
   );
 }

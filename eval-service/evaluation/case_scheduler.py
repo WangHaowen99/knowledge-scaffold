@@ -7,11 +7,12 @@ from dataclasses import dataclass
 
 @dataclass
 class CaseGroup:
-    waiting: deque[tuple[int, Future]]
+    waiting: deque[tuple[object, Future]]
     width: int
-    work: Callable[[int], None]
-    unsettled: Callable[[int], bool]
+    work: Callable[[object], None]
+    unsettled: Callable[[object], bool]
     running: int = 0
+    interleave_group: str = ''
 
 
 class CaseScheduler:
@@ -23,12 +24,13 @@ class CaseScheduler:
         self.ready = deque()
         self.running = set()
         self.held = set()
+        self.interleave_last = {}
         self.closed = False
 
     def restore(self, key, indexes):
         self.held.update((key, index) for index in indexes)
 
-    def submit(self, key, indexes, width, work, unsettled):
+    def submit(self, key, indexes, width, work, unsettled, *, interleave_group=''):
         with self.guard:
             if self.closed:
                 return []
@@ -36,27 +38,43 @@ class CaseScheduler:
             waiting = deque((index, Future()) for index in ordered)
             results = [result for _, result in waiting]
             if waiting:
-                self.groups[key] = CaseGroup(waiting, width, work, unsettled)
+                self.groups[key] = CaseGroup(waiting, width, work, unsettled, interleave_group=str(interleave_group or ''))
                 self.ready.append(key)
                 self.dispatch()
             return results
+
+    def _eligible(self, key):
+        group = self.groups[key]
+        index = group.waiting[0][0]
+        slot = (key, index)
+        return group.running < group.width and (slot in self.held or len(self.running | self.held) < self.limit)
 
     def dispatch(self):
         if self.closed:
             return
         while self.ready and len(self.running) < self.limit:
             next_key = None
+            deferred = None
             for _ in range(len(self.ready)):
                 key = self.ready.popleft()
                 group = self.groups[key]
-                index = group.waiting[0][0]
-                slot = (key, index)
-                if group.running < group.width and (
-                    slot in self.held or len(self.running | self.held) < self.limit
+                if not self._eligible(key):
+                    self.ready.append(key)
+                    continue
+                ig = group.interleave_group
+                if ig and self.interleave_last.get(ig) == key and any(
+                    self.groups[other].interleave_group == ig and self._eligible(other)
+                    for other in self.ready
                 ):
-                    next_key = key
-                    break
-                self.ready.append(key)
+                    # Let the paired arm take the next alternating turn (E-14).
+                    self.ready.append(key)
+                    deferred = key if deferred is None else deferred
+                    continue
+                next_key = key
+                break
+            if next_key is None and deferred is not None and deferred in self.ready:
+                self.ready.remove(deferred)
+                next_key = deferred
             if next_key is None:
                 if not self.running and len(self.held) >= self.limit:
                     # Let the owners of unresolved submissions finish as interrupted, so they
@@ -67,6 +85,8 @@ class CaseScheduler:
             group = self.groups[next_key]
             index, result = group.waiting.popleft()
             group.running += 1
+            if group.interleave_group:
+                self.interleave_last[group.interleave_group] = next_key
             if group.waiting:
                 self.ready.append(next_key)
             self.running.add((next_key, index))

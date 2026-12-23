@@ -408,7 +408,7 @@ def test_the_evaluation_record_reports_the_strict_pass_rate(env):
     assert run_of(view, 'FW-001')['evaluation']['score'] == 75 and run_of(view, 'FW-002')['score'] == 75
     detail = env['client'].get(f"/api/v1/projects/{env['pid']}/flywheel/runs/FW-001").json()
     texts = [item['text'] for item in detail['history']]
-    assert any(text.startswith('严格通过率 75%') for text in texts)
+    assert any('通过题数 3 / 4' in text for text in texts)
 
 
 def test_evaluation_requests_of_two_projects_never_share_an_id():

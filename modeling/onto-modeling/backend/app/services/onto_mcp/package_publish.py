@@ -101,8 +101,8 @@ def _verified_release(project_id, subject, revision):
 
 
 def _retryable(exc) -> bool:
-    """冲突、Hub 暂不可用可以重试；知识包删除中重试也不会成功。"""
-    return exc.status in (409, 503) and exc.code != hub_members.CODE_DELETING
+    """冲突、Hub 暂不可用可以重试；知识包删除中或规则检查失败重试也不会成功。"""
+    return exc.status in (409, 503) and exc.code not in (hub_members.CODE_DELETING, "ontology_check_failed")
 
 
 def _blockers(manager, project_id, allow_unbound):

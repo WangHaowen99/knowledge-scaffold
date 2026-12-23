@@ -279,7 +279,7 @@ class PackageStore:
             row = self.get_request(payload['request_id'], identity)
             self.require_live(row)
             return public(row), False
-        if payload['kind'] == 'evaluation_snapshot' or payload['change_type'] == 'mapping_update':
+        if payload['change_type'] == 'mapping_update':
             raise PackageError('publication_retired', 'Publish an independent mapping instead', 410)
         package_id = payload['ontology_id']
         if (self.root_of(package_id) / 'metadata.json').exists():
@@ -295,6 +295,8 @@ class PackageStore:
         version = payload['version']
         if version:
             pass  # External uploads compare actual bytes with the committed version.
+        elif payload['kind'] == 'evaluation_snapshot':
+            version = snapshot_version(base['version'] if base else '', occupied)
         else:
             numbers = [int(v.split('.')[2]) for v in occupied if re.fullmatch(r'0\.1\.[0-9]{1,12}', v)]
             version = f'0.1.{max(numbers, default=0) + 1}'
@@ -605,3 +607,66 @@ class PackageStore:
                 continue
             self.io.recover(root)
             self.io.validate_resources(root)
+
+    def evidence_dir(self, package_id, release_id):
+        return self.root_of(package_id) / 'evidence' / identifier(release_id)
+
+    def evidence_revisions(self, package_id, release_id):
+        folder = self.evidence_dir(package_id, release_id)
+        if not folder.is_dir():
+            return []
+        revs = []
+        for path in folder.iterdir():
+            if path.is_file() and path.suffix == '.json' and path.stem.isdigit() and int(path.stem) >= 1:
+                revs.append(int(path.stem))
+        return sorted(revs)
+
+    def write_quality_evidence(self, package_id, release_id, subject, payload):
+        self.owned(package_id, subject)
+        receipt, _ = self.release(package_id, release_id, subject)
+        if receipt.get('kind') != 'release':
+            raise PackageError('not_a_release', 'Quality evidence only applies to formal releases', 409)
+        if payload.get('release_id') != release_id:
+            raise PackageError('package_mismatch', 'Evidence release_id does not match release', 422)
+        ev_digest = str(payload.get('package_digest') or '').lower()
+        if ev_digest.startswith('sha256:'):
+            ev_digest = ev_digest[7:]
+        if ev_digest != str(receipt.get('package_digest') or '').lower():
+            raise PackageError('digest_conflict', 'Evidence package digest does not match release', 409)
+        revs = self.evidence_revisions(package_id, release_id)
+        revision = (revs[-1] if revs else 0) + 1
+        stored = dict(payload, evidence_revision=revision)
+        if not stored.get('created_at'):
+            stored['created_at'] = now().isoformat()
+        write_json(self.evidence_dir(package_id, release_id) / f'{revision}.json', stored)
+        return {
+            'ontology_id': package_id,
+            'release_id': release_id,
+            'evidence_revision': revision,
+            'decision': payload['gate']['decision'],
+            'evidence': stored,
+        }
+
+    def read_quality_evidence(self, package_id, release_id, subject, revision=None):
+        self.owned(package_id, subject)
+        self.release(package_id, release_id, subject)
+        revs = self.evidence_revisions(package_id, release_id)
+        if not revs:
+            raise PackageError('not_found', 'Quality evidence not found', 404)
+        target = revs[-1] if revision is None else revision
+        if target not in revs:
+            raise PackageError('not_found', 'Quality evidence revision not found', 404)
+        path = self.evidence_dir(package_id, release_id) / f'{target}.json'
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise PackageError('evidence_corrupt', 'Quality evidence is corrupted', 503, 'storage') from exc
+        if not isinstance(data, dict):
+            raise PackageError('evidence_corrupt', 'Quality evidence is corrupted', 503, 'storage')
+        return {
+            'ontology_id': package_id,
+            'release_id': release_id,
+            'evidence_revision': target,
+            'revisions': revs,
+            'evidence': data,
+        }

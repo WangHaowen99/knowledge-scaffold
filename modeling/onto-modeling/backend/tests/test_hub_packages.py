@@ -17,10 +17,11 @@ from fastapi.testclient import TestClient
 from app import config
 from app.api import deps
 from app.main import app
-from app.services import auth, hub_packages, knowledge_hub
+from app.services import auth, hub_packages, knowledge_hub, publish_checks
 from app.services import publish as publish_service
 from app.services import solver as solver_service
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+from tests.publish_fixtures import VALID_OBJECT_MD, VALID_OPERATION_MD
 
 # Standalone modeling test bundles do not include the sibling Hub source tree.
 pytest.importorskip('hub', reason='Hub source is not included in standalone modeling tests')
@@ -57,12 +58,13 @@ def setup(tmp_path, monkeypatch):
     root = manager.project_root(meta['id'])
     (root / 'research').mkdir(exist_ok=True)
     (root / 'research/report.md').write_text('# Synthetic research\n')
-    (root / 'ontology/object/object_demo.md').write_text('# Synthetic object\n')
+    (root / 'ontology/object/object_demo.md').write_text(VALID_OBJECT_MD)
     (root / 'ontology/operation').mkdir(exist_ok=True)
-    (root / 'ontology/operation/operation_demo.md').write_text('# Synthetic operation\n')
+    (root / 'ontology/operation/operation_demo.md').write_text(VALID_OPERATION_MD)
     (root / 'reports').mkdir(exist_ok=True)
     (root / 'reports/validation.md').write_text('# Synthetic validation\n')
     commit(root)
+    publish_checks.run_and_record(root)
     store = PackageStore(Store(tmp_path / 'hub'))
     captured = []
 
@@ -241,6 +243,8 @@ def test_import_external_then_publish_preserves_manifest_and_package_identity(se
         path = imported_root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('# Synthetic stage artifact\n')
+    commit(imported_root)
+    publish_checks.run_and_record(imported_root)
     result = hub_packages.publish(manager, imported['id'], 'next_demo', 'actor_a', 'scope_a', True)
     assert result['ontology_id'] == hub_packages.ontology_id(imported['id'])
     assert result['ontology_id'] != receipt['ontology_id'] and result['version'] == '0.1.1'
@@ -298,8 +302,9 @@ def complete_publish_stages(root):
     objects = root / 'ontology/object'
     objects.mkdir(parents=True, exist_ok=True)
     if not any(path.name != 'index.md' for path in objects.glob('*.md')):
-        (objects / 'object_demo.md').write_text('# Synthetic object\n')
+        (objects / 'object_demo.md').write_text(VALID_OBJECT_MD)
     commit(root)
+    publish_checks.run_and_record(root)
 
 
 def solver_publish_client(setup, monkeypatch):
@@ -395,6 +400,8 @@ def test_modeling_stage_gate_matches_page_required_stages(setup):
     manager, pid, _, calls, _ = setup
     root = manager.project_root(pid)
     (root / 'ontology/operation/operation_demo.md').unlink()
+    commit(root)
+    publish_checks.run_and_record(root)
     readiness = publish_service.stages.readiness(manager, pid)
     assert not readiness['ready']
     assert readiness['missing_stages'] == [{'key': 'operation', 'title': '操作提取'}]
@@ -409,7 +416,9 @@ def test_legacy_logic_directory_satisfies_operation_stage(setup):
     root = manager.project_root(pid)
     (root / 'ontology/operation/operation_demo.md').unlink()
     (root / 'ontology/logic').mkdir(exist_ok=True)
-    (root / 'ontology/logic/logic_demo.md').write_text('# Synthetic legacy operation\n')
+    (root / 'ontology/logic/logic_demo.md').write_text(VALID_OPERATION_MD)
+    commit(root)
+    publish_checks.run_and_record(root)
     assert publish_service.stages.readiness(manager, pid)['ready']
 
 
@@ -417,7 +426,12 @@ def test_stage_gate_reaches_the_web_api_and_publish_check(setup, monkeypatch):
     """网页发布与发布检查同一规则：PB-03 回 409 同码同文案，PB-01 的门禁链第一关列出缺的阶段。"""
     manager, pid, _, calls, _ = setup
     root = manager.project_root(pid)
-    (root / 'reports/validation.md').unlink()
+    # M-01：规则检查有错误时（即使 reports/validation.md 存在），validate 阶段未通过
+    (root / 'ontology/object/object_demo.md').write_text(
+        VALID_OBJECT_MD + '\n关联不存在的 [[missing_target_demo]]。\n', encoding='utf-8'
+    )
+    commit(root)
+    publish_checks.record_path(root).unlink(missing_ok=True)
     (root / 'research/report.md').unlink()
     login(monkeypatch)
     with nullcontext(client_for()) as client:
@@ -435,11 +449,11 @@ def test_stage_gate_reaches_the_web_api_and_publish_check(setup, monkeypatch):
 def test_hidden_index_and_linked_files_do_not_complete_a_stage(setup):
     manager, pid, _, _, _ = setup
     root = manager.project_root(pid)
-    (root / 'reports/validation.md').unlink()
-    (root / 'reports/index.md').write_text('# Index\n')
-    (root / 'reports/.hidden.md').write_text('# Hidden\n')
-    (root / 'reports/linked.md').symlink_to(root / 'research/report.md')
-    assert publish_service.stages.readiness(manager, pid)['missing_stages'] == [{'key': 'validate', 'title': '质量检查'}]
+    (root / 'research/report.md').unlink()
+    (root / 'research/index.md').write_text('# Index\n')
+    (root / 'research/.hidden.md').write_text('# Hidden\n')
+    (root / 'research/linked.md').symlink_to(root / 'reports/validation.md')
+    assert publish_service.stages.readiness(manager, pid)['missing_stages'] == [{'key': 'research', 'title': '资料分析'}]
 
 
 def test_every_publish_entry_needs_the_solver_acknowledgement(setup, monkeypatch):
@@ -599,8 +613,9 @@ def test_consumer_import_rules_precede_hub_reservation(setup, allow_unbound):
     manager, pid, _, calls, _ = setup
     root = manager.project_root(pid)
     # 只差大小写的对象文件：consumer 解压时判为重复路径而拒绝导入；降级发布也不能绕过
-    (root / 'ontology/object/OBJECT_DEMO.md').write_text('# Synthetic object\n')
+    (root / 'ontology/object/OBJECT_DEMO.md').write_text(VALID_OBJECT_MD)
     commit(root)
+    publish_checks.run_and_record(root)
     with pytest.raises(WorkspaceError) as caught:
         hub_packages.publish(manager, pid, 'structure_demo', 'actor_a', 'scope_a', allow_unbound)
     assert caught.value.code == 'package_structure_invalid' and 'duplicate paths' in str(caught.value)
@@ -608,6 +623,7 @@ def test_consumer_import_rules_precede_hub_reservation(setup, allow_unbound):
     assert not (hub_packages.directory(pid, 'scope_a') / 'requests' / 'structure_demo' / 'task.json').exists()
     (root / 'ontology/object/OBJECT_DEMO.md').unlink()
     commit(root)
+    publish_checks.run_and_record(root)
     assert hub_packages.publish(manager, pid, 'structure_demo', 'actor_a', 'scope_a', allow_unbound)['status'] == 'committed'
 
 

@@ -5,7 +5,7 @@ const prefix = '/evaluation/api';
 // Starting, resuming or stopping a run hands over the refresh token, so a run longer than one access token
 // keeps its login; so do changing a verdict and regenerating, whose suggestions may wait in a queue. The service
 // keeps it in memory only.
-const DELEGATED = /^\/runs(\/[^/]+\/(resume|credentials|cancel|results\/\d+\/override|artifacts\/regenerate|notifications\/retry))?$/;
+const DELEGATED = /^(\/runs(\/[^/]+\/(resume|credentials|cancel|rejudge|results\/\d+\/override|artifacts\/regenerate|notifications\/retry))?|\/comparisons(\/[^/]+\/(resume|cancel))?|\/candidates(\/[^/]+\/(decision|resume))?|\/release-gates(\/[^/]+\/(decision|release))?)$/;
 // Listing feedback drafts the suggestions of feedback waiting for an owner with the caller's login, in the background.
 const DELEGATED_READS = /^\/package-tasks\?origin=consumer_feedback/;
 export function saveLogin(data) {

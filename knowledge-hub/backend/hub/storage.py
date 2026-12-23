@@ -110,7 +110,7 @@ class Store:
         root.mkdir(parents=True, exist_ok=True)
         if not (root / '.git').exists():
             self.git(root, 'init', '-q')
-        atomic(root / '.gitignore', b'resources-current/\n.resources-*/\npending/\nmetadata.json\n.write-*\n')
+        atomic(root / '.gitignore', b'resources-current/\n.resources-*/\npending/\nmetadata.json\nevidence/\n.write-*\n')
 
     def recover(self, root):
         if not root.exists():

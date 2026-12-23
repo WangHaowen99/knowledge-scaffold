@@ -1,5 +1,5 @@
 import { Chip, Icon, Modal, Note } from '../../ui/index.jsx';
-import { Loading, OptimizeCard, PublishCard } from './FlywheelCards.jsx';
+import { Loading, OptimizeCard, PatternSection, PublishCard } from './FlywheelCards.jsx';
 import FlywheelRecords from './FlywheelRecords.jsx';
 import { connection, version } from './flywheelModel.js';
 
@@ -19,6 +19,7 @@ export default function FlywheelDialog({ open, state, error, records, onClose, o
         {state.message ? <Note tone="gray">{state.message}</Note> : null}
         {error ? <Note tone="amber">同步失败，显示的是最近一次状态：{error}</Note> : null}
         {!state.can_write ? <Note tone="gray" icon="lock">只读：可以查看，不能修改开关或执行操作。</Note> : null}
+        <PatternSection state={state} onAction={onAction} />
         <OptimizeCard state={state} onAction={onAction} />
         <PublishCard state={state} onAction={onAction} />
         <FlywheelRecords state={state} recordsRef={records.ref} tab={records.tab} filter={records.filter}
@@ -29,6 +30,7 @@ export default function FlywheelDialog({ open, state, error, records, onClose, o
   const title = (
     <span className="fw-title">
       知识包数据飞轮
+      {state?.mode === 'pattern' ? <Chip sm tone="blue">模式候选</Chip> : null}
       {link && link.color !== 'green' ? <Chip sm tone={link.color} dot>{link.text}</Chip> : null}
       <span className="sp" />
       {state?.available ? (

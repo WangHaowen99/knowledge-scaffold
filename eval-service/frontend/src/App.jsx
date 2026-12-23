@@ -19,6 +19,9 @@ import { UserMenu } from './UserMenu.jsx';
 const FeedbackList = lazy(() => import('./FeedbackPage.jsx').then((module) => ({ default: module.FeedbackList })));
 const FeedbackRun = lazy(() => import('./FeedbackPage.jsx').then((module) => ({ default: module.FeedbackRun })));
 const FeedbackPackage = lazy(() => import('./FeedbackPage.jsx').then((module) => ({ default: module.FeedbackPackage })));
+const Compare = lazy(() => import('./Compare.jsx'));
+const GateSet = lazy(() => import('./GateSet.jsx'));
+const Patterns = lazy(() => import('./Patterns.jsx'));
 
 const brandIconUrl = `${import.meta.env.BASE_URL}favicon.svg`;
 
@@ -234,6 +237,9 @@ export default function App() {
     nav = [
       ['评测', [
         ['tasks', '/', 'task', '评测任务', active, ''],
+        ['compare', '/compare', 'task', '对比评测'],
+        ['gateSets', '/gate-sets', 'set', '门禁集'],
+        ['patterns', '/patterns', 'set', '失败模式'],
         // Consumer feedback, when the deployment enabled it.
         ...(session?.feedback_enabled ? [['feedback', '/feedback', 'message', '用户反馈', feedbackWaiting, 'amber']] : []),
       ]],
@@ -443,6 +449,29 @@ export default function App() {
             ) : (
               <FeedbackList key={session.subject} navigate={navigate} />
             )}
+          </Suspense>
+        )}
+        {route.page === 'compare' && (
+          <Suspense fallback={<Skeleton />}>
+            <Compare
+              id={route.id}
+              sourceRunId={route.sourceRunId}
+              candidateReleaseId={route.candidateReleaseId}
+              navigate={navigate}
+              runs={runs}
+              sets={sets}
+              sources={sources}
+            />
+          </Suspense>
+        )}
+        {route.page === 'gateSets' && (
+          <Suspense fallback={<Skeleton />}>
+            <GateSet sets={sets} />
+          </Suspense>
+        )}
+        {route.page === 'patterns' && (
+          <Suspense fallback={<Skeleton />}>
+            <Patterns />
           </Suspense>
         )}
         {route.page === 'settings' && (

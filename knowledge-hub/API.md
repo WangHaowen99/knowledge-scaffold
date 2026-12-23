@@ -165,3 +165,13 @@ manifest 非版本字段变化和其他知识文件变化。请求体限额在 m
 只打开目标 ZIP，在同一文件句柄上校验摘要及大小后回到开头发送，保持原响应头。
 缺失或损坏的目标归档返回 503；若已观察到包删除状态则沿用权限及 404/410 规则。
 正常结束、发送失败或请求取消均关闭句柄。三条路径响应完成后沿用已有后台维护通知。
+
+## 发布质量证据与推荐版本
+
+| API | 输入和输出 |
+| --- | --- |
+| POST /api/packages/{ontology_id}/releases/{release_id}/quality-evidence | 仅 evaluation 服务直接登录且拥有包权限可写；仅允许正式版本且 package_digest 必须与回执一致；递增 revision 原子落盘于 `evidence/{release_id}/{revision}.json` |
+| GET /api/packages/{ontology_id}/releases/{release_id}/quality-evidence | 可选 `?revision=N`，默认最新；有包权限（含授权委托）可读 |
+
+`GET /api/packages/{ontology_id}/releases` 每项附带 `gate`（`{decision, evidence_revision}` 或 `null`）；证据缺失或损坏时视作无证据。
+`GET /api/packages/{ontology_id}` 额外计算并返回 `recommended_release_id` 与 `recommended_override`（按提交时间取最新一条最新证据结论为 `pass`、`approved` 或 `override` 的正式版本）。

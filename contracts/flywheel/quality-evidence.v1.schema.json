@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/contracts/flywheel/quality-evidence.v1.schema.json",
+  "$comment": "QualityEvidence v1 (ks.quality-evidence/v1, Appendix A.10) written by eval-service to Hub on release gate completion.",
+  "$defs": {
+    "EvidenceCandidateItem": {
+      "additionalProperties": true,
+      "properties": {
+        "candidate_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Candidate Id",
+          "type": "string"
+        },
+        "pattern_id": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Pattern Id",
+          "type": "string"
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gate"
+        },
+        "test": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Test"
+        },
+        "p": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P"
+        }
+      },
+      "required": [
+        "candidate_id"
+      ],
+      "title": "EvidenceCandidateItem",
+      "type": "object"
+    },
+    "EvidenceComparison": {
+      "additionalProperties": true,
+      "properties": {
+        "delta": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delta"
+        },
+        "ci95": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci95"
+        },
+        "verdict": {
+          "default": "",
+          "maxLength": 64,
+          "title": "Verdict",
+          "type": "string"
+        },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        }
+      },
+      "title": "EvidenceComparison",
+      "type": "object"
+    },
+    "EvidenceEvalSetDiff": {
+      "additionalProperties": true,
+      "properties": {
+        "removed_regression": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Removed Regression",
+          "type": "integer"
+        },
+        "removed_critical": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Removed Critical",
+          "type": "integer"
+        }
+      },
+      "title": "EvidenceEvalSetDiff",
+      "type": "object"
+    },
+    "EvidenceFingerprint": {
+      "additionalProperties": true,
+      "properties": {
+        "eval_set_revision_digest": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Eval Set Revision Digest",
+          "type": "string"
+        },
+        "data_source": {
+          "default": "none",
+          "maxLength": 128,
+          "title": "Data Source",
+          "type": "string"
+        },
+        "answer_profile_digest": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Answer Profile Digest",
+          "type": "string"
+        },
+        "judge_rubric_digest": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Judge Rubric Digest",
+          "type": "string"
+        },
+        "consumer_build": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Consumer Build",
+          "type": "string"
+        },
+        "trials": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Trials",
+          "type": "integer"
+        }
+      },
+      "title": "EvidenceFingerprint",
+      "type": "object"
+    },
+    "EvidenceGate": {
+      "additionalProperties": true,
+      "properties": {
+        "decision": {
+          "enum": [
+            "pass",
+            "approved",
+            "rejected",
+            "override"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "decided_by": {
+          "default": "rule",
+          "enum": [
+            "rule",
+            "user"
+          ],
+          "title": "Decided By",
+          "type": "string"
+        },
+        "approver": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approver"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "title": "EvidenceGate",
+      "type": "object"
+    },
+    "EvidenceL0": {
+      "additionalProperties": true,
+      "properties": {
+        "critical": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Critical",
+          "type": "integer"
+        },
+        "warning": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Warning",
+          "type": "integer"
+        }
+      },
+      "title": "EvidenceL0",
+      "type": "object"
+    },
+    "EvidenceScore": {
+      "additionalProperties": true,
+      "properties": {
+        "strict": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strict"
+        },
+        "pass3": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pass3"
+        },
+        "valid": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Valid",
+          "type": "integer"
+        }
+      },
+      "title": "EvidenceScore",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "ks.quality-evidence/v1",
+      "default": "ks.quality-evidence/v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "release_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Release Id",
+      "type": "string"
+    },
+    "package_digest": {
+      "pattern": "^(?:sha256:)?[a-f0-9]{64}$",
+      "title": "Package Digest",
+      "type": "string"
+    },
+    "baseline_release_id": {
+      "default": "",
+      "maxLength": 128,
+      "title": "Baseline Release Id",
+      "type": "string"
+    },
+    "release_gate_id": {
+      "default": "",
+      "maxLength": 128,
+      "title": "Release Gate Id",
+      "type": "string"
+    },
+    "verification_plan_digest": {
+      "default": "",
+      "maxLength": 128,
+      "title": "Verification Plan Digest",
+      "type": "string"
+    },
+    "fingerprint": {
+      "$ref": "#/$defs/EvidenceFingerprint"
+    },
+    "eval_set_diff": {
+      "$ref": "#/$defs/EvidenceEvalSetDiff"
+    },
+    "l0": {
+      "$ref": "#/$defs/EvidenceL0"
+    },
+    "score": {
+      "$ref": "#/$defs/EvidenceScore"
+    },
+    "comparison": {
+      "$ref": "#/$defs/EvidenceComparison"
+    },
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/EvidenceCandidateItem"
+      },
+      "title": "Candidates",
+      "type": "array"
+    },
+    "visibility": {
+      "default": "eval_set_visible_to_modeling",
+      "enum": [
+        "holdout_sealed",
+        "eval_set_visible_to_modeling"
+      ],
+      "title": "Visibility",
+      "type": "string"
+    },
+    "gate": {
+      "$ref": "#/$defs/EvidenceGate"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "release_id",
+    "package_digest",
+    "gate"
+  ],
+  "title": "QualityEvidenceV1",
+  "type": "object"
+}

@@ -17,12 +17,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .core import Config, Failure, Identity, Transport, digest, trusted_origins
-from .store import Store
+from .store import Store, gate_owner
 from . import mapping_drafts, workspace_sources, mcp_cases
 from .packages import Packages, validate_relations, RELATION_RULE_VERSION
 from .data_sources import DataSources, read_tables, graph_keys
 from .dataset_settings import dataset
-from .execution import Consumer, Credential, Judge, Engine, report, DEFAULT_CONCURRENCY, MAX_CONCURRENCY
+from .execution import Consumer, Credential, Judge, Engine, report, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, PURPOSE_REPEATS, judge_rubric_digest
 from .judge_settings import JudgeSettings, connection_test_failure
 from .modeling_projects import linked_projects
 from .nl2sql import QueryService
@@ -37,6 +37,8 @@ from .feedback.intake import Intake
 from .feedback.pipeline import Assistant, Pipeline
 from .feedback.store import FeedbackStore, run_owner
 from . import carryover, delivery, execution_evidence, modeling_result, package_routes, solver_validation
+from . import calibration, candidates, comparisons as comparison_routes, gate_sets, lessons, metamorphic, patterns, plans, quality_evidence, release_gates
+from .feedback import gate_candidates
 from .delegations import Delegations, MAX_SECONDS
 
 
@@ -49,6 +51,7 @@ class DelegationBody(Body):
     expires_in:int=Field(ge=60,le=MAX_SECONDS)
     # 建模生成并先行记下的句柄：登记的答复丢了，它仍能凭句柄撤销
     delegation:str=Field(min_length=43,max_length=128,pattern=r'^[A-Za-z0-9_-]+$')
+    auto_adopt:StrictBool=False
 
 
 class DelegationRenewal(Body):
@@ -94,6 +97,12 @@ class Start(Body):
     concurrency: int | None = Field(default=None,ge=1,le=MAX_CONCURRENCY)
     # Empty uses the consumer default; otherwise an enabled model of the consumer global pool or the user's personal pool.
     model_profile_id: str = Field(default='',max_length=200,pattern=r'^(|(global|user):\S{1,192})$')
+    purpose: Literal['explore','gate','pattern','aa'] = 'explore'
+    repeat_count: int | None = Field(default=None,ge=1,le=20)
+
+
+class RejudgeBody(Body):
+    request_id: str = Field(min_length=1,max_length=100,pattern=r'^[a-zA-Z0-9_-]+$')
 
 
 class SourceScope(Body):
@@ -157,7 +166,7 @@ class GraphInspection(SourcePreview):
 
 def release_ref(receipt):
     """Non-sensitive reference to the Hub release the user chose."""
-    return {k:receipt[k] for k in ('ontology_id','release_id','name','version','package_digest') if k in receipt}
+    return {k:receipt[k] for k in ('ontology_id','release_id','name','version','package_digest','kind','change_type','source_service','base_release_id') if k in receipt}
 
 
 def public(record):
@@ -230,6 +239,23 @@ def create_app(config=None,transport=None):
                         await asyncio.to_thread(delegations.maintain)
                     except Failure:
                         pass  # 账号服务暂不可用时下一轮再续期
+                    await asyncio.to_thread(app.state.comparisons.sweep)
+                    try:
+                        await asyncio.to_thread(app.state.sweep_candidates)
+                    except Exception:
+                        pass
+                    try:
+                        await asyncio.to_thread(quality_evidence.retry_outbox, store, http, config, delegations)
+                    except Exception:
+                        pass
+                    try:
+                        if judge_settings.default_enabled():
+                            health = calibration.judge_health(store, judge_settings)
+                            anchor_exists = bool(store.list('admin', 'judge-anchor', 0, 1)['items'])
+                            if anchor_exists and (health.get('anchor_stale') or not health.get('anchor_checked')):
+                                await asyncio.to_thread(calibration.run_anchor_check, store, judge, judge_settings, reason='weekly_schedule')
+                    except Exception:
+                        pass
             sweeper=asyncio.create_task(maintenance())
             try:
                 yield
@@ -442,20 +468,38 @@ def create_app(config=None,transport=None):
         _,role=account(request)
         return judge_settings.view(role=='admin')
 
+    def _trigger_anchor_async(reason):
+        if not judge_settings.default_enabled():
+            return
+        if not store.list('admin', 'judge-anchor', 0, 1)['items']:
+            return
+        def _bg():
+            try:
+                calibration.run_anchor_check(store, judge, judge_settings, reason=reason)
+            except Exception:
+                pass
+        threading.Thread(target=_bg, daemon=True, name=f'anchor-{reason}').start()
+
+    engine.on_judge_drift = lambda _owner, _rid: _trigger_anchor_async('drift_suspected')
+
     @app.put(f'{prefix}/judge-settings')
     def judge_settings_save(body:JudgeConfig,request:Request):
         judge_settings.save(body.base_url,body.model,body.api_key,administrator(request))
+        _trigger_anchor_async('judge_config_changed')
         return judge_settings.view(True)
 
     @app.delete(f'{prefix}/judge-settings')
     def judge_settings_reset(request:Request):
         administrator(request)
         judge_settings.reset()
+        _trigger_anchor_async('judge_config_changed')
         return judge_settings.view(True)
 
     @app.put(f'{prefix}/judge-settings/enabled')
     def judge_settings_switch(body:JudgeSwitch,request:Request):
         judge_settings.set_default_enabled(body.enabled,administrator(request))
+        if body.enabled:
+            _trigger_anchor_async('judge_config_changed')
         return judge_settings.view(True)
 
     @app.post(f'{prefix}/judge-settings/test')
@@ -557,16 +601,103 @@ def create_app(config=None,transport=None):
             if set(body)-{'name','cases','revision'}: raise Failure('definition_invalid','未知评测集字段',422)
             cases=body.get('cases',[])
             if not isinstance(cases,list) or not 0<len(cases)<=500: raise Failure('case_limit','用例数须为 1–500',422)
+            prev_by_id = {c['case_id']: c for c in (existing.get('cases') or []) if isinstance(c, dict) and c.get('case_id')} if existing else {}
+            seen_case_ids = set()
             normalized=[]
+            import re as _re, secrets as _secrets
+            _cid_re = _re.compile(r'^c_[a-f0-9]{12}$')
+            _allowed_case_keys = {'id','case_id','case_rev','content_digest','question','reference','execution_mode',
+                                  'tags','expect','critical','allow_clarification','data_revision','source',
+                                  'parent_case_id','assertions'}
             for i,case in enumerate(cases):
                 if not isinstance(case,dict) or not isinstance(case.get('question'),str) or not 0<len(case['question'])<=10000:
                     raise Failure('case_invalid','用例问题格式无效',422)
+                if 'split' in case:
+                    raise Failure('split_forbidden','分区 split 由系统管理，导入或保存评测集时不允许指定',422)
+                if set(case) - _allowed_case_keys:
+                    raise Failure('case_invalid','用例包含未知字段',422)
                 reference=case.get('reference','')
                 if not isinstance(reference,str) or len(reference)>20000:
                     raise Failure('case_invalid','参考答案格式无效',422)
                 requested=case.get('execution_mode','auto')
                 execution_evidence.requirement(case['question'],requested)
-                normalized.append(dict(id=str(i),question=case['question'],reference=reference,**({'execution_mode':requested} if requested!='auto' else {})))
+                cid = case.get('case_id')
+                if cid is not None:
+                    if not isinstance(cid,str) or not _cid_re.fullmatch(cid):
+                        raise Failure('case_invalid','case_id 格式无效（须为 c_ 加 12 位十六进制）',422)
+                else:
+                    cid = 'c_' + _secrets.token_hex(6)
+                if cid in seen_case_ids:
+                    raise Failure('case_duplicate','同一评测集中存在重复的 case_id',422)
+                seen_case_ids.add(cid)
+                cdigest = digest([case['question'], reference])
+                prev = prev_by_id.get(cid)
+                if prev:
+                    prev_digest = prev.get('content_digest') or digest([prev.get('question',''), prev.get('reference','')])
+                    prev_rev = int(prev.get('case_rev') or 1)
+                    crev = prev_rev + 1 if prev_digest != cdigest else prev_rev
+                else:
+                    crev = 1
+                item = dict(id=str(i), case_id=cid, case_rev=crev, content_digest=cdigest,
+                            question=case['question'], reference=reference)
+                if requested != 'auto':
+                    item['execution_mode'] = requested
+                if 'tags' in case and case['tags'] is not None:
+                    if not isinstance(case['tags'], (dict, list)) or len(str(case['tags'])) > 4000:
+                        raise Failure('case_invalid','tags 格式无效',422)
+                    item['tags'] = case['tags']
+                if 'expect' in case and case['expect'] is not None:
+                    exp = case['expect']
+                    if not isinstance(exp, dict) or len(str(exp)) > 8000:
+                        raise Failure('case_invalid','expect 格式无效',422)
+                    _allowed_expect_keys = {'values', 'refusal', 'operations', 'forbidden_operations', 'entities', 'strict_path'}
+                    if set(exp) - _allowed_expect_keys:
+                        raise Failure('case_invalid','expect 包含未知字段',422)
+                    if 'refusal' in exp and exp['refusal'] is not None and not isinstance(exp['refusal'], bool):
+                        raise Failure('case_invalid','expect.refusal 必须是布尔值',422)
+                    if 'strict_path' in exp and exp['strict_path'] is not None and not isinstance(exp['strict_path'], bool):
+                        raise Failure('case_invalid','expect.strict_path 必须是布尔值',422)
+                    for list_key in ('operations', 'forbidden_operations', 'entities'):
+                        if list_key in exp and exp[list_key] is not None:
+                            if not isinstance(exp[list_key], list) or any(not isinstance(x, str) or not x.strip() for x in exp[list_key]):
+                                raise Failure('case_invalid',f'expect.{list_key} 必须是非空字符串列表',422)
+                    if 'values' in exp and exp['values'] is not None:
+                        if not isinstance(exp['values'], list) or any(not isinstance(v, dict) or 'value' not in v for v in exp['values']):
+                            raise Failure('case_invalid','expect.values 必须是含 value 的对象列表',422)
+                    item['expect'] = exp
+                if 'critical' in case and case['critical'] is not None:
+                    if not isinstance(case['critical'], bool):
+                        raise Failure('case_invalid','critical 必须是布尔值',422)
+                    item['critical'] = case['critical']
+                if 'allow_clarification' in case and case['allow_clarification'] is not None:
+                    if not isinstance(case['allow_clarification'], bool):
+                        raise Failure('case_invalid','allow_clarification 必须是布尔值',422)
+                    item['allow_clarification'] = case['allow_clarification']
+                if 'data_revision' in case and case['data_revision'] is not None:
+                    if not isinstance(case['data_revision'], str) or len(case['data_revision']) > 128:
+                        raise Failure('case_invalid','data_revision 格式无效',422)
+                    item['data_revision'] = case['data_revision']
+                if 'source' in case and case['source'] is not None:
+                    _valid_sources = {'manual', 'feedback', 'user_feedback', 'consumer_feedback', 'error_qa', 'metamorphic', 'imported'}
+                    src = case['source']
+                    if isinstance(src, str):
+                        if src not in _valid_sources:
+                            raise Failure('case_invalid','source 枚举无效',422)
+                    elif isinstance(src, dict):
+                        if len(str(src)) > 2000 or (src.get('type') and src.get('type') not in _valid_sources):
+                            raise Failure('case_invalid','source 格式或枚举无效',422)
+                    else:
+                        raise Failure('case_invalid','source 格式无效',422)
+                    item['source'] = src
+                if 'parent_case_id' in case and case['parent_case_id'] is not None:
+                    if not isinstance(case['parent_case_id'], str) or not _cid_re.fullmatch(case['parent_case_id']):
+                        raise Failure('case_invalid','parent_case_id 格式无效',422)
+                    item['parent_case_id'] = case['parent_case_id']
+                if 'assertions' in case and case['assertions'] is not None:
+                    if not isinstance(case['assertions'], list) or len(case['assertions']) > 50:
+                        raise Failure('case_invalid','assertions 格式无效',422)
+                    item['assertions'] = case['assertions']
+                normalized.append(item)
             return dict(name=body['name'],cases=normalized)
         if len(body['name']) > 64 and (not existing or existing.get('name') != body['name']):
             raise Failure('name_invalid', '数据源名称最多 64 个字符', 422)
@@ -740,9 +871,34 @@ def create_app(config=None,transport=None):
             page['items']=[dict(public(item),**source_config.scope_summary(item))
                            if kind=='data-sources' else public(item) for item in page['items']]
             return page
+        def ensure_eval_set_migrated(owner, item):
+            cases = item.get('cases') or []
+            changed = False
+            migrated = []
+            for idx, c in enumerate(cases):
+                c = dict(c)
+                if not c.get('case_id'):
+                    c['case_id'] = 'c_' + digest([item['id'], idx, c.get('question','')])[:12]
+                    changed = True
+                if not c.get('content_digest'):
+                    c['content_digest'] = digest([c.get('question',''), c.get('reference','')])
+                    changed = True
+                if not c.get('case_rev'):
+                    c['case_rev'] = 1
+                    changed = True
+                migrated.append(c)
+            if changed:
+                item = dict(item, cases=migrated)
+                item = store.save(owner, item['id'], item)
+            if store.get_eval_set_revision(item['id'], item['revision'], owner) is None:
+                store.put_eval_set_revision(item['id'], item['revision'], owner, digest(item['cases']),
+                                            {'name': item['name'], 'cases': item['cases']}, owner)
+            return item
         def get(rid:str,request:Request):
             owner,_=actor(request)
             item=store.get(owner,rid,kind)
+            if kind=='eval-sets':
+                item=ensure_eval_set_migrated(owner,item)
             return source_config.view(owner,item) if kind=='data-sources' else item
         def create(body:dict,request:Request):
             owner,token=actor(request)
@@ -750,12 +906,22 @@ def create_app(config=None,transport=None):
             if store.list(owner, kind)['total'] >= limit:
                 label = '数据源配置' if kind == 'data-sources' else '评测集'
                 raise Failure('definition_limit', f'{label}已达 {limit} 个上限，请复用已有配置或联系管理员。', 409)
-            return public(store.create(owner,kind,definition(kind,body,owner,token=token)))
+            created=store.create(owner,kind,definition(kind,body,owner,token=token))
+            if kind=='eval-sets':
+                store.put_eval_set_revision(created['id'],created['revision'],owner,digest(created['cases']),
+                                            {'name':created['name'],'cases':created['cases']},owner)
+            return public(created)
         def update(rid:str,body:dict,request:Request):
             owner,token=actor(request)
             old=store.get(owner,rid,kind)
+            if kind=='eval-sets':
+                old=ensure_eval_set_migrated(owner,old)
             if not isinstance(body.get('revision'),int): raise Failure('revision_required','需要记录修订号',422)
-            return public(store.save(owner,rid,definition(kind,body,owner,old,token),body['revision']))
+            saved=store.save(owner,rid,definition(kind,body,owner,old,token),body['revision'])
+            if kind=='eval-sets':
+                store.put_eval_set_revision(saved['id'],saved['revision'],owner,digest(saved['cases']),
+                                            {'name':saved['name'],'cases':saved['cases']},owner)
+            return public(saved)
         def delete(rid:str,request:Request):
             owner,_=actor(request)
             store.get(owner,rid,kind)
@@ -1033,7 +1199,7 @@ def create_app(config=None,transport=None):
                      else f'评测图范围内已有 {counts}，不是上一轮评测导入后的原样数据，确认删除后才会重新导入')
             raise Failure('graph_confirmation_required',message,409,'data_import',details={'confirmation_code':code})
 
-        return start_run(owner,token,refresh,rerun_start(body, prep, source),graph_consent,source)
+        return start_run(owner,token,refresh,rerun_start(body, prep, source),graph_consent,rerun_source=source)
 
     def rerun_start(body, prep, source):
         return Start(request_id=body.request_id, preparation_id=prep['id'], eval_set_id=source['eval_set_id'],
@@ -1042,14 +1208,66 @@ def create_app(config=None,transport=None):
     def start_intent(body):
         solver = body.run_type == 'solver'
         extra = set() if solver else {'run_type','solver_set_id','solver_set_revision'}
+        if body.purpose == 'explore':
+            extra = extra | {'purpose'}
+        if body.repeat_count is None:
+            extra = extra | {'repeat_count'}
         intent = body.model_dump(exclude={'graph_check_id','replace_existing_graph'} | extra)
         intent['concurrency'] = body.concurrency or (solver_validation.DEFAULT_CONCURRENCY if solver else DEFAULT_CONCURRENCY)
         if body.graph_check_id or body.replace_existing_graph:
             intent.update(graph_check_id=body.graph_check_id, replace_existing_graph=body.replace_existing_graph)
         return intent
 
-    def start_run(owner,token,refresh,body,graph_consent=None,rerun_source=None):
-        """graph_consent: a rerun checks the graph scope itself, once no run exists yet for its request."""
+    def launch(owner,token,refresh,source,package_ref,request_id,*,cases=None,case_revision=None,comparison=None,
+               graph_consent=None,purpose='explore',workspace_override='',repeat_count=None):
+        """Evaluate ``package_ref`` exactly as data evaluation ``source`` did: same data source, workspace, evaluation set,
+        model and concurrency. ``cases`` replaces the evaluation set's current cases, as a comparison's later runs ask
+        the baseline's own cases; ``comparison`` links the run to its comparison."""
+        previous=store.get(owner,source['preparation_id'],'preparations')
+        ref=package_ref if isinstance(package_ref,Ref) else Ref(**package_ref)
+        ws_id = workspace_override or (source.get('workspace_binding') or {}).get('id') or (
+            source.get('workspace','') if not source.get('managed_workspace') else '')
+        prep=prepare_package(owner,token,Prepare(request_id=request_id+'-prep',package_ref=ref,
+                                                 data_source_id=previous['intent'].get('data_source_id',''),
+                                                 workspace_id=ws_id))
+        snapshot=None
+        if cases is not None:
+            snapshot=dict(cases=cases,case_revision=case_revision,eval_set_id=source.get('eval_set_id'),
+                          eval_set_name=source.get('eval_set_name'))
+        return start_run(owner,token,refresh,Start(request_id=request_id,preparation_id=prep['id'],
+                                                   eval_set_id=source['eval_set_id'],
+                                                   eval_set_revision=None if cases is not None else source.get('case_revision'),
+                                                   concurrency=source['concurrency'],
+                                                   model_profile_id=source.get('model_profile_id',''),
+                                                   purpose=purpose,repeat_count=repeat_count),graph_consent,
+                         snapshot=snapshot,fields=dict(comparison=comparison) if comparison else None)
+
+    def launch_config(owner,token,refresh,cfg,package_ref,request_id,*,cases=None,case_revision=None,comparison=None,
+                      graph_consent=None,purpose='explore',workspace_override='',eval_set_owner=None,repeat_count=None):
+        """Launch a run from explicit ComparisonConfig without requiring a prior source_run_id (E-06/E-23)."""
+        ref=package_ref if isinstance(package_ref,Ref) else Ref(**package_ref)
+        ws_id = workspace_override or cfg.get('workspace_id','')
+        prep=prepare_package(owner,token,Prepare(request_id=request_id+'-prep',package_ref=ref,
+                                                 data_source_id=cfg.get('data_source_id',''),
+                                                 workspace_id=ws_id))
+        snapshot=None
+        if cases is not None:
+            snapshot=dict(cases=cases,case_revision=case_revision or cfg.get('eval_set_revision') or 1,
+                          eval_set_id=cfg.get('eval_set_id',''),eval_set_name=cfg.get('eval_set_name','门禁评测集'))
+        return start_run(owner,token,refresh,Start(request_id=request_id,preparation_id=prep['id'],
+                                                   eval_set_id=cfg.get('eval_set_id',''),
+                                                   eval_set_revision=None if cases is not None else cfg.get('eval_set_revision'),
+                                                   concurrency=cfg.get('concurrency') or DEFAULT_CONCURRENCY,
+                                                   model_profile_id=cfg.get('model_profile_id',''),
+                                                   purpose=purpose,repeat_count=repeat_count),graph_consent,
+                         snapshot=snapshot,fields=dict(comparison=comparison) if comparison else None,
+                         eval_set_owner=eval_set_owner)
+
+    def start_run(owner,token,refresh,body,graph_consent=None,rerun_source=None,*,snapshot=None,fields=None,eval_set_owner=None):
+        """graph_consent: a rerun checks the graph scope itself, once no run exists yet for its request.
+
+        snapshot: the cases to ask instead of the evaluation set's current ones, with their revision and set name;
+        fields: further fields of the new run."""
         solver=body.run_type=='solver'
         limit,default=(solver_validation.MAX_CONCURRENCY,solver_validation.DEFAULT_CONCURRENCY) if solver else (MAX_CONCURRENCY,DEFAULT_CONCURRENCY)
         concurrency=body.concurrency or default
@@ -1079,21 +1297,56 @@ def create_app(config=None,transport=None):
             mismatch = prep['intent'].get('run_type') == 'solver'
         if mismatch:
             raise Failure('execution_mismatch', '求解验证与数据评测的准备记录不可混用', 422)
+        # N11/E-23: candidate verification & release gates only allow dataset or none data sources.
+        if body.purpose in ('pattern', 'gate') and (prep.get('source') or {}).get('mode') not in ('dataset', 'none'):
+            raise Failure('gate_data_source_unsupported','候选验证与发布门禁仅支持临时库（dataset）或无数据源（none）模式',422,'data_import')
         binding=prep.get('workspace_binding')
         if binding:
             engine.validate_run_workspace(token,binding,prep['source'],prep['package_ref']['ontology_id'])
         elif prep['source']['mode'] in ('connection','none') and not prep['source'].get('independent_mapping'):
             raise Failure('workspace_required','请重新准备评测并明确选择工作空间',422,'workspace_prepare')
+        gate_set_meta = None
+        ontology_id = (prep.get('package_ref') or {}).get('ontology_id') or ''
         if solver:
             definition_set,cases=solver_cases(owner,body,prep,token)
+        elif snapshot is not None:
+            definition_set=dict(id=snapshot['eval_set_id'],name=snapshot['eval_set_name'],revision=snapshot['case_revision'])
+            cases=[dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
+                   for c in snapshot['cases']]
+            gs = gate_sets.get_gate_set(store, ontology_id) if ontology_id else None
+            if gs and (snapshot.get('eval_set_id') in (gs['id'], 'gate-set') or body.purpose in ('gate', 'aa')):
+                gate_set_meta = {'id': gs['id'], 'ontology_id': ontology_id, 'revision': gs['revision']}
         else:
             if not body.eval_set_id: raise Failure('eval_set_required','请选择评测集',422)
-            definition_set=store.get(owner,body.eval_set_id,'eval-sets')
-            if definition_set.get('execution_kind') == 'mcp':
-                raise Failure('execution_mismatch', '评测集和运行方式不一致', 422)
+            # Support loading package-level gate-sets under gate_owner(ontology_id) (E-19).
+            gs = gate_sets.get_gate_set(store, ontology_id) if ontology_id else None
+            use_gate_set = bool(
+                gs and (
+                    eval_set_owner == gate_owner(ontology_id)
+                    or body.eval_set_id in (gs['id'], 'gate-set')
+                )
+            )
             expected_revision = rerun_source.get('case_revision') if rerun_source else body.eval_set_revision
-            if expected_revision is not None and definition_set['revision'] != expected_revision:
-                raise Failure('revision_conflict','评测集已变更，请返回上一步重新加载并确认',409)
+            if use_gate_set:
+                g_own = gate_owner(ontology_id)
+                rev_row = store.get_eval_set_revision(gs['id'], expected_revision, g_own) if expected_revision is not None else None
+                definition_set = gs
+                if expected_revision is not None and definition_set['revision'] != expected_revision:
+                    if rev_row is None or not (fields and (fields.get('comparison') or body.purpose != 'explore')):
+                        raise Failure('revision_conflict','门禁评测集已变更，请返回上一步重新加载并确认',409)
+                    rev_body = rev_row['body']
+                    definition_set = dict(id=gs['id'], name=rev_body['name'], revision=expected_revision, cases=rev_body['cases'])
+                gate_set_meta = {'id': gs['id'], 'ontology_id': ontology_id, 'revision': definition_set['revision']}
+            else:
+                rev_row = store.get_eval_set_revision(body.eval_set_id, expected_revision, owner) if expected_revision is not None else None
+                definition_set = store.get(owner, body.eval_set_id, 'eval-sets')
+                if definition_set.get('execution_kind') == 'mcp':
+                    raise Failure('execution_mismatch', '评测集和运行方式不一致', 422)
+                if expected_revision is not None and definition_set['revision'] != expected_revision:
+                    if rev_row is None or not (fields and (fields.get('comparison') or body.purpose != 'explore')):
+                        raise Failure('revision_conflict','评测集已变更，请返回上一步重新加载并确认',409)
+                    rev_body = rev_row['body']
+                    definition_set = dict(id=body.eval_set_id, name=rev_body['name'], revision=expected_revision, cases=rev_body['cases'])
             cases=[dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
                    for c in definition_set['cases']]
         importing=prep['source'].get('provider')=='neo4j' and prep['source'].get('import_data')
@@ -1105,7 +1358,7 @@ def create_app(config=None,transport=None):
             previous=store.lookup_request(owner,'runs',body.request_id,intent)
             if previous:
                 return public(scheduled_run(owner,previous))
-            engine.check_admission(run_resources(store,owner,prep))
+            engine.check_admission(run_resources(store,owner,dict(prep,**(fields or {}))))
             source=dict(prep['source'])
             if dataset(source):
                 # Fail before creating a task or touching consumer; preserve the selected connection for this run.
@@ -1118,15 +1371,38 @@ def create_app(config=None,transport=None):
             workspace=dict(workspace_binding=binding,workspace=binding['id'],managed_workspace=False) if binding else {}
             names=dict(solver_set_id=definition_set['id'],solver_set_name=definition_set['name']) if solver else \
                 dict(eval_set_id=definition_set['id'],eval_set_name=definition_set['name'])
+            force_default_judge = body.purpose in ('gate', 'pattern', 'aa')
+            if not solver:
+                if force_default_judge and not judge_settings.default_enabled():
+                    raise Failure('judge_default_disabled','门禁类评测需要启用管理员默认判分模型',409,'judging')
+                j_cfg = judge_settings.effective(None if force_default_judge else owner)
+                j_profile = judge.profile(current=j_cfg)
+                j_meta = {'rubric_digest': judge_rubric_digest(), 'temperature_supported': True,
+                          'source': j_cfg.get('source') or ('default' if force_default_judge else 'personal')}
+            else:
+                j_profile, j_meta = None, None
+            nl2sql_fp = None
+            if source.get('mode') == 'dataset':
+                def_j = judge_settings.effective(None)
+                nl2sql_fp = {'default_judge_revision': def_j.get('revision', ''),
+                             'dataset_storage_digest': digest(source.get('dataset_storage') or '')[:16]}
+            run_fp = {'nl2sql': nl2sql_fp, 'purpose': body.purpose,
+                      'repeat_count': body.repeat_count or PURPOSE_REPEATS.get(body.purpose, 1),
+                      'eval_set_id': definition_set['id'], 'eval_set_revision': definition_set['revision']}
+            extra_run = dict(purpose=body.purpose, judge_meta=j_meta, fingerprint=run_fp)
+            if gate_set_meta is not None:
+                extra_run['gate_set'] = gate_set_meta
+            if body.repeat_count is not None:
+                extra_run['repeat_count'] = body.repeat_count
             run=store.create(owner,'runs',dict(status='queued',phase='preparing',preparation_id=prep['id'],run_type=body.run_type,
                 package_ref=prep['package_ref'],source=source,mapping=prep['mapping'],relations=prep['preview'].get('relations',{}),
                 pin_package=True,
-                execution_kind='qa', judge=None if solver else (
-                    rerun_source['judge'] if rerun_source else judge.profile(owner=owner)),
+                execution_kind='qa',
+                judge=None if solver else (rerun_source['judge'] if rerun_source else j_profile),
                 # The release the user chose; package_ref is what runs, an evaluation snapshot when the mapping changed.
                 base_ref=release_ref(prep['base']),**names,**workspace,data_source_name=prep['source'].get('name','不使用数据源'),
                 concurrency=concurrency,model_profile_id=body.model_profile_id,
-                created_at=time.time(),case_revision=definition_set['revision'],cases=cases),
+                created_at=time.time(),case_revision=definition_set['revision'],cases=cases,**extra_run,**(fields or {})),
                 body.request_id,identity=intent)
             engine.start(owner,run['id'],token,refresh)
             return public(scheduled_run(owner,run))
@@ -1234,13 +1510,36 @@ def create_app(config=None,transport=None):
         owner,record=read_run(request,rid)
         return run_view(owner,record)
 
+    def _holdout_context(request, owner, run):
+        onto_id = (run.get('base_ref') or run.get('package_ref') or {}).get('ontology_id') or ''
+        gs = gate_sets.get_gate_set(store, onto_id) if onto_id else None
+        h_ids = gate_sets.holdout_case_ids(store, onto_id) if gs else set()
+        h_qs = gate_sets.holdout_question_keys(store, onto_id) if gs else set()
+        if delegations.verify(request):
+            return h_ids, h_qs, False
+        if not gs:
+            return h_ids, h_qs, True
+        steward = gate_sets.is_steward(gs, owner)
+        if not steward:
+            try:
+                _, role = account(request)
+                steward = (role == 'admin')
+            except Failure:
+                steward = False
+        return h_ids, h_qs, steward
+
     @app.get(f'{prefix}/runs/{{rid}}/results')
     def results(rid:str,request:Request,offset:int=Query(0,ge=0)):
         omitted=('answer','reference','overrides','judgement','override','trace','arguments',
                  'answer_judgement','expect','objective_specs')
-        cases=load_run(request,rid)[3]['cases']
+        owner,_,_,run=load_run(request,rid)
+        cases=run['cases']
+        h_ids, h_qs, steward = _holdout_context(request, owner, run)
         items=[]
-        for c in cases[offset:offset+20]:
+        for i, c in enumerate(cases[offset:offset+20], offset):
+            if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(c, h_ids, h_qs):
+                items.append(gate_sets.seal_case_for_result(c, i, steward=False, holdout_ids=h_ids))
+                continue
             item={k:v for k,v in c.items() if k not in omitted}
             item['question']=c['question'][:256]
             for key in ('judgement','override'):
@@ -1251,8 +1550,12 @@ def create_app(config=None,transport=None):
 
     @app.get(f'{prefix}/runs/{{rid}}/results/{{cid}}/answer')
     def answer(rid:str,cid:int,request:Request):
-        cases=load_run(request,rid)[3]['cases']
+        owner,_,_,run=load_run(request,rid)
+        cases=run['cases']
         if not 0<=cid<len(cases): raise Failure('not_found','用例不存在',404)
+        h_ids, h_qs, steward = _holdout_context(request, owner, run)
+        if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(cases[cid], h_ids, h_qs):
+            raise Failure('not_found','用例不存在',404)
         return cases[cid]
 
     @app.get(f'{prefix}/runs/{{rid}}/results/{{cid}}/evidence')
@@ -1260,6 +1563,9 @@ def create_app(config=None,transport=None):
         owner,_,token,run=load_run(request,rid)
         if not 0<=cid<len(run['cases']): raise Failure('not_found','用例不存在',404)
         case=run['cases'][cid]
+        h_ids, h_qs, steward = _holdout_context(request, owner, run)
+        if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(case, h_ids, h_qs):
+            raise Failure('not_found','用例不存在',404)
         if run.get('execution_kind') == 'mcp':
             return {'trace_status':'collected' if case.get('evidence') else 'unavailable', 'events':[],
                     'consumer':case.get('evidence',{}), 'tool':case['tool']}
@@ -1363,18 +1669,25 @@ def create_app(config=None,transport=None):
     @app.delete(f'{prefix}/runs/{{rid}}')
     def delete_run(rid:str,request:Request):
         owner,_,token,record=load_run(request,rid)
+        if gate_sets.run_referenced_by_evidence(store, rid):
+            raise Failure('run_referenced_by_evidence','该轮次已被发布门禁或质量证据引用，不允许删除',409)
         if record.get('origin')=='consumer_feedback':
             # Its clusters return and join the next feedback run of the package version.
             if record['status']=='collecting': raise Failure('run_active','反馈轮次仍在收集中，生成报告后才能删除',409)
             pipeline.release(rid)
             store.delete(owner,rid)
             return {'deleted':True}
+        compared=comparisons.of_run(owner,record)
+        if compared and compared['status'] not in comparison_routes.TERMINAL:
+            raise Failure('comparison_active','这一轮属于进行中的对比评测，请等对比结束或先停止对比',409)
         with engine.guard:
             run=store.get(owner,rid,'runs')
             if (owner,rid) in engine.resources:
                 raise Failure('run_active','评测仍在执行，请先停止评测',409)
-            # Interrupted runs are deletable once no question may still be running on consumer's side.
-            pending=any(c.get('status') in ('executing','unknown') for c in run['cases'])
+            # Interrupted runs are deletable once no question or trial may still be running on consumer's side.
+            pending=any(c.get('status') in ('executing','unknown') for c in run['cases']) or any(
+                t.get('status') in ('executing','unknown') and not t.get('remote_settled') for t in store.run_trials(rid)
+            )
             if run['status'] not in ('completed','cancelled','failed') and (run['status'] not in ('interrupted','waiting_auth') or pending):
                 raise Failure('run_active','仍有问答等待结果同步，请先停止评测，待同步完成后再删除',409)
             task=store.create(owner,'cleanup_tasks',{'run_id':rid,'workspace_done':False,'data_done':False},rid,identity={'run_id':rid})
@@ -1418,9 +1731,16 @@ def create_app(config=None,transport=None):
     def hand_over(owner,run,state):
         """Hand a confirmed feedback run to modeling: its files carry earlier confirmed runs still waiting."""
         now=time.time()
+        confirmed_by=(state.get('handover') or {}).get('requested_by')
         state=dict({k:v for k,v in state.items() if k!='handover'},status='notified',
-                   confirmed_by=(state.get('handover') or {}).get('requested_by'),notified_at=now,updated_at=now)
+                   confirmed_by=confirmed_by,notified_at=now,updated_at=now)
         store.put_optimization(owner,run['id'],state)
+        ontology_id=(run.get('package_ref') or {}).get('ontology_id')
+        if ontology_id:
+            try:
+                gate_candidates.promote_from_feedback_run(store,ontology_id,run,creator=confirmed_by or '')
+            except Exception:
+                pass
         meta=jobs.handover(owner,run)
         if meta: jobs.announce(owner,run,meta)
         return state
@@ -1470,12 +1790,87 @@ def create_app(config=None,transport=None):
         deliver(owner,run['package_ref']['ontology_id'])
         return store.optimization(run['id'])
 
+
+    @app.get(f'{prefix}/eval-sets/{{rid}}/revisions')
+    def eval_set_revisions(rid:str,request:Request):
+        owner,_=actor(request)
+        store.get(owner,rid,'eval-sets')
+        return {'eval_set_id': rid, 'items': store.list_eval_set_revisions(rid, owner)}
+
+    @app.get(f'{prefix}/runs/{{rid}}/trials')
+    def run_trials_view(rid:str,request:Request,case_index:int|None=Query(default=None,ge=0)):
+        owner,run=read_run(request,rid)
+        h_ids, h_qs, steward = _holdout_context(request, owner, run)
+        cases = run.get('cases') or []
+        if not steward and (h_ids or h_qs):
+            if case_index is not None:
+                if 0 <= case_index < len(cases) and gate_sets.is_holdout_case(cases[case_index], h_ids, h_qs):
+                    raise Failure('not_found', '用例不存在', 404)
+            rows = store.case_trials(run['id'], case_index) if case_index is not None else store.run_trials(run['id'])
+            filtered = []
+            for r in rows:
+                idx = r.get('case_index')
+                if isinstance(idx, int) and 0 <= idx < len(cases) and gate_sets.is_holdout_case(cases[idx], h_ids, h_qs):
+                    continue
+                if r.get('case_id') and r['case_id'] in h_ids:
+                    continue
+                filtered.append(r)
+            return {'run_id': run['id'], 'items': filtered}
+        rows = store.case_trials(run['id'], case_index) if case_index is not None else store.run_trials(run['id'])
+        return {'run_id': run['id'], 'items': rows}
+
+    @app.post(f'{prefix}/runs/{{rid}}/rejudge',status_code=202)
+    def rejudge_run(rid:str,body:RejudgeBody,request:Request):
+        owner,token=actor(request)
+        source=store.get(owner,rid,'runs')
+        if source.get('run_type','data')!='data' or source.get('origin')=='consumer_feedback':
+            raise Failure('not_applicable','只能重判数据评测轮次',409)
+        if (source.get('source') or {}).get('mode')=='dataset':
+            raise Failure('rejudge_requires_reask','临时库数据源（dataset）的轮次不支持直接重判，请重新发起评测',409,'judging')
+        if not judge_settings.default_enabled():
+            raise Failure('judge_default_disabled','重判需要启用管理员默认判分模型',409,'judging')
+        j_cfg=judge_settings.effective(None)
+        j_profile=judge.profile(current=j_cfg)
+        j_meta={'rubric_digest':judge_rubric_digest(),'temperature_supported':True,'source':'default'}
+        intent={'operation':'rejudge','source_run_id':rid,'judge_revision':j_profile['revision'],'rubric_digest':j_meta['rubric_digest']}
+        existing=store.lookup_request(owner,'runs',body.request_id,intent)
+        if existing:
+            return public(scheduled_run(owner,existing))
+        copied_cases=[]
+        for c in source['cases']:
+            copied=dict(c)
+            copied.pop('judgement',None)
+            copied.pop('answer_judgement',None)
+            copied.pop('answer_admission',None)
+            copied.pop('override',None)
+            copied.pop('checks',None)
+            if copied.get('answer'):
+                copied['status']='pending'
+            copied_cases.append(copied)
+        fp=dict(source.get('fingerprint') or {})
+        fp.update({'judge_model':j_profile['model'],'judge_revision':j_profile['revision'],'rubric_digest':j_meta['rubric_digest']})
+        new_run=store.create(owner,'runs',dict(
+            status='queued',phase='judging',origin='rejudge',rejudge_source_run_id=rid,
+            preparation_id=source.get('preparation_id',''),run_type='data',
+            package_ref=source['package_ref'],base_ref=source.get('base_ref') or source['package_ref'],
+            source=source.get('source') or {'mode':'none'},mapping=source.get('mapping') or {},
+            relations=source.get('relations') or {},pin_package=True,
+            eval_set_id=source.get('eval_set_id',''),eval_set_name=source.get('eval_set_name',''),
+            data_source_name=source.get('data_source_name','不使用数据源'),
+            model=source.get('model'),model_profile_id=source.get('model_profile_id',''),
+            judge=j_profile,judge_meta=j_meta,fingerprint=fp,purpose=source.get('purpose') or 'explore',
+            repeat_count=source.get('repeat_count'),
+            concurrency=source.get('concurrency') or DEFAULT_CONCURRENCY,
+            created_at=time.time(),case_revision=source.get('case_revision',1),cases=copied_cases,
+        ),body.request_id,identity=intent)
+        return public(engine.start(owner,new_run['id'],token,refresh_of(request)))
+
     @app.post(f'{prefix}/delegations',status_code=201)
     def delegate(body:DelegationBody,request:Request):
         """The user, present with a login, lets onto-modeling read one package's evaluations later."""
         delegations.require_service(request)
         owner,_=actor(request)
-        return delegations.register(owner,body.ontology_id,body.expires_in,body.delegation,refresh_of(request))
+        return delegations.register(owner,body.ontology_id,body.expires_in,body.delegation,refresh_of(request),auto_adopt=body.auto_adopt)
 
     @app.post(f'{prefix}/delegations/current/renewal')
     def renew_delegation(body:DelegationRenewal,request:Request):
@@ -1490,6 +1885,389 @@ def create_app(config=None,transport=None):
     package_routes.register(app,prefix,actor,load_run,store,engine,jobs,notifier,run_view,login,
                             dict(access=package_access,store=feedback_store,pipeline=pipeline,decide=decide,resolve=resolve_release),
                             reader,read_run)
+    comparisons=comparison_routes.Comparisons(
+        store,engine,jobs,delegations,launch,
+        launch_config=launch_config,judge_settings=judge_settings,judge=judge,consumer=consumer,
+    )
+    comparison_body = comparison_routes.body_model(Body, Ref)
+
+    def _is_temp_cmp_workspace(ws):
+        return bool(ws and re.search(r'-cmp-[0-9a-f]{8}$', ws))
+
+    def _default_run_config_for_package(owner, ontology_id):
+        """Find a runnable gate-set + datasource/workspace config from the package gate-set & latest dataset/none run."""
+        gs = gate_sets.get_gate_set(store, ontology_id)
+        if not gs or not (gs.get('cases') or []):
+            return None, None
+        preferred = None
+        fallback = None
+        for row in store.package_run_rows(owner, ontology_id, 50):
+            try:
+                r = store.get(owner, row['id'], 'runs')
+            except Failure:
+                continue
+            src = r.get('source') or {}
+            if src.get('mode') not in ('dataset', 'none'):
+                continue
+            cmp_link = r.get('comparison') or {}
+            # Never inherit a candidate arm's ephemeral comparison workspace (<ws>-cmp-<hex8>) created for interleaved runs.
+            if cmp_link.get('arm') == 'candidate':
+                continue
+            ds = src.get('id') or ''
+            ws = (r.get('workspace_binding') or {}).get('id') or (r.get('workspace') if not r.get('managed_workspace') else '') or ''
+            if _is_temp_cmp_workspace(ws):
+                if src.get('mode') == 'none' or not ds:
+                    continue
+                ws = ''
+            if not ds and not ws:
+                continue
+            candidate_cfg = (ds, ws, r.get('model_profile_id') or '')
+            if r.get('status') != 'failed' and not cmp_link:
+                preferred = candidate_cfg
+                break
+            if fallback is None and r.get('status') != 'failed':
+                fallback = candidate_cfg
+        chosen = preferred or fallback
+        if not chosen:
+            return gs, None
+        data_source_id, workspace_id, model_profile_id = chosen
+        return gs, {
+            'eval_set_id': gs['id'],
+            'eval_set_revision': gs['revision'],
+            'data_source_id': data_source_id,
+            'workspace_id': workspace_id,
+            'model_profile_id': model_profile_id,
+            'concurrency': DEFAULT_CONCURRENCY,
+        }
+
+    candidate_credentials = {}
+    candidate_cred_lock = threading.Lock()
+
+    def _remember_candidate_cred(cid, token, refresh, grant):
+        if grant or not token:
+            return
+        with candidate_cred_lock:
+            candidate_credentials[cid] = Credential(token, refresh or '')
+
+    def _forget_candidate_cred(cid):
+        with candidate_cred_lock:
+            candidate_credentials.pop(cid, None)
+
+    def _candidate_auth(owner, cand):
+        """Resolve (token, refresh, grant) for advancing a candidate tier: prefer delegation, else cached credential."""
+        ontology_id = cand.get('ontology_id') or ''
+        if owner and ontology_id:
+            grant = delegations.for_package(owner, ontology_id)
+            if grant:
+                try:
+                    tok, ref = delegations.login(grant)
+                    if tok:
+                        return tok, ref, grant
+                except Failure:
+                    pass
+        with candidate_cred_lock:
+            cred = candidate_credentials.get(cand['id'])
+        if cred is not None:
+            try:
+                with cred.lock:
+                    if cred.due(time.time()):
+                        engine.renew(cred)
+                    return cred.access, cred.refresh, None
+            except Failure:
+                _forget_candidate_cred(cand['id'])
+        return '', '', None
+
+    def _start_candidate_tier(owner, record, tier, token, grant, *, refresh=''):
+        """Launch pattern-tier verification comparison (gate or test, K=10) when gate-set & datasource are ready."""
+        ontology_id = record['ontology_id']
+        gs, cfg = _default_run_config_for_package(owner, ontology_id)
+        if not gs or not cfg or not judge_settings.default_enabled():
+            return None
+        by_id = {c['case_id']: c for c in (gs.get('cases') or []) if c.get('case_id')}
+        target_ids = record.get('gate_case_ids' if tier == 'gate' else 'test_case_ids') or []
+        guard_ids = (record.get('guard_case_ids') or []) if tier == 'gate' else []
+        selected = [by_id[cid] for cid in dict.fromkeys(list(target_ids) + list(guard_ids)) if cid in by_id]
+        if not selected:
+            return None
+        req_body = comparison_body(
+            request_id=f"cand_{record['id'][:12]}_{tier}",
+            baseline=Ref(ontology_id=ontology_id, release_id=record['base_release_id']),
+            candidate=Ref(ontology_id=ontology_id, release_id=record['snapshot_release_id']),
+            config=cfg,
+            purpose='pattern',
+        )
+        g_owner = gate_owner(ontology_id)
+        try:
+            cmp_rec = comparisons.create(
+                owner, req_body, token, refresh, grant=grant,
+                meta={'candidate_id': record['id'], 'ontology_id': ontology_id, 'tier': tier},
+                custom_cases=selected, repeat_count=10,
+            )
+            latest = store.get(g_owner, record['id'], 'candidates')
+            tier_runs = dict(latest.get('tier_runs') or {})
+            tier_runs[tier] = cmp_rec['id']
+            new_status = 'gate_running' if tier == 'gate' else 'test_running'
+            status_to_save = new_status if latest.get('status') in ('checking', 'gate_running', 'waiting_auth') else latest.get('status')
+            return store.save(g_owner, record['id'], dict(
+                latest, gate=record.get('gate') if latest.get('gate') is None else latest.get('gate'),
+                status=status_to_save, tier_runs=tier_runs, error=None, updated_at=time.time(),
+            ))
+        except Failure:
+            return None
+
+    def _on_candidate_submitted(owner, record, token, grant, *, refresh=''):
+        _remember_candidate_cred(record['id'], token, refresh, grant)
+        return _start_candidate_tier(owner, record, 'gate', token, grant, refresh=refresh)
+
+    def _on_candidate_resume(owner, record, token, refresh, grant):
+        _remember_candidate_cred(record['id'], token, refresh, grant)
+        tier = 'test' if ((record.get('gate') or {}).get('verdict') == 'accepted' and record.get('test_case_ids')) else 'gate'
+        started = _start_candidate_tier(owner, record, tier, token, grant, refresh=refresh)
+        if started is None:
+            raise Failure('candidate_resume_unavailable',
+                          '无法启动候选验证（请确认默认判分模型及可用数据源已配置）', 409)
+        return started
+
+    def _sweep_waiting_candidates():
+        with store.lock:
+            rows = store.db.execute(
+                "SELECT owner, id FROM records WHERE kind='candidates' "
+                "AND json_extract(body,'$.status')='waiting_auth'"
+            ).fetchall()
+        for row in rows:
+            try:
+                cand = store.get(row['owner'], row['id'], 'candidates')
+            except Failure:
+                continue
+            creator = cand.get('creator') or ''
+            tok, ref, grant = _candidate_auth(creator, cand)
+            if not tok:
+                continue
+            tier = 'test' if ((cand.get('gate') or {}).get('verdict') == 'accepted' and cand.get('test_case_ids')) else 'gate'
+            _start_candidate_tier(creator, cand, tier, tok, grant, refresh=ref)
+
+    app.state.sweep_candidates = _sweep_waiting_candidates
+    app.state.candidate_credentials = candidate_credentials
+
+    def _on_release_gate_created(owner, record, token, grant):
+        """Launch package-level gate comparison automatically when POST /release-gates has no pre-supplied result."""
+        ontology_id = record['ontology_id']
+        gs, cfg = _default_run_config_for_package(owner, ontology_id)
+        if not gs or not cfg or not judge_settings.default_enabled():
+            return None
+        # Pin bisection subset comparisons to the same gate-set revision as the parent release gate when
+        # that revision snapshot exists, so concurrent holdout_uses / graduation saves never trigger revision_conflict.
+        parent_rev = (record.get('eval_set_summary') or {}).get('revision')
+        if parent_rev and store.get_eval_set_revision(gs['id'], parent_rev, gate_owner(ontology_id)) is not None:
+            cfg = dict(cfg, eval_set_revision=parent_rev)
+        req_body = comparison_body(
+            request_id=f"rg_{record['id'][:16]}_gate",
+            baseline=Ref(ontology_id=ontology_id, release_id=record['base_release_id']),
+            candidate=Ref(ontology_id=ontology_id, release_id=record['snapshot_release_id']),
+            config=cfg,
+            purpose='gate',
+        )
+        g_owner = gate_owner(ontology_id)
+        try:
+            cmp_rec = comparisons.create(
+                owner, req_body, token, '', grant=grant,
+                meta={'release_gate_id': record['id'], 'ontology_id': ontology_id},
+            )
+            latest = store.get(g_owner, record['id'], 'release-gates')
+            if cmp_rec.get('status') in comparison_routes.TERMINAL or latest.get('status') != 'queued':
+                if not latest.get('comparison_id'):
+                    return store.save(g_owner, record['id'], dict(latest, comparison_id=cmp_rec['id'], updated_at=time.time()))
+                return latest
+            return store.save(g_owner, record['id'], dict(
+                latest, status='running', comparison_id=cmp_rec['id'], updated_at=time.time(),
+            ))
+        except Failure:
+            return None
+
+    def _on_release_gate_subset(owner, record, subset_id, snapshot_release_id, token, grant):
+        """Launch bisection subset comparison automatically when modeling uploads a subset snapshot."""
+        ontology_id = record['ontology_id']
+        gs, cfg = _default_run_config_for_package(owner, ontology_id)
+        if not gs or not cfg or not judge_settings.default_enabled():
+            return None
+        # Pin bisection subset comparisons to the same gate-set revision as the parent release gate when
+        # that revision snapshot exists, so concurrent holdout_uses / graduation saves never trigger revision_conflict.
+        parent_rev = (record.get('eval_set_summary') or {}).get('revision')
+        if parent_rev and store.get_eval_set_revision(gs['id'], parent_rev, gate_owner(ontology_id)) is not None:
+            cfg = dict(cfg, eval_set_revision=parent_rev)
+        req_body = comparison_body(
+            request_id=f"rg_{record['id'][:12]}_sub_{subset_id}",
+            baseline=Ref(ontology_id=ontology_id, release_id=record['base_release_id']),
+            candidate=Ref(ontology_id=ontology_id, release_id=snapshot_release_id),
+            config=cfg,
+            purpose='gate',
+        )
+        g_owner = gate_owner(ontology_id)
+        try:
+            cmp_rec = comparisons.create(
+                owner, req_body, token, '', grant=grant,
+                meta={'release_gate_id': record['id'], 'subset_id': subset_id, 'ontology_id': ontology_id},
+            )
+            latest = store.get(g_owner, record['id'], 'release-gates')
+            subsets = [dict(s) for s in (latest.get('subsets') or [])]
+            changed = False
+            for s in subsets:
+                if s['subset_id'] == subset_id:
+                    if not s.get('comparison_id'):
+                        s['comparison_id'] = cmp_rec['id']
+                        changed = True
+                    if s.get('status') != 'completed' and cmp_rec.get('status') not in comparison_routes.TERMINAL:
+                        s['status'] = 'running'
+                        changed = True
+            if not changed:
+                return latest
+            return store.save(g_owner, record['id'], dict(latest, subsets=subsets, updated_at=time.time()))
+        except Failure:
+            return None
+
+    def _tally_comparison_cases(owner, cmp_record, case_ids):
+        """Aggregate baseline/candidate pass & fail trial counts over specific case_ids."""
+        base_rid = (cmp_record.get('runs') or {}).get('baseline')
+        cand_rid = (cmp_record.get('runs') or {}).get('candidate')
+        if not base_rid or not cand_rid:
+            return {'base_pass': 0, 'base_fail': 0, 'cand_pass': 0, 'cand_fail': 0}, 0
+        base_run = store.get(owner, base_rid, 'runs')
+        cand_run = store.get(owner, cand_rid, 'runs')
+        wanted = set(case_ids or ())
+        bp = bf = cp = cf = lost = 0
+        cand_by_id = {c.get('case_id'): (idx, c) for idx, c in enumerate(cand_run.get('cases') or []) if c.get('case_id')}
+        for b_idx, b in enumerate(base_run.get('cases') or []):
+            cid = b.get('case_id')
+            if cid not in wanted or cid not in cand_by_id:
+                continue
+            c_idx, c = cand_by_id[cid]
+            b_p, b_v, b_f, _ = comparison_routes._side_case_tally(store, base_run, b_idx, b)
+            c_p, c_v, c_f, _ = comparison_routes._side_case_tally(store, cand_run, c_idx, c)
+            bp += b_p
+            bf += b_f
+            cp += c_p
+            cf += c_f
+            if b_v > 0 and c_v > 0 and (b_p / b_v) == 1.0 and (c_p / c_v) < 1.0:
+                lost += 1
+        return {'base_pass': bp, 'base_fail': bf, 'cand_pass': cp, 'cand_fail': cf}, lost
+
+    def _on_comparison_finished(owner, cmp_record):
+        """Drive candidate gate->test progression and release-gate / bisection state transitions when comparisons end."""
+        meta = cmp_record.get('meta') or {}
+        if meta.get('candidate_id'):
+            cid = meta['candidate_id']
+            tier = meta.get('tier')
+            ontology_id = meta.get('ontology_id') or cmp_record.get('ontology_id')
+            try:
+                cand = store.get(gate_owner(ontology_id), cid, 'candidates')
+            except Failure:
+                return
+            if cmp_record.get('status') != 'ready':
+                _forget_candidate_cred(cid)
+                store.save(gate_owner(ontology_id), cid, dict(cand, status='inconclusive', recommendation='inconclusive', updated_at=time.time()))
+                return
+            if tier == 'gate':
+                gate_counts, _ = _tally_comparison_cases(owner, cmp_record, cand.get('gate_case_ids'))
+                _, guard_lost = _tally_comparison_cases(owner, cmp_record, cand.get('guard_case_ids'))
+                guard_total = len(cand.get('guard_case_ids') or [])
+                g_p = candidates.fisher_one_sided(gate_counts['base_pass'], gate_counts['base_fail'],
+                                                  gate_counts['cand_pass'], gate_counts['cand_fail'])
+                max_lost = max(1, (guard_total + 19) // 20) if guard_total else 1
+                if g_p < candidates.FISHER_ALPHA and guard_lost <= max_lost and cand.get('test_case_ids'):
+                    gate_obj = {
+                        'target': {'base': [gate_counts['base_pass'], gate_counts['base_pass'] + gate_counts['base_fail']],
+                                   'candidate': [gate_counts['cand_pass'], gate_counts['cand_pass'] + gate_counts['cand_fail']], 'p': g_p},
+                        'guard': {'lost': guard_lost, 'allowed': max_lost, 'total': guard_total},
+                        'verdict': 'accepted',
+                    }
+                    cand_with_gate = store.save(gate_owner(ontology_id), cid, dict(cand, gate=gate_obj, updated_at=time.time()))
+                    tok, ref, grant = _candidate_auth(owner, cand_with_gate)
+                    started = _start_candidate_tier(owner, cand_with_gate, 'test', tok, grant, refresh=ref) if tok else None
+                    if started is None:
+                        store.save(gate_owner(ontology_id), cid, dict(
+                            cand_with_gate,
+                            status='waiting_auth',
+                            error={
+                                'code': 'login_expired',
+                                'message': '门槛层已通过，但缺少有效登录凭据无法自动启动测试层；请重新登录恢复或开启后台委托',
+                            },
+                            updated_at=time.time(),
+                        ))
+                    return
+                _forget_candidate_cred(cid)
+                candidates.evaluate_candidate(
+                    store, ontology_id, cid, gate_counts=gate_counts, test_counts=None,
+                    guard_losses=guard_lost, guard_total=guard_total, judge=judge, judge_settings=judge_settings,
+                )
+            elif tier == 'test':
+                _forget_candidate_cred(cid)
+                test_counts, _ = _tally_comparison_cases(owner, cmp_record, cand.get('test_case_ids'))
+                gate_obj = cand.get('gate') or {}
+                gt = gate_obj.get('target') or {}
+                g_base = gt.get('base') or [0, 0]
+                g_cand = gt.get('candidate') or [0, 0]
+                g_guard = gate_obj.get('guard') or {}
+                gate_counts = {
+                    'base_pass': g_base[0], 'base_fail': max(0, g_base[1] - g_base[0]),
+                    'cand_pass': g_cand[0], 'cand_fail': max(0, g_cand[1] - g_cand[0]),
+                }
+                candidates.evaluate_candidate(
+                    store, ontology_id, cid, gate_counts=gate_counts, test_counts=test_counts,
+                    guard_losses=int(g_guard.get('lost') or 0), guard_total=int(g_guard.get('total') or 0),
+                    judge=judge, judge_settings=judge_settings,
+                )
+        elif meta.get('release_gate_id'):
+            gid = meta['release_gate_id']
+            subset_id = meta.get('subset_id')
+            res = cmp_record.get('result') or {}
+            if subset_id:
+                if cmp_record.get('status') != 'ready':
+                    release_gates.complete_subset_result(
+                        store, gid, subset_id, passed=None,
+                        comparison_id=cmp_record['id'], verdict_label='invalid',
+                    )
+                    return
+                verdict_label = release_gates.map_gate_decision(res)
+                # During bisection, a subset is a regression culprit only when it actually regressed
+                # (`verdict_label == 'reject'`). Non-regressed subsets (including `need_confirm` due to
+                # <30 cases or F5 judge-calibration warning) must not be falsely blamed as culprits.
+                release_gates.complete_subset_result(
+                    store, gid, subset_id, passed=(verdict_label != 'reject'),
+                    comparison_id=cmp_record['id'], verdict_label=verdict_label,
+                )
+            else:
+                if cmp_record.get('status') != 'ready':
+                    res = {'stage': 'p1', 'verdict': 'invalid', 'flags': []}
+                release_gates.apply_comparison_result(store, gid, res, comparison_id=cmp_record['id'])
+
+    comparisons.on_finish = _on_comparison_finished
+
+    calibration.register(app,prefix,store,judge,judge_settings,actor,administrator,package_access)
+    gate_sets.register(app,prefix,store,actor,package_access,delegations,packages=packages)
+    plans.register(app,prefix,store,actor,delegations)
+    lessons.register(app,prefix,store,actor,package_access,delegations)
+    patterns.register(app,prefix,store,actor,package_access,delegations,judge=judge,judge_settings=judge_settings)
+    candidates.register(app,prefix,store,packages,actor,package_access,delegations,Ref,
+                        refresh_of=refresh_of,on_submitted=_on_candidate_submitted,
+                        on_resume=_on_candidate_resume,on_cleanup=_forget_candidate_cred,
+                        judge=judge,judge_settings=judge_settings)
+    release_gates.register(app,prefix,store,packages,http,config,judge_settings,actor,package_access,delegations,Ref,
+                           on_created=_on_release_gate_created,on_subset=_on_release_gate_subset)
+    gate_candidates.register(app,prefix,store,actor,package_access)
+    metamorphic.register(app,prefix,store,actor,read_run,package_access)
+
+    @app.get(f'{prefix}/runs/{{rid}}/suggestion-items')
+    def run_suggestion_items_view(rid:str,request:Request):
+        _owner,run=read_run(request,rid)
+        return {'run_id': run['id'], 'items': store.run_suggestion_items(run['id'])}
+    app.state.comparisons=jobs.comparisons=comparisons
+
+    def run_stopped(owner,rid,token_source):
+        # The next run of a comparison starts before this run's report: it need not wait for the judge model.
+        comparisons.run_stopped(owner,rid)
+        jobs.schedule(owner,rid,token_source)
+    engine.on_stop=run_stopped
+    comparison_routes.register(app,prefix,comparisons,actor,refresh_of,delegations,comparison_body)
 
     assets=Path(__file__).parents[1]/'frontend'/'dist'
     if assets.exists(): app.mount('/evaluation',StaticFiles(directory=assets,html=True),name='evaluation')

@@ -19,7 +19,7 @@ import re
 import time
 
 from .artifacts import CHINA, clip, failed_first, outcome, summarize, tool_failure_lines, user_suggestions
-from .core import Failure
+from .core import Failure, digest
 from .packages import unpack
 
 # Input characters of one request, and the floor when overflowing requests are planned again.
@@ -48,7 +48,12 @@ GENERATION_SECONDS = 1800
 MIN_REQUEST_SECONDS = 60
 SLOW_MODEL = ('判分模型长时间未返回优化建议（单次等待 10 分钟、整次生成 30 分钟），通常是推理型模型思考时间过长。'
               '已自动拆小重试仍未完成，可稍后点击“重新生成”，或在“评测判分模型配置”中换用响应更快的模型。')
-CATEGORIES = {'A': 'A 知识缺失', 'B': 'B 语义模糊', 'C': 'C 数据映射', 'D': 'D 用例问题', 'E': 'E 运行异常', 'unknown': '证据不足'}
+CATEGORIES = {'A': 'A 知识缺失', 'B': 'B 语义模糊', 'C': 'C 数据映射', 'D': 'D 用例问题', 'E': 'E 运行异常',
+              'F': 'F 智能体执行', 'unknown': '证据不足'}
+# Categories that are not the knowledge package's to fix: not given to modeling, not carried into later pushes.
+NOT_FOR_MODELING = frozenset({'E', 'F'})
+# An F item must quote this much of a package document, so a quote cannot be a few generic words.
+MIN_QUOTE = 8
 # Package directories and where /ontology-evolution edits them in the modeling workspace.
 WORKSPACE_DIRS = {'objects/': 'ontology/object/', 'operations/': 'ontology/operation/', 'rules/': 'ontology/rule/',
                   'metrics/': 'ontology/metric/', 'testcase/': 'ontology/testcase/'}
@@ -61,6 +66,7 @@ B 语义模糊：概念存在但描述或别名不足，检索或理解失败；
 C 数据映射：对象未绑定数据表，或来源表名、列名与评测数据表结构不一致；
 D 用例问题：参考答案本身错误、过严或表述歧义；
 E 运行异常：环境、凭据或服务问题，与知识包无关；
+F 智能体执行：知识包文档已写明做法，智能体却没有照做（工具调用显示跳过了步骤、用错了参数或换了做法），问题在智能体而不在知识包；
 unknown：证据不足，无法判断。
 规则：
 1. 异常用例先看工具失败：脚本参数校验失败、脚本非零退出、查数工具报表或列不存在属于 A/B/C，不是 E；只有超时、401/403、429、5xx、连接失败、模型未配置等环境信号才归为 E。
@@ -68,10 +74,11 @@ unknown：证据不足，无法判断。
 3. 修订建议必须是普适业务知识：不得照抄评测问题或参考答案原文，不得出现“评测”“用例”“标准答案”“判分”等考核措辞；场景类知识写成覆盖一类场景的规则。
 4. 每条建议写清依据（引用判分理由、工具失败、工具调用或文档缺口），具体简洁；不要编造文档中不存在的内容。可把同一根因的多个用例合并为一条。
 5. tool_calls 是智能体按顺序的工具调用（n 为调用序号；input、output、error 为截断预览），空列表表示没有调用工具；tool_calls_omitted 为未附上的调用数。区分 B 与 C 时先看调用：检索到了哪些对象、查询了哪张表和哪些列、脚本参数取自哪里；依据中注明用例号与调用序号，如“用例 3 调用 #2”。没有 tool_calls 字段表示未采集，不代表没有调用。
-6. 文档节选和文件清单只覆盖与本批用例相关的部分，清单中没有的文件不一定不存在。'''
+6. 判 F 必须同时给出两样证据：quote 逐字摘录 documents 中写明做法的原文（至少一句），calls 写出没照做的调用（用例号 case 与调用序号 n）；缺一样不得判 F，改判 B 或 unknown。F 不写落点，建议写给智能体执行侧。
+7. 文档节选和文件清单只覆盖与本批用例相关的部分，清单中没有的文件不一定不存在。'''
 SYSTEM_FEEDBACK = SYSTEM.replace('输入是一轮知识包评测中未通过的用例', '输入是终端用户在实际问答后提交的反馈：错误问答（问题、期望答案或用户纠正、智能体回答、用户给出的原因、工具失败、工具调用记录）').replace(
     'D 用例问题：参考答案本身错误、过严或表述歧义', 'D 用户误判：用户的期望答案有误，或问题本身超出知识包范围').replace(
-    '6. 文档节选', '6. overview.user_suggestions 是用户直接提出的修改建议（按 number 编号），可单独成条，在 suggestions 中写建议编号；与错误问答同一根因时合并。\n7. 文档节选')
+    '7. 文档节选', '7. overview.user_suggestions 是用户直接提出的修改建议（按 number 编号），可单独成条，在 suggestions 中写建议编号；与错误问答同一根因时合并。\n8. 文档节选')
 MERGE_SYSTEM = '''你是知识包评测优化分析员。输入是同一轮评测分批归因得到的条目和各批总体判断。
 合并同一根因的条目（类别相同，且落点相同或依据指向同一缺口），合并其用例编号；保留依据与建议要点，不得新增输入中没有的用例编号、落点或结论，也不得丢弃任何用例编号；再写一段覆盖全部批次的总体判断。用 submit_suggestions 提交。'''
 SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['summary', 'items'], 'properties': {
@@ -82,7 +89,11 @@ SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['summary
                   'suggestions': {'type': 'array', 'items': {'type': 'integer'}},
                   'category': {'type': 'string', 'enum': list(CATEGORIES)},
                   'evidence': {'type': 'string'}, 'suggestion': {'type': 'string'},
-                  'targets': {'type': 'array', 'items': {'type': 'string'}}}}},
+                  'targets': {'type': 'array', 'items': {'type': 'string'}},
+                  'quote': {'type': 'string'},
+                  'calls': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
+                                                       'required': ['case', 'n'], 'properties': {
+                                                           'case': {'type': 'integer'}, 'n': {'type': 'integer'}}}}}}},
     'notes': {'type': 'array', 'items': {'type': 'string'}}}}
 
 
@@ -94,6 +105,8 @@ def failed_cases(run):
     """Numbered (1-based, as in the report) failed, partial and error cases, most severe first."""
     found = []
     for index, case in enumerate(run['cases'], 1):
+        if case.get('holdout') or case.get('split') == 'holdout':
+            continue
         if case.get('answer_admission') or (case.get('error') or {}).get('code') in (
             'consumer_ontology_mismatch', 'consumer_ontology_unverified'
         ):
@@ -318,6 +331,39 @@ def valid_items(value, numbers, proposals=None):
     return items
 
 
+def agent_items_checked(value, payload):
+    """The model answer for one batch with every F item it cannot back up turned into ``unknown``.
+
+    An F item must quote a package document of this batch and name tool calls of this batch's cases; the model
+    cannot see other batches, so this is the only place both can be checked."""
+    documents = [str(doc.get('content') or '') for doc in payload.get('documents') or []]
+    calls = {(item.get('number'), call.get('n')) for item in payload.get('cases') or []
+             for call in item.get('tool_calls') or [] if isinstance(call, dict)}
+    checked = []
+    for item in value.get('items') or []:
+        if isinstance(item, dict) and item.get('category') == 'F':
+            quote = ' '.join(str(item.get('quote') or '').split())
+            quoted = len(quote) >= MIN_QUOTE and any(quote in ' '.join(text.split()) for text in documents)
+            named = [(call.get('case'), call.get('n')) for call in item.get('calls') or [] if isinstance(call, dict)]
+            if not quoted or not named or not all(call in calls for call in named):
+                item = {**item, 'category': 'unknown',
+                        'evidence': 'F 类引用核对未通过（文档原文或调用序号对不上），改为证据不足。' + str(item.get('evidence') or '')}
+        checked.append(item)
+    return {**value, 'items': checked}
+
+
+def merged_agent_items_checked(value, results):
+    """After merging, an F item may only cover cases some batch already backed up as F."""
+    verified = {number for _, batch in results for item in batch.get('items') or []
+                if isinstance(item, dict) and item.get('category') == 'F' for number in item.get('cases') or []}
+    checked = []
+    for item in value.get('items') or []:
+        if isinstance(item, dict) and item.get('category') == 'F' and not set(item.get('cases') or []) <= verified:
+            item = {**item, 'category': 'unknown'}
+        checked.append(item)
+    return {**value, 'items': checked}
+
+
 # Wording of an assessment, and concrete values that must not be copied from a single case into the package.
 ASSESSMENT = ('评测', '用例', '标准答案', '判分')
 CONCRETE = re.compile(r'\d{4,}|\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2})?|[A-Za-z]{1,6}-?\d{4,}')
@@ -387,9 +433,10 @@ def flat(text, limit):
 def row(number, item):
     """One table row of an entry; carried rows of earlier runs are written the same way under a new number."""
     cited = [*map(str, item['cases']), *(f'建议 {n}' for n in item.get('suggestions') or [])]
+    iid = item.get('item_id') or '—'
     return (f"| {number} | {'、'.join(cited) or '—'} | {CATEGORIES.get(item['category'], item['category'])} | "
             f"{item['evidence'].replace('|', chr(92) + '|')} | {item['suggestion'].replace('|', chr(92) + '|')} | "
-            f"{'、'.join(item.get('targets') or []) or '—'} |")
+            f"{'、'.join(item.get('targets') or []) or '—'} | {iid} |")
 
 
 def table_rows(run, value, analysed, known):
@@ -401,11 +448,19 @@ def table_rows(run, value, analysed, known):
     cases = {number: {'question': case.get('question'), 'reference': case.get('reference'), 'reason': outcome(case)[1]}
              for number, case in enumerate(run['cases'], 1)}
     rows = []
-    for item in valid_items(value, numbers, proposals)[:MAX_ITEMS]:
+    case_id_map = {number: case.get('case_id') or str(number) for number, case in enumerate(run['cases'], 1)}
+    for idx, item in enumerate(valid_items(value, numbers, proposals)[:MAX_ITEMS]):
         review = overfit(item, cases)
-        rows.append({'cases': item['cases'], 'suggestions': item['suggestions'], 'category': item['category'],
+        sugg_clean = flat(item.get('suggestion'), 600)
+        iid = 'it_' + digest([run.get('id', ''), idx, item['category'], item['cases'], sugg_clean])[:16]
+        rows.append({'item_id': iid,
+                     'cases': item['cases'],
+                     'case_ids': [case_id_map[n] for n in item['cases'] if n in case_id_map],
+                     'suggestions': item['suggestions'],
+                     'category': item['category'],
                      'evidence': flat(item.get('evidence'), 400),
-                     'suggestion': (f'⚠ 需人工复核：{review}；' if review else '') + flat(item.get('suggestion'), 600),
+                     'suggestion': sugg_clean,
+                     'overfit_flags': [review] if review else [],
                      'targets': [path for path in (workspace_path(str(t), known) for t in (item.get('targets') or [])[:5])
                                  if path]})
     return rows
@@ -435,10 +490,17 @@ def document(run, stem, now, value, rows, analysed, model, traced=0, batches=1, 
                      + ('判分模型响应超时（思考时间过长），可点击“重新生成”重试，或换用响应更快的判分模型' if slow
                         else '生成失败，可点击“重新生成”重试'))
     lines += ['', '## 总体判断', '', flat(value.get('summary'), 1500) or '（无）', '',
-              '## 失分归因与修订建议', '', '| # | 用例 | 归因 | 依据 | 建议修订 | 落点 |', '|---|---|---|---|---|---|']
-    lines += [row(count, item) for count, item in enumerate(rows, 1)]
+              '## 失分归因与修订建议', '', '| # | 用例 | 归因 | 依据 | 建议修订 | 落点 | 建议编号 |', '|---|---|---|---|---|---|---|']
+    package_rows = [item for item in rows if item['category'] != 'F']
+    agent_rows = [item for item in rows if item['category'] == 'F']
+    lines += [row(count, item) for count, item in enumerate(package_rows, 1)]
     if not rows:
         raise Failure('suggestions_protocol', '判分模型未返回有效的优化建议', 422, 'suggestions')
+    if agent_rows:
+        # A list, not table rows: these are not modeling's to fix and must not count as package suggestions.
+        lines += ['', '## 智能体执行问题（交消费侧，不改知识包）', '']
+        lines += [f"- 用例 {'、'.join(map(str, item['cases'])) or '—'}：{item['evidence']} 建议：{item['suggestion']}"
+                  for item in agent_rows]
     lines += ['', '## 说明', '']
     lines += [f"- {flat(note, 300)}" for note in (value.get('notes') or [])[:10] if isinstance(note, str) and note.strip()]
     lines += ['- 用例编号对应评测报告「逐用例明细」中的序号' + ('，“建议 n”对应「用户建议」中的序号。' if feedback else '。'),
@@ -446,6 +508,20 @@ def document(run, stem, now, value, rows, analysed, model, traced=0, batches=1, 
               '- 落点为建模工作区路径，由知识包路径换算（objects/ → ontology/object/ 等）；标“新建”的文件当前包内不存在，属于结构性缺口，建议先走对应提取命令。',
               '- 修订须遵守泛化红线：只写普适业务知识，不得照抄用例问题或标准答案。', '']
     return '\n'.join(lines)
+
+
+def skipped_comparison_arm(run, stem, now, summary):
+    """Rendered for internal comparison / gate / pattern / A/A arms that intentionally skip LLM suggestions."""
+    return '\n'.join([
+        f"# 评测优化建议 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}",
+        '',
+        f"> 依据评测报告：reports/{stem}.md（轮次 {run['id']}）",
+        '',
+        f"本轮属于对比评测/门禁/模式验证或标定子轮次（通过 {summary['pass']} 条、部分 {summary['partial']} 条、"
+        f"失败 {summary['fail']} 条、待人工判定 {summary['manual']} 条），系统默认不单独调用模型生成优化建议。",
+        '如需生成归因建议并聚合成失败模式，请使用普通数据评测轮次或查看对比评测结论。',
+        '',
+    ])
 
 
 def passed(run, stem, now, summary):
@@ -516,8 +592,10 @@ class Suggestions:
         deadline = self.clock() + GENERATION_SECONDS
         report = progress or (lambda value: None)
         cases = failed_cases(run)
-        current = self.judge.settings.effective(owner)
-        profile = self.judge.profile(current)
+        default_on = hasattr(self.judge.settings, 'default_enabled') and self.judge.settings.default_enabled()
+        current = self.judge.settings.effective(None if default_on else owner)
+        profile = dict(self.judge.profile(current))
+        profile['rubric_digest'] = digest([SYSTEM, SYSTEM_FEEDBACK, MERGE_SYSTEM])
         if not token:
             raise Failure('login_required', '生成优化建议需要读取知识包，请重新登录后点击“重新生成”', 401, 'suggestions')
         try:
@@ -584,7 +662,7 @@ class Suggestions:
                 errors.append(exc)
                 slow = slow or timed_out
                 continue
-            results.append((set(numbers), value))
+            results.append((set(numbers), agent_items_checked(value, payload)))
             sent.update((entry['number'], item) for entry, item in batch)
         if not results:
             if any(error.context_overflow for error in errors):
@@ -597,6 +675,7 @@ class Suggestions:
             report({'batch': len(results), 'batches': len(results), 'merging': True})
             value = self.merge(current, profile, results, limit, MAX_REQUESTS - requests,
                                min(TIMEOUT, deadline - self.clock()))
+            value = merged_agent_items_checked(value, results)
         else:
             value = results[0][1]
         traced = sum(1 for item in sent.values() if item.get('tool_calls'))

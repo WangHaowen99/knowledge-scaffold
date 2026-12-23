@@ -1,11 +1,25 @@
 import {
-  Button, Check, Icon, Modal, Note, Radio, cx,
+  Area, Button, Check, Icon, Modal, Note, Radio, cx,
 } from '../../ui/index.jsx';
 import {
   confirmsPrompt, earlierChangesNote, feedbackNote, graphPrompt, isFeedback, iteration, nextVersion, version,
 } from './flywheelModel.js';
 
 function optimizeContent(run, state) {
+  if (run.kind === 'pattern') {
+    return {
+      title: '确认生成该失败模式的候选改动？',
+      label: '确认生成候选',
+      body: (
+        <>
+          <p>
+            为失败模式「<b>{run.pattern?.name || run.pattern_id}</b>」导入材料包（仅训练组），让建模助手执行单点修订并发布评测快照提交验证。
+          </p>
+          <p className="muted">候选快照发出后，项目工作区会立即恢复至基础版本，不会改动当前正式版本关联。</p>
+        </>
+      ),
+    };
+  }
   const count = run.suggestions?.count;
   const feedback = isFeedback(run);
   const note = feedbackNote(run, state);
@@ -109,7 +123,94 @@ function rollbackContent(run, state, confirm, onChange) {
   };
 }
 
+function enablePublishContent(run, state, confirm, onChange) {
+  const autoAdopt = Boolean(confirm.autoAdopt);
+  return {
+    title: '开启「自动化确认发布与发起评测」与后台授权？',
+    label: '确认开启并授权',
+    body: (
+      <>
+        <p>
+          开启后，后台会代表你提交候选、发起包层发布门禁，并在门禁通过时按原样发布正式版本（对比评测路径下会自动发布并对比评测新版本）。
+        </p>
+        <p className="muted">
+          门禁结论为「需人工确认」或「拒绝」时，一律等待你本人登录审批，后台不会自动放行。
+        </p>
+        <div className={cx('fw-option', autoAdopt && 'on')}>
+          <Check on={autoAdopt} onChange={(on) => onChange({ autoAdopt: on })}
+            label={<b>允许自动采纳推荐的候选</b>} />
+          <div className="xs muted fw-option-sub">
+            勾选后，向评测服务登记委托时会附带自动采纳范围（auto_adopt）；候选验证通过且评测建议采纳时，后台代你采纳并进入发布队列。取消勾选将立即撤销该范围并重新登记。
+          </div>
+        </div>
+      </>
+    ),
+  };
+}
+
+function candidateDecisionContent(decision) {
+  return (run, state, confirm, onChange) => ({
+    title: decision === 'adopt' ? '确认采纳该候选？' : '确认拒绝该候选？',
+    label: decision === 'adopt' ? '确认采纳' : '确认拒绝',
+    danger: decision === 'reject',
+    body: (
+      <>
+        <p>
+          {decision === 'adopt'
+            ? `采纳模式「${run.pattern?.name || run.pattern_id}」的候选后，该候选将进入待发布队列等待包层发布门禁。`
+            : `拒绝模式「${run.pattern?.name || run.pattern_id}」的候选后，该候选不会进入发布队列，经验由评测侧记录。`}
+        </p>
+        <Area rows={3} maxLength={500} value={confirm.reason || ''} placeholder="可选：填写采纳或拒绝理由"
+          onChange={(e) => onChange({ reason: e.target.value })} />
+      </>
+    ),
+  });
+}
+
+function gateDecisionContent(decision) {
+  const titles = {
+    approve: ['批准包层发布门禁？', '确认批准并发布', false],
+    reject: ['驳回包层发布门禁？', '确认驳回', true],
+    override: ['人工放行被拒的发布门禁？', '确认人工放行并发布', true],
+  };
+  const [title, label, danger] = titles[decision];
+  return (run, state, confirm, onChange) => {
+    const reason = confirm.reason || '';
+    return {
+      title,
+      label,
+      danger,
+      blocked: !reason.trim(),
+      body: (
+        <>
+          {decision === 'override' ? (
+            <Note tone="amber">人工放行将把该版本标记为「人工放行」并写入 Hub 质量证据；只能由本人登录执行。</Note>
+          ) : null}
+          <p className="mt8">
+            {decision === 'reject'
+              ? `驳回 ${run.id} 的合并发布门禁后，本批候选将退回，不发布正式版本。`
+              : `提交审批决定后，将以与门禁快照逐文件一致的合并内容发布正式版本。`}
+          </p>
+          <Area rows={3} maxLength={500} value={reason} placeholder="必填：请输入审批理由"
+            onChange={(e) => onChange({ reason: e.target.value })} />
+        </>
+      ),
+    };
+  };
+}
+
 const CONTENT = {
+  'enable-publish': enablePublishContent,
+  'adopt-candidate': candidateDecisionContent('adopt'),
+  'reject-candidate': candidateDecisionContent('reject'),
+  'gate-approve': gateDecisionContent('approve'),
+  'gate-reject': gateDecisionContent('reject'),
+  'gate-override': gateDecisionContent('override'),
+  'release-gate': (run) => ({
+    title: '确认发布已通过门禁的正式版本？',
+    label: '确认发布正式版本',
+    body: <p>将按 {run.id} 通过发布门禁的同一份合并内容发布正式版本，并将补丁合入项目工作区。</p>,
+  }),
   optimize: optimizeContent,
   publish: publishContent,
   retry: retryContent,
@@ -148,7 +249,7 @@ const CONTENT = {
 // confirm: { kind, run, scope, replaceGraph }；内容按最新同步的运行显示，确认失败后能看到新的提示
 export default function FlywheelConfirm({ confirm, state, busy, onChange, onAccept, onCancel }) {
   if (!confirm) return null;
-  const run = state?.runs?.find((item) => item.id === confirm.run.id) || confirm.run;
+  const run = confirm.run ? (state?.runs?.find((item) => item.id === confirm.run.id) || confirm.run) : null;
   const content = CONTENT[confirm.kind](run, state, confirm, onChange);
   return (
     <Modal open w={520} icon={content.danger ? 'undo' : 'info'} danger={content.danger} title={content.title} onClose={onCancel}

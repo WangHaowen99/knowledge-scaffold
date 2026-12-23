@@ -33,6 +33,28 @@ class SettingsBody(BaseModel):
     publish: bool | None = None
     max_rounds: int | None = None
     delegation_days: int | None = None
+    auto_adopt: bool | None = None
+    release_batch: Literal["each", "batch"] | None = None
+    release_batch_size: int | None = None
+    release_batch_hours: int | None = None
+    max_candidates_per_day: int | None = None
+
+
+class CandidateDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["adopt", "reject"]
+    reason: str = Field(default="", max_length=500)
+
+
+class GateDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "reject", "override"]
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class ReleaseBatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_ids: list[str] = Field(min_length=1, max_length=4)
 
 
 class EvaluateBody(BaseModel):
@@ -159,3 +181,27 @@ async def stop(project_id: str, request: Request, run_id: str = RUN_ID):
 async def rollback(project_id: str, body: RollbackBody, request: Request, run_id: str = RUN_ID):
     """FW-14 回退到执行前内容（工作区或 Hub）。"""
     return await _run(project_id, request, service.rollback, run_id, body.scope)
+
+
+@router.post("/runs/{run_id}/candidate-decision")
+async def candidate_decision(project_id: str, body: CandidateDecisionBody, request: Request, run_id: str = RUN_ID):
+    """FW-15 采纳或拒绝已验证的候选（M-07）。"""
+    return await _run(project_id, request, service.decide_candidate, run_id, body.decision, body.reason)
+
+
+@router.post("/runs/{run_id}/gate-decision")
+async def gate_decision(project_id: str, body: GateDecisionBody, request: Request, run_id: str = RUN_ID):
+    """FW-16 人工审批发布门禁（approve / reject / override，M-07）。"""
+    return await _run(project_id, request, service.decide_release_gate, run_id, body.decision, body.reason)
+
+
+@router.post("/runs/{run_id}/release")
+async def release_gate_publish(project_id: str, request: Request, run_id: str = RUN_ID):
+    """FW-17 确认发布已通过发布门禁的正式版本（M-07）。"""
+    return await _run(project_id, request, service.confirm_release_gate_release, run_id)
+
+
+@router.post("/release-batch")
+async def release_batch(project_id: str, body: ReleaseBatchBody, request: Request):
+    """FW-18 手动合并已采纳候选并提交包层发布门禁（M-07）。"""
+    return await _run(project_id, request, service.start_release_batch, body.run_ids)
