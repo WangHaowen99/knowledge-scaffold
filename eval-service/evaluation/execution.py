@@ -204,10 +204,10 @@ class Judge:
                                          answer_truncated, evidence, execution_only)
         except Failure as exc:
             if exc.code != 'judge_protocol':
-                raise
+                raise exc
             if protocol_retry_budget is not None:
                 if not protocol_retry_budget['remaining']:
-                    raise
+                    raise exc
                 protocol_retry_budget['remaining'] -= 1
             first_failure = exc.details
         retry_system = system.replace('用 submit_verdict 提交', '用 JSON 对象提交')
@@ -223,7 +223,7 @@ class Judge:
         except Failure as exc:
             if first_failure:
                 exc.details = {**(exc.details or {}), 'first_failure': first_failure}
-            raise
+            raise exc
 
     def _request_verdict(self, current, request, reference, revised, check_admission, answer_truncated, evidence,
                          execution_only, *, direct_json=False):
@@ -231,7 +231,7 @@ class Judge:
             response = self.http.json('POST', current['url'], '/chat/completions', token=current['key'], json=request)
         except Failure as exc:
             if exc.code != 'invalid_response':
-                raise
+                raise exc
             raise self.protocol_error('invalid_response_json', '判分接口响应无法解析为 JSON') from exc
         try:
             return self._parse_verdict(response, reference, revised, check_admission, answer_truncated, evidence,
@@ -243,7 +243,7 @@ class Judge:
                     finish_reason = choices[0].get('finish_reason')
                     if finish_reason in ('length', 'stop', 'tool_calls', 'content_filter'):
                         exc.details['finish_reason'] = finish_reason
-            raise
+            raise exc
 
     @staticmethod
     def protocol_error(kind, reason, **details):
@@ -331,23 +331,26 @@ class Judge:
             if separator and closing.strip(' \t\r') == '```':
                 arguments = content
         try:
-            for repaired in range(MAX_JUDGE_TRAILING_COMMAS + 1):
+            repaired = 0
+            while True:
                 try:
                     value = json.loads(arguments)
                 except json.JSONDecodeError as exc:
                     if repaired == MAX_JUDGE_TRAILING_COMMAS or arguments[exc.pos:exc.pos + 1] not in ('}', ']'):
-                        raise
+                        raise exc
                     before = arguments[:exc.pos].rstrip(whitespace)
                     if not before.endswith(','):
-                        raise
+                        raise exc
                     # Only remove a comma following a value at the parser's error position.
                     comma = len(before) - 1
                     if before[:comma].rstrip(whitespace)[-1:] in ('', '{', '[', ','):
-                        raise
+                        raise exc
                     arguments = arguments[:comma] + arguments[comma + 1:]
+                    repaired += 1
                 else:
-                    # Some providers serialize the complete JSON object as a string again.
-                    return json.loads(value) if isinstance(value, str) else value
+                    break
+            # Some providers serialize the complete JSON object as a string again.
+            return json.loads(value) if isinstance(value, str) else value
         except json.JSONDecodeError as exc:
             raise cls.protocol_error('invalid_json', '判分 JSON 无法解析', field=field, position=exc.pos) from exc
         except (ValueError, RecursionError) as exc:
