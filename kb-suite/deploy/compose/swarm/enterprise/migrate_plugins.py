@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from html.parser import HTMLParser
 import logging
 import os
@@ -44,6 +45,19 @@ def validate_plugin(plugin: Path) -> None:
             raise ValueError(f"kb-manager frontend asset missing or invalid: {name}")
 
 
+def plugin_digest(directory: Path) -> bytes:
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("plugin files must not be symbolic links")
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.digest()
+
+
 def migrate(source: Path, profile: Path) -> None:
     plugin = source.resolve(strict=True) / "kb-manager"
     validate_plugin(plugin)
@@ -55,11 +69,15 @@ def migrate(source: Path, profile: Path) -> None:
         target = profile / name
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise ValueError("plugin target must be a regular directory")
+    installed = profile / "kb-manager"
+    if installed.exists() and not (profile / "da-analyst").exists() and plugin_digest(installed) == plugin_digest(plugin):
+        return
     stage = Path(tempfile.mkdtemp(prefix=".plugin-stage-", dir=profile.parent))
     backup = None
     moved = []
     try:
         shutil.copytree(plugin, stage / "kb-manager")
+        validate_plugin(stage / "kb-manager")
         backup = Path(tempfile.mkdtemp(prefix=".retired-plugin-code-", dir=profile.parent))
         for name in ("kb-manager", "da-analyst"):
             target = profile / name

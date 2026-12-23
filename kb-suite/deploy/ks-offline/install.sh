@@ -14,6 +14,7 @@ export PYTHON=${PYTHON:-python3}
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3,11,4))' || fail 'Requires Python 3.11.4+.'
 [[ $(docker info --format '{{.OSType}}/{{.Architecture}}') =~ ^linux/(amd64|x86_64)$ ]] || fail 'Requires a local linux/amd64 Docker daemon.'
 docker compose version >/dev/null 2>&1 || docker-compose version >/dev/null 2>&1 || fail 'Docker Compose v2+ required.'
+openssl version >/dev/null 2>&1 || fail 'OpenSSL is required for the desktop HTTPS gateway.'
 [[ -r $archive ]] || fail 'Missing workswarm-amd64.tar.'
 echo 'Checking WorkSwarm archive ...'
 actual=$(sha256sum < "$archive")
@@ -41,6 +42,8 @@ fi
 export KBS_PROJECT="$project-kb" KBS_ENTERPRISE_PROJECT="$project"
 export KBS_AUTH_MODE=local KBS_KNOWLEDGE_AUTHZ=on KBS_KNOWLEDGE_BACKENDS=dap KBS_PRIVATE_SKILLHUB=on
 export KBS_EDITION=enterprise DOCKER_DEFAULT_PLATFORM=linux/amd64
+[[ ${ENTERPRISE_TLS_MODE:-auto} == auto ]] || fail 'This bundle requires ENTERPRISE_TLS_MODE=auto.'
+export ENTERPRISE_TLS_MODE=auto
 export KBS_START_TIMEOUT=${KBS_START_TIMEOUT:-1200}
 export COMPOSE_DISABLE_ENV_FILE=1
 cd "$root/runtime"
