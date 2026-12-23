@@ -175,7 +175,7 @@ export default function KbTree(props: TreeProps) {
         <span className="sidebar-title">知识库</span>
         <span className="sidebar-actions">
           {props.onParsers && (
-            <button className="icon-btn sidebar-icon" title="解析组件：MinerU、语音转写、视频理解（对所有知识后端生效）" aria-label="解析组件设置" onClick={props.onParsers}>
+            <button className="icon-btn sidebar-icon" title="解析组件：MinerU、语音转写、视频理解（仅对本人上传生效）" aria-label="解析组件设置" onClick={props.onParsers}>
               <SlidersHorizontal size={16} />
             </button>
           )}

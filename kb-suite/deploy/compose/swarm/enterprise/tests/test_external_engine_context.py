@@ -73,6 +73,9 @@ class ExternalEngineContext(unittest.TestCase):
                  "model_client_config": {"model_name": "synthetic-pro", "api_key": SECRET}},
             ]},
         }
+        connectors = {entry["name"]: entry for entry in settings["mcp"]["servers"]}
+        context = enterprise._MCP_ENTRIES.set(connectors)
+        self.addCleanup(enterprise._MCP_ENTRIES.reset, context)
         self.token = enterprise._SETTINGS.set(settings)
         packages = {"demo-plugin": self.plugin}
 

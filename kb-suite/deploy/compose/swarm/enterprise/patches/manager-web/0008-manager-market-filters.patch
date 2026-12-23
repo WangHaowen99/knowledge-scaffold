@@ -1,0 +1,182 @@
+diff --git a/applications/manager/manager_web/src/components/TableColumnFilter.tsx b/applications/manager/manager_web/src/components/TableColumnFilter.tsx
+index c66099d..fec1c9e 100644
+--- a/applications/manager/manager_web/src/components/TableColumnFilter.tsx
++++ b/applications/manager/manager_web/src/components/TableColumnFilter.tsx
+@@ -10,5 +10,7 @@ type TableColumnFilterProps = {
+   label: string;
+   value: string;
+-  options: ColumnFilterOption[];
++  options?: ColumnFilterOption[];
++  placeholder?: string;
++  alignEnd?: boolean;
+   onChange: (value: string) => void;
+   /** 仅展示筛选图标，不展示 label 文本（仍用于 aria-label） */
+@@ -21,4 +23,6 @@ export function TableColumnFilter({
+   options,
+   onChange,
++  placeholder,
++  alignEnd,
+   iconOnly = false,
+ }: TableColumnFilterProps) {
+@@ -30,5 +34,10 @@ export function TableColumnFilter({
+ 
+   return (
+-    <div className="th-filter" ref={hostRef}>
++    <div className="th-filter" ref={hostRef} onKeyDown={event => {
++      if (event.key === 'Escape' && open) {
++        setOpen(false);
++        hostRef.current?.querySelector('button')?.focus();
++      }
++    }}>
+       {!iconOnly && <span className="th-filter__label">{label}</span>}
+       <button
+@@ -48,6 +57,12 @@ export function TableColumnFilter({
+       </button>
+       {open && (
+-        <div className="th-filter__menu dropdown-menu-surface" role="menu">
+-          {options.map((opt) => (
++        <div className="th-filter__menu dropdown-menu-surface" role={options ? 'menu' : 'search'}
++          style={alignEnd ? { left: 'auto', right: 0 } : undefined}>
++          {!options && <div className="w-56 p-2">
++            <input autoFocus type="search" className="input w-full" maxLength={128} aria-label={label}
++              placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)}
++              onKeyDown={event => { if (event.key === 'Enter') setOpen(false); }} />
++          </div>}
++          {options?.map((opt) => (
+             <button
+               key={opt.value || '__all__'}
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index 1c3b65e..d478983 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -2537,4 +2537,7 @@
+   "enterpriseMarket": {
+     "preset": "Enterprise preset",
++    "private": "Private",
++    "clearAll": "Clear filters",
++    "matchCount": "{{count}} versions",
+     "allValues": "All",
+     "searchColumn": "Search {{title}}",
+@@ -2591,4 +2594,5 @@
+     "confirmApprove": "Confirm approval",
+     "confirmReject": "Confirm rejection",
++    "privateApproveHint": "Approval keeps this version private. It will not appear in the public catalog.",
+     "approveHint": "Approving this version lists it in the enterprise marketplace.",
+     "otherReviewer": "Another administrator must review your submission.",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 8519e22..7802d7f 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -2538,4 +2538,7 @@
+   "enterpriseMarket": {
+     "preset": "企业预置",
++    "private": "私有",
++    "clearAll": "清空筛选",
++    "matchCount": "共 {{count}} 个版本",
+     "allValues": "全部",
+     "searchColumn": "搜索{{title}}",
+@@ -2592,4 +2595,5 @@
+     "confirmApprove": "确认通过",
+     "confirmReject": "确认驳回",
++    "privateApproveHint": "审核通过后，此版本仍为私有，不会公开上架。",
+     "approveHint": "通过后，该版本将上架企业广场。",
+     "otherReviewer": "本人投稿，请其他管理员审核",
+diff --git a/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx b/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx
+index 6d86b5f..8a31d59 100644
+--- a/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx
++++ b/applications/manager/manager_web/src/pages/approval/ApprovalPage.tsx
+@@ -82,5 +82,5 @@ export function ApprovalPage() {
+       business_type: 'market_submission',
+       order_num: 'HUB-' + item.version_id,
+-      title: `${item.display_name || item.name} · ${item.version}`,
++      title: `${item.visibility === 'private' ? '[' + t('enterpriseMarket.private') + '] ' : ''}${item.display_name || item.name} · ${item.version}`,
+       reason: `${t('enterpriseMarket.types.' + item.plugin_type)} · ${item.name}`,
+       applicant_id: item.publisher || '—',
+diff --git a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+index 4db5793..3a16b6d 100644
+--- a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
++++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+@@ -3,4 +3,5 @@ import { useTranslation } from 'react-i18next';
+ import { ConfirmDialog } from '../../components/ConfirmDialog';
+ import { Modal } from '../../components/Modal';
++import { TableColumnFilter } from '../../components/TableColumnFilter';
+ import { toast } from '../../stores/uiStore';
+ import { enterpriseMarket, ExpertPackageTemplateApi } from '../../services/api';
+@@ -20,4 +21,5 @@ type Asset = {
+   moderation_status?: string;
+   publisher?: string;
++  visibility?: 'public' | 'private';
+   official?: boolean;
+   preset?: boolean;
+@@ -139,5 +141,5 @@ export function SubmissionActions({ item, reload }: { item: Asset; reload: () =>
+       </>}>
+       <p className="break-all text-sm">{item.display_name} · {item.name} · {item.version}</p>
+-      {action === 'approve' ? <p className="mt-3 text-sm">{t('enterpriseMarket.approveHint')}</p> : (
++      {action === 'approve' ? <p className="mt-3 text-sm">{t(item.visibility === 'private' ? 'enterpriseMarket.privateApproveHint' : 'enterpriseMarket.approveHint')}</p> : (
+         <label className="mt-3 block">
+           <span className="field-label">{t('enterpriseMarket.rejectReason')}</span>
+@@ -193,5 +195,5 @@ export function EnterpriseMarket() {
+   }
+   const filtered = Object.values(filter).some(Boolean);
+-  const filterLabel = filter.review ? t('enterpriseMarket.pendingReview') : t('enterpriseMarket.columnMatches');
++  const applied = fields.filter(field => filter[field.key]?.trim());
+ 
+   async function openHub() {
+@@ -315,7 +317,19 @@ export function EnterpriseMarket() {
+           {card('pending', t('enterpriseMarket.pendingReview'), overview?.pending, { review: 'pending' })}
+         </div>
+-        {filtered && !loading && overview && <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="enterprise-market-filter">
+-          <span>{t('enterpriseMarket.filtered', { name: filterLabel, count: overview.total })}</span>
+-          <button type="button" className="btn sm" onClick={() => choose({})}>{t('enterpriseMarket.filterReset')}</button>
++        {filtered && <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="enterprise-market-filter">
++          {filter.review && <button className="tag" onClick={() => choose({ review: 'pending' })}>
++            {t('enterpriseMarket.pendingReview')} ×
++          </button>}
++          {applied.map(({ key, title, options }) => {
++            const label = options?.find(([value]) => value === filter[key])?.[1] ?? filter[key];
++            return <button type="button" key={key} className="tag inline-flex items-center gap-1 text-accent"
++              aria-label={t('enterpriseMarket.filterClear', { name: title })} onClick={() => setColumn(key, '')}>
++              <span className="max-w-56 truncate">{title}: {label}</span><span aria-hidden>×</span>
++            </button>;
++          })}
++          <button type="button" className="text-xs text-accent hover:underline" onClick={() => choose({})}>{t('enterpriseMarket.clearAll')}</button>
++          <span className="ml-auto text-xs text-muted" aria-live="polite">
++            {!loading && overview && t('enterpriseMarket.matchCount', { count: overview.total })}
++          </span>
+         </div>}
+       </section>
+@@ -342,21 +356,13 @@ export function EnterpriseMarket() {
+       <div className="card overflow-x-auto !p-0">
+         <table className="table w-full"><thead>
+-          <tr>{fields.map(({ key, title }) => <th key={key}>{title}</th>)}</tr>
+-          <tr>{fields.map(({ key, title, options }) => <th key={key} className="!pt-0">
+-            {options ? (
+-              <select aria-label={title} className="select w-full min-w-[7rem]" value={filter[key] ?? ''}
+-                onChange={event => setColumn(key, event.target.value)}>
+-                <option value="">{t('enterpriseMarket.allValues')}</option>
+-                {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+-              </select>
+-            ) : (
+-              <input type="search" aria-label={title} placeholder={t('enterpriseMarket.searchColumn', { title })}
+-                className="input w-full min-w-[7rem]" value={filter[key] ?? ''} maxLength={128}
+-                onChange={event => setColumn(key, event.target.value)} />
+-            )}
++          <tr>{fields.map(({ key, title, options }) => <th key={key} scope="col">
++            <TableColumnFilter label={title} value={filter[key] ?? ''} alignEnd={key === 'action' || key === 'status'}
++              placeholder={t('enterpriseMarket.searchColumn', { title })} onChange={value => setColumn(key, value)}
++              options={options && [{ value: '', label: t('enterpriseMarket.allValues') },
++                ...options.map(([value, label]) => ({ value, label }))]} />
+           </th>)}</tr>
+         </thead>
+           <tbody>{items.map(item => <tr key={item.version_id}>
+-            <td>{item.display_name} {item.preset && <span className="tag">{t('enterpriseMarket.preset')}</span>}
++            <td>{item.display_name} {item.visibility === 'private' && <span className="tag">{t('enterpriseMarket.private')}</span>} {item.preset && <span className="tag">{t('enterpriseMarket.preset')}</span>}
+               <div className="text-xs text-muted">{item.configuration ? t('enterpriseMarket.presetConfig') : item.name}</div>
+               {['agent-template', 'agent-group'].includes(item.plugin_type) && <button type="button"
+@@ -371,5 +377,5 @@ export function EnterpriseMarket() {
+             <td>{review(item.moderation_status)}</td>
+             <td>{item.configuration ? t(item.hidden ? 'enterpriseMarket.presetStatus' : 'enterpriseMarket.presetActive') : status(item.publish_result)}</td>
+-            <td>{item.hidden
++            <td>{item.visibility === 'private' ? '—' : item.hidden
+               ? <button className="btn sm" disabled={busy} onClick={() => void restore(item)}>{t('enterpriseMarket.restore')}</button>
+               : <button className="btn sm danger" disabled={busy} onClick={() => setRemoving(item)}>{t('enterpriseMarket.offline')}</button>}</td>

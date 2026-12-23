@@ -208,6 +208,14 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.deleted.assert_called_once_with('example-session')
         self.assertEqual(self.session.call_count, 2)
 
+    async def test_card_opens_author_detail_with_member_identity(self):
+        page = await self.submit(self.publish, self.member_origin, asset_id='example-asset')
+        ticket = re.search(r'name="ticket" value="([^"]+)"', page.text)[1]
+        result = await self.submit(self.enter, self.member_origin, ticket=ticket)
+        self.assertEqual(result.headers['location'], '/profile/plugins/example-asset')
+        self.assertEqual(self.session.call_args.kwargs['user_id'], 'example-member')
+        self.assertEqual((await self.submit(self.publish, self.member_origin, asset_id='../other')).status_code, 400)
+
     async def test_admin_using_user_web_keeps_their_role_and_opens_publish(self):
         self.user.return_value = self.admin
         page = await self.submit(self.publish, self.member_origin)

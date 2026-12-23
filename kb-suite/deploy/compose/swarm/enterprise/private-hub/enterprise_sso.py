@@ -17,6 +17,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -164,13 +165,16 @@ def manager_entry(actor=Depends(administrator)):
 
 
 @router.post('/api/v1/enterprise-sso/publish')
-async def publish_entry(request: Request):
+async def publish_entry(request: Request, asset_id: str = Form('')):
     if not user_origin or request.headers.get('origin') != user_origin:
         return _page(403, '无法打开投稿页面', '请从 WorkSwarm 用户端发起投稿。')
     try:
         user = await manager_identity(request.headers.get('authorization', ''))
         reviewer = user.get('manager_access') is True and user.get('is_platform_admin') is True
-        ticket = _ticket(user_origin, user['user_id'], reviewer, '/profile/publish')
+        if asset_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', asset_id):
+            return _page(400, '无法打开资源', '无效的资源标识。')
+        target = f'/profile/plugins/{asset_id}' if asset_id else '/profile/publish'
+        ticket = _ticket(user_origin, user['user_id'], reviewer, target)
     except IdentityError:
         return _page(403, '无法登录企业广场', '当前账号不能用于企业广场。')
     except HTTPException as error:

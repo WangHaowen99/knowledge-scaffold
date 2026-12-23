@@ -540,7 +540,7 @@ function Shell() {
         onSelectKb={goKb}
         onSelectFolder={goFolder}
         onCreate={onCreate}
-        onParsers={rpc.enterprise ? undefined : () => setParsersOpen(true)}
+        onParsers={() => setParsersOpen(true)}
         folderMenu={folderMenu}
         reveal={hitMap ? [...hitMap.counts.keys()] : ancestors(folder)}
         hits={hitMap}

@@ -29,13 +29,6 @@ class Port:
         return Item(self.catalog[asset_id])
 
 
-@pytest.fixture(autouse=True)
-def fresh_cache():
-    install_status._cache.clear()
-    yield
-    install_status._cache.clear()
-
-
 def card(asset_id, installed="1.0.0", source="hub"):
     return {"id": asset_id, "source": source, "installedVersion": installed}
 
@@ -52,11 +45,21 @@ def test_marks_updates_removed_assets_and_skips_local_or_unreachable():
     assert "mine" not in port.calls
 
 
-def test_lookups_are_cached_briefly():
-    port = Port({"newer": "1.2.0"})
-    for _ in range(2):
-        asyncio.run(install_status.annotate_installed("agent_template", [card("newer")], port=port))
-    assert port.calls == ["newer"]
+def test_refresh_reflects_new_version_and_removal_immediately():
+    port = Port({"expert": "1.0.0"})
+
+    def refresh():
+        item = card("expert")
+        asyncio.run(install_status.annotate_installed("agent_template", [item], port=port))
+        return item
+
+    assert refresh()["updateAvailable"] is False
+    port.catalog["expert"] = "1.2.0"
+    updated = refresh()
+    assert updated["latestVersion"] == "1.2.0" and updated["updateAvailable"] is True
+    del port.catalog["expert"]
+    removed = refresh()
+    assert removed["catalogStatus"] == "removed" and removed["updateAvailable"] is False
 
 
 @pytest.mark.parametrize("latest,installed,expected", [

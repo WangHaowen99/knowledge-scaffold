@@ -5,12 +5,13 @@ from io import BytesIO
 import os
 from pathlib import Path
 import re
+import shutil
 import tarfile
 import tempfile
 from urllib.parse import urlparse, urlsplit
 from urllib.request import urlopen
 
-from enterprise_cli import run
+from enterprise_cli import executable, run
 from pinned_sources import checked_members
 import releases
 
@@ -21,7 +22,8 @@ SHA256 = '5ee5f305bc67d7230a04c87d9dea90eaa0347592b20556ac71315c0279db3081'
 SERVICES = ('hub-init', 'hub-credentials', 'hub-mysql', 'hub-redis', 'hub-objects',
             'hub-backend', 'hub-edge', 'hub-frontend')
 VOLUMES = ('database', 'objects', 'signing', 'bundle', 'tls', 'trust')
-ADAPTER = ('combined.py', 'enterprise_market.py', 'enterprise_policy.py', 'enterprise_sso.py',
+ADAPTER = ('combined.py', 'enterprise_market.py', 'preset_catalog.py', 'enterprise_policy.py', 'enterprise_sso.py',
+           'gallery-presets.patch',
            'identity_extensions/workswarm/__init__.py', 'edge.conf')
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
 MAX_TAR_BYTES = 32 * 1024 * 1024
@@ -130,12 +132,14 @@ def stack(api, directory, project, port, origin, user_origin='', hub_origin='', 
     command = api.compose_command() + ['-p', project, '-f', str(HERE / 'stack.yaml')]
     hub = site(port, hub_origin, bind)
     listen = f"[{hub['bind']}]" if ':' in hub['bind'] else hub['bind']
+    gallery_patch = (HERE / 'gallery-presets.patch').read_bytes().replace(b'\r\n', b'\n')
+    gallery_tag = REVISION + '-' + hashlib.sha256(gallery_patch).hexdigest()[:12]
     settings = dict(os.environ, HUB_PORT=str(port), HUB_SOURCE=(directory / ('skillhub-' + REVISION)).as_posix(),
                     HUB_ORIGIN=hub['origin'], HUB_AUTHORITY=hub['authority'], HUB_BIND=listen,
                     HUB_COOKIE_SECURE='true' if hub['secure'] else 'auto',
                     HUB_MANAGER_ORIGIN=origin, HUB_USER_ORIGIN=user_origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
-                    HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
+                    HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + gallery_tag))
     index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
     if index:
         host = urlparse(index).hostname or ''
@@ -228,13 +232,32 @@ def prepare(api, directory, platform, port):
     api.LOG.info('Private SkillHub ready: %s (listening on %s:%s)', hub['origin'], hub['bind'], port)
 
 
+def build_gallery(command, env, directory):
+    git = str(executable('git.exe' if os.name == 'nt' else 'git'))
+    upstream = Path(env['HUB_SOURCE'])
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        context = Path(scratch)
+        (context / 'docker').mkdir()
+        recipe = 'docker/Dockerfile.skillhub-frontend'
+        shutil.copyfile(upstream / recipe, context / recipe)
+        shutil.copytree(upstream / 'frontend', context / 'frontend',
+                        ignore=shutil.ignore_patterns('node_modules', 'dist', '.env*', '.git'))
+        run(git, 'init', '--quiet', cwd=context)
+        run(git, '-c', 'core.autocrlf=false', 'apply', '--whitespace=error-all', '--',
+            str(HERE / 'gallery-presets.patch'), cwd=context)
+        run(*command, 'build', 'hub-frontend', env=dict(env, HUB_SOURCE=context.as_posix()))
+
+
 def start_online(api, directory, project, port, origin, user_origin, hub):
     source(directory)
     command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
     for role, image in (('hub-init', 'HUB_BACKEND_IMAGE'), ('hub-frontend', 'HUB_FRONTEND_IMAGE')):
         if run(api.docker_path(), 'image', 'inspect', '--format', '{{.Id}}', '--', env[image],
                capture=True, check=False).returncode:
-            run(*command, 'build', role, env=env)
+            if role == 'hub-frontend':
+                build_gallery(command, env, directory)
+            else:
+                run(*command, 'build', role, env=env)
     run(*command, 'up', '-d', '--no-build', '--wait', '--wait-timeout', str(api.start_timeout(True)), env=env)
 
 

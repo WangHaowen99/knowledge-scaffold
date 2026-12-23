@@ -14,7 +14,10 @@ x-market-client: &market-client
 services:
   manager:
     networks: [default, skillhub]
+    volumes:
+      - hub-presets:/catalog
     environment:
+      ENTERPRISE_PRESET_DIR: /catalog
       # The expert-package catalog client ignores SSL_CERT_FILE, so it reads the edge's
       # read-only listener inside the managed network. It lists metadata only and sends no credentials.
       TEAM_SKILLS_HUB_BASE_URL: http://skills.example.org:8080
@@ -35,6 +38,9 @@ networks:
     external: true
     name: ${KBS_HUB_PROJECT}_link
 volumes:
+  hub-presets:
+    external: true
+    name: ${KBS_HUB_PROJECT}_presets
   hub-trust:
     external: true
     name: ${KBS_HUB_PROJECT}_trust

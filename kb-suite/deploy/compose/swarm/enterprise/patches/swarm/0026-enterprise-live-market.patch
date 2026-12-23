@@ -1,0 +1,132 @@
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+index 17eba0b..6e620ad 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+@@ -964,9 +964,13 @@ class ManagementRequests:
+             if isinstance(exc, HubNotFoundError):
+                 kind = "agent_template" if method.value.startswith("agent_templates.") else "plugin"
++                if method in _AGENT_GROUP_PACKAGE_METHODS:
++                    kind = "agent_group"
+                 invalidate_hub_catalog(kind)
+                 error_payload["code"] = "HUB_ASSET_NOT_FOUND"
+             logger.warning("[extension_package_manager] request %s failed: %s", method, exc)
+             error_code = getattr(exc, "code", None)
+-            if method in _AGENT_GROUP_PACKAGE_METHODS and not isinstance(error_code, str):
++            if isinstance(exc, HubNotFoundError):
++                error_code = "HUB_ASSET_NOT_FOUND"
++            elif method in _AGENT_GROUP_PACKAGE_METHODS and not isinstance(error_code, str):
+                 error_code = "AGENT_GROUP_REQUEST_FAILED"
+             if isinstance(error_code, str) and error_code:
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+index 8dba2ce..c1e0a01 100644
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -2931,4 +2931,11 @@ def _finalize_equipment_list(
+ 
+ 
++def _plaza_items(cards: dict[str, dict], remote, source_filter, kind: str) -> dict[str, dict]:
++    if source_filter not in {"plaza", "builtin+hub"}:
++        return cards
++    available = {item.asset_id for item in remote if item.kind == kind and item.public_latest_version}
++    return {key: card for key, card in cards.items() if card.get("source") != "hub" or key in available}
++
++
+ async def _list_equipment_with_hub(
+     kind: str,
+@@ -2986,5 +2993,6 @@ async def _list_equipment_with_hub(
+     hub_total = 0
+     if (
+-        not query
++        source_filter not in {"plaza", "builtin+hub"}
++        and not query
+         and isinstance(params, dict)
+         and params.get("cache_mode") == "prefer_cache"
+@@ -3023,5 +3031,5 @@ async def _list_equipment_with_hub(
+             return _finalize_equipment_list(
+                 _apply_list_source_filter(
+-                    list(cards_by_id.values()), params, package_kind=kind
++                    list(_plaza_items(cards_by_id, [], source_filter, hub_asset_kind).values()), params, package_kind=kind
+                 ),
+                 params,
+@@ -3035,4 +3043,6 @@ async def _list_equipment_with_hub(
+             if hub_asset_matches_visible_query(item, query)
+         ]
++    remote_items = [item for item in remote_items if item.public_latest_version]
++    cards_by_id = _plaza_items(cards_by_id, remote_items, source_filter, hub_asset_kind)
+     hub_icons: dict[str, str] = {}
+     for item in remote_items:
+@@ -3219,5 +3229,6 @@ async def list_agent_groups_with_hub(
+     cache_state = None
+     if (
+-        not query
++        source_filter not in {"plaza", "builtin+hub"}
++        and not query
+         and isinstance(params, dict)
+         and params.get("cache_mode") == "prefer_cache"
+@@ -3246,4 +3257,6 @@ async def list_agent_groups_with_hub(
+             item for item in remote if hub_asset_matches_visible_query(item, query)
+         ]
++    remote = [item for item in remote if item.public_latest_version]
++    by_id = _plaza_items(by_id, remote, source_filter, "agent_group")
+     for item in remote:
+         if item.kind != "agent_group":
+@@ -4136,4 +4149,13 @@ async def prepare_hub_equipment(
+ 
+ 
++async def _require_listed_copy(record, hub_port: HubAssetPort | None) -> None:
++    from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
++    from jiuwenswarm.server.runtime.marketplace.install_status import _latest_public_version
++
++    port = hub_port or create_package_hub_port(record.kind)
++    if not await _latest_public_version(port, record.kind, record.asset_id):
++        raise HubNotFoundError("资源已下线或不存在")
++
++
+ async def install_equipment_from_hub_gated(
+     kind: str,
+@@ -4176,4 +4198,6 @@ async def install_equipment_from_hub_gated(
+             downloader=downloader,
+         )
++    elif record is not None:
++        await _require_listed_copy(record, hub_port)
+     ok, payload = install_equipment_gated(kind, {"id": runtime_package_id})
+     record = state_store.get(requested_id) or state_store.get_by_package_id(
+@@ -6155,4 +6179,6 @@ async def install_agent_group_with_hub(
+     record = store.get(requested_id) or store.get_by_package_id(requested_id)
+     package_id = record.package_id if record is not None else requested_id
++    if record is not None:
++        await _require_listed_copy(record, hub_port)
+     if _resolve_agent_group_definition_dir(package_id) is None:
+         def validate(package_root: Path, expected_name: str) -> None:
+diff --git a/jiuwenswarm/server/runtime/marketplace/install_status.py b/jiuwenswarm/server/runtime/marketplace/install_status.py
+index 9466f9e..51bfebf 100644
+--- a/jiuwenswarm/server/runtime/marketplace/install_status.py
++++ b/jiuwenswarm/server/runtime/marketplace/install_status.py
+@@ -10,13 +10,10 @@ from __future__ import annotations
+ import asyncio
+ import logging
+-import time
+ from typing import Any
+ 
+ logger = logging.getLogger(__name__)
+ 
+-_TTL_SECONDS = 60
+ _TOTAL_TIMEOUT_SECONDS = 6
+ _MAX_LOOKUPS = 64
+-_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
+ 
+ 
+@@ -42,8 +39,4 @@ async def _latest_public_version(port: Any, kind: str, asset_id: str) -> str | N
+     from .hub_client import HubNotFoundError
+ 
+-    key = (str(getattr(port, "base_url", "") or ""), kind, asset_id)
+-    cached = _cache.get(key)
+-    if cached and cached[0] > time.monotonic():
+-        return cached[1]
+     try:
+         if hasattr(port, "get_plugin"):
+@@ -56,4 +49,3 @@ async def _latest_public_version(port: Any, kind: str, asset_id: str) -> str | N
+     except HubNotFoundError:
+         latest = None
+-    _cache[key] = (time.monotonic() + _TTL_SECONDS, latest)
+     return latest

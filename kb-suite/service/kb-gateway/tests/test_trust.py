@@ -161,10 +161,10 @@ def test_search_covers_only_readable_knowledge_bases(trusted, providers):
         assert client.post("/v1/search", headers=as_user(token()), json={"query": "压力"}).status_code == 200
 
 
-def test_deployment_settings_need_a_kb_admin(trusted):
+def test_mineru_settings_accept_verified_users(trusted):
     with trusted() as client:
         body = {"enabled": False, "api_url": "", "mode": "pipeline"}
-        assert client.put("/v1/mineru", headers=as_user(token()), json=body).status_code == 403
+        assert client.put("/v1/mineru", headers=as_user(token()), json=body).status_code == 200
         assert client.put("/v1/mineru", headers=as_user(token(roles=["kb-admin"])), json=body).status_code == 200
 
 

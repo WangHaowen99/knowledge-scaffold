@@ -92,6 +92,23 @@ def web_image(service, base, dist):
     return image
 
 
+def verify_preset_images(manifest):
+    platform = manifest['platform']
+    checks = [
+        (platform['manager-web'], 'manager-web', ['grep', '-rFq', '--', 'enterpriseMarket.presetAbout',
+                                                WEB_ROOTS['manager-web'] + '/assets']),
+        (manifest['hub']['hub-frontend'], 'hub-frontend', ['grep', '-rFq', '--', '/enterprise-presets',
+                                                         '/usr/share/nginx/html']),
+        (platform['manager'], 'manager', ['python', '-B', '-c',
+                                          'from manager_server.schedulers.preset_export import run_preset_export']),
+    ]
+    for image, service, command in checks:
+        result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint',
+                     command[0], '--', image, *command[1:], capture=True, check=False)
+        if result.returncode:
+            raise ValueError(f'{service}: preset synchronization missing. Rebuild and deploy before packing.')
+
+
 async def export_images(manifest, output):
     ids = sorted(set(manifest['platform'].values()) | set(manifest['hub'].values()))
     LOG.info('Exporting %d distinct linux/amd64 images ...', len(ids))
@@ -200,6 +217,7 @@ def main():
     manifest, spec = inventory(args.settings)
     for service, dist in [('user-web', args.user_web_dist), ('manager-web', args.manager_web_dist)]:
         manifest['platform'][service] = web_image(service, manifest['platform'][service], dist)
+    verify_preset_images(manifest)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         directory = Path(scratch) / 'runtime'
         stage(directory, args.settings, manifest, spec)

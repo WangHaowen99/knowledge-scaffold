@@ -1,0 +1,71 @@
+diff --git a/jiuwenswarm/server/runtime/assets/staging.py b/jiuwenswarm/server/runtime/assets/staging.py
+index c6512a5..9ef0fe5 100644
+--- a/jiuwenswarm/server/runtime/assets/staging.py
++++ b/jiuwenswarm/server/runtime/assets/staging.py
+@@ -54,9 +54,46 @@ def assets_export_root() -> Path:
+ def assets_upload_root() -> Path:
+     """导入上传暂存根目录（不存在则创建）。"""
+-    root = _staging_base() / UPLOAD_ROOT_NAME
++    from jiuwenswarm.enterprise import is_enterprise
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    if is_enterprise():
++        workspace = TenantContext.current_agent_workspace_root()
++        if not workspace:
++            raise AssetError(AssetErrorCode.UNSAFE_PATH, "缺少当前用户工作区")
++        root = Path(workspace) / "temp" / UPLOAD_ROOT_NAME
++    else:
++        root = _staging_base() / UPLOAD_ROOT_NAME
+     root.mkdir(parents=True, exist_ok=True)
+     return root
+ 
+ 
++def store_asset_chunk(upload_id: str, offset: int, size: int, content: bytes) -> dict:
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    if not TenantContext.current_agent_workspace_root() or uuid.UUID(hex=upload_id).hex != upload_id:
++        raise ValueError("invalid upload context")
++    if not 0 <= offset < offset + len(content) <= size <= ArchiveLimits().zip_bytes:
++        raise ValueError("invalid upload size")
++    root = assets_upload_root()
++    target = root / upload_id
++    if not offset:
++        prune_stale_entries(root)
++        target.mkdir(mode=0o700)
++    if target.is_symlink() or not target.is_dir():
++        raise ValueError("invalid upload directory")
++    pending = target / "package.part"
++    if pending.is_symlink():
++        raise ValueError("invalid upload file")
++    with pending.open("xb" if not offset else "r+b") as output:
++        if output.seek(0, 2) != offset:
++            raise ValueError("invalid upload offset")
++        output.write(content)
++    if offset + len(content) != size:
++        return {"size": offset + len(content)}
++    package = target / "package.zip"
++    pending.replace(package)
++    return {"path": package.as_posix(), "size": size}
++
++
+ def store_staged_package(
+     *,
+diff --git a/jiuwenswarm/server/runtime/gateway_adapter/workspace_file_adapter.py b/jiuwenswarm/server/runtime/gateway_adapter/workspace_file_adapter.py
+index 8e065aa..a9cdd35 100644
+--- a/jiuwenswarm/server/runtime/gateway_adapter/workspace_file_adapter.py
++++ b/jiuwenswarm/server/runtime/gateway_adapter/workspace_file_adapter.py
+@@ -650,4 +650,14 @@ class WorkspaceFileAdapter(GatewayAdapter):
+         raw_chunk = params.get("data")
+         is_final = bool(params.get("final", False))
++        if params.get("asset_package") is True:
++            from jiuwenswarm.server.runtime.assets.staging import store_asset_chunk
++
++            try:
++                chunk = base64.b64decode(raw_chunk, validate=True)
++                payload = await asyncio.to_thread(store_asset_chunk, upload_id, params.get("offset"), params.get("size"), chunk)
++            except (ValueError, TypeError, OSError):
++                return build_error_response(request, "invalid asset upload", code="BAD_REQUEST")
++            return AgentResponse(request_id=request.request_id, channel_id=request.channel_id,
++                                 ok=True, payload=payload, metadata=request.metadata)
+         if not upload_id or not rel_path or not isinstance(raw_chunk, str):
+             return build_error_response(request, "upload_id, target_rel_path and data are required", code="BAD_REQUEST")

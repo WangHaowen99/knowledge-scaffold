@@ -1,0 +1,101 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+index 4395374..94f14c8 100644
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -101,4 +101,5 @@ import {
+ } from './features/settings/settingsNavigation';
+ import { ConnectorMarketPanel } from './components/ConnectorMarket';
++import { presetPage } from './features/enterprisePresetLink';
+ import { LoginDialog } from './components/LoginDialog';
+ import { DesignerPage } from './features/designer/components/DesignerPage';
+@@ -743,5 +744,6 @@ function AppContent({
+   const [diagnosisUiRequested, setDiagnosisUiRequested] = useState(false);
+ 
+-  const [activeNav, setActiveNav] = useState<MainNavKey>('chat');
++  const [activeNav, setActiveNav] = useState<MainNavKey>(presetPage ?? 'chat');
++  const initialPreset = useRef<MainNavKey | null>(presetPage);
+   const [isJiuwenMate, setIsJiuwenMate] = useState(() => {
+     if (isEnterprise()) return false;
+@@ -1127,5 +1129,6 @@ function AppContent({
+       sessionIdRef.current = 'new';
+       setSessionId('new');
+-      setActiveNav('chat');
++      setActiveNav(initialPreset.current ?? 'chat');
++      initialPreset.current = null;
+       setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
+     }
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index 7defdb2..d1e5ff2 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -13,4 +13,5 @@ import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
+ import { equipmentListFilter, isPresetConnectorSource } from '../../features/equipmentMarketplace';
+ import { isEnterprise } from '../../edition';
++import { presetPage, presetSearch } from '../../features/enterprisePresetLink';
+ import { useEnterpriseContext } from '../../services/enterpriseContext';
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+@@ -222,6 +223,6 @@ export function MarketplacePage({
+   const [category, setCategory] = useState<string>('all');
+   const [pluginCategory, setPluginCategory] = useState<string>('all');
+-  const [query, setQuery] = useState('');
+-  const [appliedQuery, setAppliedQuery] = useState('');
++  const [query, setQuery] = useState(presetPage === 'connectorMarket' ? presetSearch : '');
++  const [appliedQuery, setAppliedQuery] = useState(query);
+   const [sourceFilter, setSourceFilter] = useState<CatalogSourceFilter>('all');
+   const [sortValue, setSortValue] = useState<CatalogSortValue>(DEFAULT_CATALOG_SORT);
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+index ff6e21f..5f2c556 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+@@ -73,4 +73,5 @@ import { useSkillToasts } from './useSkillToasts';
+ import { useHubMarketplace, type MarketplaceSubView } from './useHubMarketplace';
+ import { isEnterprise } from '../../edition';
++import { presetPage, presetSearch } from '../../features/enterprisePresetLink';
+ import { AssetStatusBadge, EnterpriseSubmitLink, type InstalledAssetStatus } from '../EnterpriseHub';
+ import { useEnterpriseContext } from '../../services/enterpriseContext';
+@@ -280,5 +281,5 @@ export function SkillPanel({
+   const [skills, setSkills] = useState<SkillItem[]>([]);
+   const [plugins, setPlugins] = useState<InstalledPluginItem[]>([]);
+-  const [search, setSearch] = useState('');
++  const [search, setSearch] = useState(presetPage === 'skills' ? presetSearch : '');
+   const [selectedSkill, setSelectedSkill] = useState<SkillDetail | null>(null);
+   const [listState, setListState] = useState<LoadState>('idle');
+@@ -1950,5 +1951,6 @@ export function SkillPanel({
+       setMarketplaceSourceId((current) => {
+         if (current && enabled.some((s) => s.source_id === current)) return current;
+-        return enabled.find((source) => source.source_id === enterpriseSourceId)?.source_id ?? enabled[0]?.source_id ?? '';
++        return enabled.find((source) => source.source_id === 'enterprise-presets')?.source_id
++          ?? enabled.find((source) => source.source_id === enterpriseSourceId)?.source_id ?? enabled[0]?.source_id ?? '';
+       });
+     });
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
+index 7c61964..eb6043f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/EnterpriseSkillSourcePanel/index.tsx
+@@ -33,4 +33,5 @@ export type SourceDescriptor = {
+ 
+ type SkillCandidate = {
++  installed?: boolean;
+   source_id: string;
+   skill_id?: string;
+@@ -464,5 +465,5 @@ export function EnterpriseSkillSourcePanel({
+     const status = updateStatuses.get(identity);
+     const local = resolveSourceInstalledLocalSkill(item, sourceId, localSkills);
+-    const isInstalled = isEnterpriseSourceSkillInstalled(
++    const isInstalled = item.installed ?? isEnterpriseSourceSkillInstalled(
+       item,
+       sourceId,
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/enterprisePresetLink.ts b/jiuwenswarm/channels/web/frontend/src/features/enterprisePresetLink.ts
+new file mode 100644
+index 0000000..ed1a9d8
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/features/enterprisePresetLink.ts
+@@ -0,0 +1,8 @@
++import { isEnterprise } from '../edition';
++
++const params = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
++const kind = params.get('enterprisePreset');
++export const presetPage = isEnterprise() && (kind === 'skill' || kind === 'agent-mcp')
++  ? kind === 'skill' ? 'skills' : 'connectorMarket'
++  : null;
++export const presetSearch = (params.get('resource') || '').slice(0, 128);

@@ -1,0 +1,18 @@
+diff --git a/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+index eb421d5..f4ba1f5 100644
+--- a/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
++++ b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+@@ -88,4 +88,13 @@ async def snapshot(handler, delivered):
+                     item["template_id"] = str(row.template_id)
+                     item["enabled"] = bool(row.enabled)
++                    if kind == "agent-mcp":
++                        config = row.mcp_entry or {}
++                        item["transport"] = config.get("transport", "streamable-http")
++                        item["service"] = _safe_text(config.get("name"), "", 64)
++                        item["fields"] = [field for field in (config.get("headers") or {})
++                                          if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", field)]
++                    elif row.package_url:
++                        item["source_url"] = row.package_url
++                        item["sha256"] = (row.data or {}).get("sha256")
+                     records[key] = (kind, row)
+             if len(rows) < 200:

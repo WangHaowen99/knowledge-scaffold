@@ -1,0 +1,58 @@
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index d478983..bfaa03d 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -2549,5 +2549,4 @@
+     "presetSync": "Preset sync is delayed. Retrying automatically.",
+     "presetConfig": "Managed configuration",
+-    "presetActive": "Listed",
+     "tab": "Enterprise marketplace",
+     "types": {
+@@ -2586,7 +2585,7 @@
+     "openHub": "Open marketplace",
+     "popupBlocked": "Allow pop-ups to open the enterprise marketplace.",
+-    "overviewHint": "Filter by version, including older versions and pending submissions. Listed resources are counted once. Experts and teams must also be assigned to assistants through expert packages.",
++    "overviewHint": "Filter by version, including older versions and pending submissions. Published resources are counted once. Experts and teams must also be assigned to assistants through expert packages.",
+     "versions": "versions",
+-    "listed": "{{count}} listed resources",
++    "listed": "{{count}} published resources",
+     "submission": "Marketplace submission",
+     "approvalNote": "Approved submissions are listed immediately. Rejections require a reason. For quota requests, check the approval details for the final result.",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 7802d7f..dec73c1 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -2550,5 +2550,4 @@
+     "presetSync": "预置目录同步延迟，正在自动重试。",
+     "presetConfig": "配置型资源",
+-    "presetActive": "已上架",
+     "tab": "企业广场",
+     "types": {
+@@ -2587,7 +2586,7 @@
+     "openHub": "打开企业广场",
+     "popupBlocked": "请允许弹出窗口后再打开企业广场。",
+-    "overviewHint": "点击卡片按版本筛选，包含历史版本和待审核投稿。同一资源有多个版本时，已上架资源数只计一次。专家和专家团上架后，还需通过专家包分配给助手。",
++    "overviewHint": "点击卡片按版本筛选，包含历史版本和待审核投稿。同一资源有多个版本时，已发布资源数只计一次。专家和专家团发布后，还需通过专家包分配给助手。",
+     "versions": "个版本",
+-    "listed": "已上架 {{count}} 个资源",
++    "listed": "已发布 {{count}} 个资源",
+     "submission": "企业广场投稿",
+     "approvalNote": "企业广场投稿通过后会直接上架，驳回时请填写原因。配额等申请的生效结果请在审批详情中查看。",
+diff --git a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+index 3a16b6d..ca44db2 100644
+--- a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
++++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+@@ -183,5 +183,5 @@ export function EnterpriseMarket() {
+     { key: 'moderation', title: t('enterpriseMarket.review'), options: Object.keys(reviewLabel).map(value => [value, review(value)]) },
+     { key: 'status', title: t('enterpriseMarket.status'), options: [
+-      ['listed', t('enterpriseMarket.presetActive')], ['offline', t('enterpriseMarket.presetStatus')],
++      ['offline', t('enterpriseMarket.presetStatus')],
+       ...Object.keys(statusLabel).map(value => [value, status(value)]),
+     ] },
+@@ -376,5 +376,5 @@ export function EnterpriseMarket() {
+             <td>{item.official ? <span className="tag">{t('enterpriseMarket.official')}</span> : item.publisher}</td>
+             <td>{review(item.moderation_status)}</td>
+-            <td>{item.configuration ? t(item.hidden ? 'enterpriseMarket.presetStatus' : 'enterpriseMarket.presetActive') : status(item.publish_result)}</td>
++            <td>{item.hidden ? t('enterpriseMarket.presetStatus') : status(item.publish_result)}</td>
+             <td>{item.visibility === 'private' ? '—' : item.hidden
+               ? <button className="btn sm" disabled={busy} onClick={() => void restore(item)}>{t('enterpriseMarket.restore')}</button>

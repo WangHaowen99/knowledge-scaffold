@@ -4,7 +4,7 @@ export type MineruMode = 'pipeline' | 'hybrid' | 'vlm';
 export type MineruSetting = { enabled: boolean; api_url: string; mode: MineruMode };
 export type Status = { available: boolean; version?: string | null; message?: string | null };
 export type Current = MineruSetting & { source: 'settings' | 'deployment'; status: Status };
-export type BackendEntry = { id: string; label: string; healthy: boolean; supported: boolean; current?: Current; status?: Status; error?: string };
+export type BackendEntry = { id: string; label: string; healthy: boolean; supported: boolean; personal?: boolean; enabled?: boolean; current?: Current; status?: Status; error?: string };
 /** kb-gateway's mode check: one synthetic page parsed with the mode (supported null: it did not finish in time). */
 export type ModeCheck = {
   mode: MineruMode;
@@ -130,6 +130,7 @@ export function backendRow(
   if (!entry.supported) {
     return { ok: false, tone: 'off', text: entry.error || '不使用 MinerU 设置', detail: '' };
   }
+  if (entry.personal) return { ok: Boolean(entry.enabled), tone: entry.enabled ? 'ok' : 'off', text: entry.enabled ? '已开启' : '未开启', detail: '个人配置' };
   if (pending && !using && !entry.error) {
     if (!entry.healthy) return { ok: false, tone: 'bad', text: '当前不可用', detail: '' };
     return { ok: false, tone: 'off', text: '检测连通性中…', detail: '' };

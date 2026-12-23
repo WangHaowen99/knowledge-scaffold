@@ -1,0 +1,66 @@
+diff --git a/agent_gateway/channel_manager/web/enterprise_files.py b/agent_gateway/channel_manager/web/enterprise_files.py
+index a585426..5a67a3d 100644
+--- a/agent_gateway/channel_manager/web/enterprise_files.py
++++ b/agent_gateway/channel_manager/web/enterprise_files.py
+@@ -172,4 +172,39 @@ def register_enterprise_file_routes(app: FastAPI, channel) -> None:
+     router = APIRouter(dependencies=[Depends(require_user_plane)])
+ 
++    @router.post("/file-api/assets/upload-temp")
++    async def upload_asset(request: Request) -> JSONResponse:
++        import uuid
++        from agent_gateway.common.protocol_methods import ReqMethod
++        from agent_gateway.common.request_identity import apply_routing_metadata
++        from agent_gateway.routing.e2a_proxy import fetch_agent_unary
++        from starlette.datastructures import UploadFile
++
++        identity = file_routing_identity(request)
++        if not all(identity.get(key) for key in ("group_id", "bot_id", "user_id")):
++            return JSONResponse({"code": "BAD_REQUEST", "message": "请选择当前助手"}, status_code=400)
++        async with request.form(max_files=1, max_fields=1) as form:
++            upload = form.get("file")
++            if not isinstance(upload, UploadFile) or not upload.size or not (upload.filename or "").lower().endswith(".zip"):
++                return JSONResponse({"code": "ASSET_INVALID_PACKAGE", "message": "请上传 ZIP 资产包"}, status_code=400)
++            if upload.size > 50 * 1024 * 1024:
++                return JSONResponse({"code": "ASSET_LIMIT_EXCEEDED", "message": "压缩包体积超限"}, status_code=413)
++            upload_id = uuid.uuid4().hex
++            offset = 0
++            while chunk := await upload.read(2 * 1024 * 1024):
++                ok, response = await fetch_agent_unary(
++                    agent_client=channel.agent_client, req_method=ReqMethod.FILE_UPLOAD_CHUNK,
++                    params={"upload_id": upload_id, "asset_package": True, "offset": offset,
++                            "size": upload.size, "data": base64.b64encode(chunk).decode("ascii")},
++                    metadata=apply_routing_metadata(None, identity), user_id=identity["user_id"],
++                    channel_id=channel.channel_id, session_id=upload_id, label="file.upload_chunk",
++                )
++                if not ok:
++                    return JSONResponse({"code": response.get("code") or "UPLOAD_FAILED",
++                                         "message": "资产包暂存失败，请重新上传"}, status_code=502)
++                offset += len(chunk)
++                if offset == upload.size and response.get("path"):
++                    return JSONResponse({"path": response["path"]})
++        return JSONResponse({"code": "UPLOAD_FAILED", "message": "文件传输不完整"}, status_code=502)
++
+     @router.api_route("/file-api/raw-file", methods=["GET", "HEAD"])
+     async def raw_file(request: Request) -> Response:
+diff --git a/agent_gateway/config/user_preference/service.py b/agent_gateway/config/user_preference/service.py
+index ec4e21e..b9b9890 100644
+--- a/agent_gateway/config/user_preference/service.py
++++ b/agent_gateway/config/user_preference/service.py
+@@ -54,8 +54,8 @@ class UserPreferenceService:
+         except Exception:  # noqa: BLE001
+             logger.debug("read yaml preferred_language failed", exc_info=True)
+-        return "en"
++        return "zh"
+ 
+     async def _resolve_cluster_or_yaml_language(self) -> str:
+-        """``__default__`` → yaml → ``en``（不写用户行）。"""
++        """``__default__`` → yaml → ``zh``（不写用户行）。"""
+         cached_default = self._cache.get(DEFAULT_USER_ID, touch=True)
+         if cached_default:
+@@ -71,5 +71,5 @@ class UserPreferenceService:
+ 
+     async def get_language(self, user_id: str | None) -> str:
+-        """用户行 → ``__default__`` → yaml → ``en``；命中缓存会刷新 last_used_at。
++        """用户行 → ``__default__`` → yaml → ``zh``；命中缓存会刷新 last_used_at。
+ 
+         合法 ``user_id`` 且用户行不存在时，将当前解析结果 insert-if-absent

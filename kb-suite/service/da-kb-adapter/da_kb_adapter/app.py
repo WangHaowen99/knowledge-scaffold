@@ -25,7 +25,7 @@ from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 
-from . import __version__, backend_settings, jobs, mapping, offering
+from . import __version__, backend_settings, jobs, mapping, offering, personal_parsers
 from .media import Media, MediaRows
 from .mineru import Mineru, Rows
 from .offering import EXPORTS, PREVIEW, REPORTS, SETTINGS
@@ -832,11 +832,15 @@ def _router() -> APIRouter:
             return _relay(upstream, set(), extra={"accept-ranges": "bytes"})
         return _relay(upstream, {"content-range", "accept-ranges"}, status=206)
 
-    async def _upload(raw_kb: str, name: str, data: bytes | BinaryIO, folder_path: str, content_type: str) -> dict:
+    async def _upload(raw_kb: str, name: str, data: bytes | BinaryIO, folder_path: str, content_type: str,
+                      personal: str = "") -> dict:
         """Hand a file to DA: bytes, or an open binary file that is streamed (only for types that are not text)."""
 
         if any(len(part.encode()) > MAX_FOLDER_BYTES for part in folder_path.split("/")):
             raise ProviderError(400, "bad_request", f"文件夹名称过长：每一级最多 {MAX_FOLDER_BYTES} 字节")
+        processed = await personal_parsers.parse_upload(name, data, personal)
+        if processed:
+            name, data, content_type = processed
         name = textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS)
         if isinstance(data, bytes):
             # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
@@ -863,10 +867,11 @@ def _router() -> APIRouter:
     @router.post("/kbs/{kb_id}/documents", status_code=201)
     async def upload(
         kb_id: str, file: UploadFile = File(...), folder_path: str = Form(""), process_overrides: str = Form(""),
+        personal: str = Form("", alias="personal_parsers"),
     ) -> dict:
         data = await file.read()
         return await _upload(ids().inp(kb_id, "知识库"), file.filename or "upload", data, folder_path,
-                             file.content_type or "application/octet-stream")
+                             file.content_type or "application/octet-stream", personal)
 
     def _uploads() -> UploadStore:
         return UploadStore(get_settings().upload_dir, ids())
@@ -882,7 +887,7 @@ def _router() -> APIRouter:
         return await asyncio.to_thread(_uploads().put, upload_id, index, await request.body())
 
     @router.post("/uploads/{upload_id}/complete", status_code=201)
-    async def upload_complete(upload_id: str) -> dict:
+    async def upload_complete(upload_id: str, personal: str = Form("", alias="personal_parsers")) -> dict:
         store = _uploads()
         meta, whole = await asyncio.to_thread(store.assemble_file, upload_id)
         raw_kb = ids().inp(meta["kb_id"], "知识库")
@@ -893,7 +898,7 @@ def _router() -> APIRouter:
         else:
             # anything else (a video of hundreds of MB) streams from disk to DA
             with whole.open("rb") as stream:
-                doc = await _upload(raw_kb, meta["file_name"], stream, meta["folder_path"], "application/octet-stream")
+                doc = await _upload(raw_kb, meta["file_name"], stream, meta["folder_path"], "application/octet-stream", personal)
         await asyncio.to_thread(store.drop, upload_id)
         return doc
 

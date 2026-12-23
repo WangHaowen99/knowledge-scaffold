@@ -1,0 +1,151 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts b/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
+index 50214d5..ad6c6ce 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
++++ b/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
+@@ -6,4 +6,5 @@ import {
+   getManagerAccessToken,
+   getManagerRefreshToken,
++  hasManagerSessionCredentials,
+   managerAuthenticatedFetch,
+   redirectToManagerLogin,
+@@ -49,5 +50,5 @@ export const managerAuthProvider: EnterpriseAuthProvider = {
+   id: 'manager',
+   startupMessage: i18n.t('auth.startup.manager'),
+-  isAuthenticated: () => Boolean(getManagerAccessToken()),
++  isAuthenticated: hasManagerSessionCredentials,
+   redirectToLogin() {
+     return redirectToManagerLogin();
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/manager/UserLoginPage.tsx b/jiuwenswarm/channels/web/frontend/src/auth/manager/UserLoginPage.tsx
+index a3093f6..abeeba6 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/manager/UserLoginPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/auth/manager/UserLoginPage.tsx
+@@ -13,4 +13,5 @@ import {
+ } from './federation';
+ import { AuthApi, type FederationConnection } from './userLogin';
++import { EnterpriseAuthError } from '../types';
+ import { userWebPaths } from './userWebPaths';
+ import blueprint from './login/blueprint.svg';
+@@ -22,6 +23,4 @@ export function UserLoginPage() {
+   const ssoOnly = Boolean(window.__JIUWEN_LOGIN_ENTRY_URL__);
+   const isZh = i18n.language.startsWith('zh');
+-  const [username, setUsername] = useState('');
+-  const [password, setPassword] = useState('');
+   const [error, setError] = useState('');
+   const [busy, setBusy] = useState(false);
+@@ -101,14 +100,22 @@ export function UserLoginPage() {
+   }, []);
+ 
+-  async function signIn(event: FormEvent) {
++  async function signIn(event: FormEvent<HTMLFormElement>) {
+     event.preventDefault();
+-    if (busy || !username.trim() || !password) return;
++    if (busy) return;
++    const fields = new FormData(event.currentTarget);
++    const username = String(fields.get('username') ?? '').trim();
++    const password = String(fields.get('password') ?? '');
++    if (!username || !password) {
++      setError('userLogin.invalidCredentials');
++      return;
++    }
+     setError('');
+     setBusy(true);
+     try {
+-      await AuthApi.signIn(username.trim(), password);
++      await AuthApi.signIn(username, password);
+       window.location.replace(userWebPaths().root);
+-    } catch {
+-      setError('userLogin.failed');
++    } catch (reason) {
++      setError(reason instanceof EnterpriseAuthError && reason.status === 401
++        ? 'userLogin.invalidCredentials' : 'userLogin.failed');
+       setBusy(false);
+     }
+@@ -215,6 +222,6 @@ export function UserLoginPage() {
+                     placeholder={t('userLogin.usernamePlaceholder')}
+                     autoFocus
+-                    value={username}
+-                    onChange={setUsername}
++                    name="username"
++                    required
+                   />
+                 </div>
+@@ -231,6 +238,6 @@ export function UserLoginPage() {
+                     passwordVisibilityLabels={{ show: t('userLogin.showPassword'), hide: t('userLogin.hidePassword') }}
+                     placeholder={t('userLogin.passwordPlaceholder')}
+-                    value={password}
+-                    onChange={setPassword}
++                    name="password"
++                    required
+                   />
+                 </div>
+@@ -241,5 +248,5 @@ export function UserLoginPage() {
+                   className="btn-primary"
+                   data-testid="user-login-submit-btn"
+-                  disabled={busy || !username.trim() || !password}
++                  disabled={busy}
+                   loading={busy}
+                 >
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/manager/authSession.ts b/jiuwenswarm/channels/web/frontend/src/auth/manager/authSession.ts
+index a709d94..c3b1700 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/manager/authSession.ts
++++ b/jiuwenswarm/channels/web/frontend/src/auth/manager/authSession.ts
+@@ -166,5 +166,11 @@ async function performRefresh(): Promise<boolean> {
+ export function refreshManagerSession(): Promise<boolean> {
+   if (refreshInFlight) return refreshInFlight;
+-  refreshInFlight = performRefresh().finally(() => {
++  const initialRefresh = getManagerRefreshToken();
++  const renew = () => getManagerRefreshToken() === initialRefresh
++    ? performRefresh()
++    : Promise.resolve(Boolean(getManagerAccessToken()));
++  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
++  const renewal = locks ? Promise.resolve(locks.request('workswarm-user-session', renew)) : renew();
++  refreshInFlight = renewal.finally(() => {
+     refreshInFlight = null;
+   });
+@@ -177,4 +183,10 @@ export function refreshManagerSession(): Promise<boolean> {
+  */
+ export async function managerAuthenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
++  if (!getManagerAccessToken() && getManagerRefreshToken()) {
++    if (!await refreshManagerSession()) {
++      redirectToManagerLogin(true);
++      return new Response(null, { status: 401 });
++    }
++  }
+   const accessUsed = getManagerAccessToken();
+   const response = await fetch(input, withCurrentAccessToken(init, accessUsed));
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/manager/userLogin.ts b/jiuwenswarm/channels/web/frontend/src/auth/manager/userLogin.ts
+index 26a9e0e..4539106 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/manager/userLogin.ts
++++ b/jiuwenswarm/channels/web/frontend/src/auth/manager/userLogin.ts
+@@ -1,3 +1,4 @@
+ import { managerAuthenticatedFetch, setManagerTokens } from './authSession';
++import { EnterpriseAuthError } from '../types';
+ 
+ import { beginFederatedSession } from './federationExpiry';
+@@ -29,5 +30,5 @@ const AUTH = '/idp/v1/auth';
+ async function request<T>(path: string, init?: RequestInit): Promise<T> {
+   const response = await fetch(AUTH + path, { credentials: 'same-origin', ...init });
+-  if (!response.ok) throw new Error(`Authentication request failed (${response.status})`);
++  if (!response.ok) throw new EnterpriseAuthError(response.status, 'Authentication request failed');
+   return response.json() as Promise<T>;
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index e06d4b3..5e259b7 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -18,4 +18,5 @@
+     "enterprise": "Or use single sign-on",
+     "signInWith": "Sign in with {{name}}",
++    "invalidCredentials": "Incorrect username or password. Check your workspace sign-in details.",
+     "failed": "Sign-in failed. Please retry.",
+     "back": "Back to sign in",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 70297c6..022875f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -18,4 +18,5 @@
+     "enterprise": "或使用企业统一身份",
+     "signInWith": "使用 {{name}} 登录",
++    "invalidCredentials": "账号或密码不正确，请核对工作台账号和密码。",
+     "failed": "登录失败，请重试。",
+     "back": "返回登录",

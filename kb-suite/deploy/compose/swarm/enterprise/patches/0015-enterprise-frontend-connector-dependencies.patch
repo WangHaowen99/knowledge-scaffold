@@ -1,0 +1,211 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/usePendingConnectorFlow.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/usePendingConnectorFlow.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/usePendingConnectorFlow.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/usePendingConnectorFlow.tsx
+@@ -1,3 +1,7 @@
+ import { useRef, useState } from 'react';
++import { isEnterprise } from '../../edition';
++import { catalogScope } from '../../features/catalogCache';
++import i18n from '../../i18n';
++import { connectorApi } from '../../services/connectorApi';
+ import { equipmentListFilter } from '../../features/equipmentMarketplace';
+ import { useConnectorStore } from '../../stores/connectorStore';
+@@ -43,7 +47,6 @@ export interface PendingConnectorFlow {
+ }
+ 
+-function findStoredConnector(name: string): ConnectorSummary | undefined {
+-  const state = useConnectorStore.getState();
+-  return [...state.connectors, ...state.builtinConnectors, ...state.myConnectors].find(
++function matchConnector(items: ConnectorSummary[], name: string): ConnectorSummary | undefined {
++  return items.find(
+     (item) =>
+       item.name === name || item.runtimePackageName === name || item.id === name || item.hubAssetId === name,
+@@ -51,10 +54,41 @@ function findStoredConnector(name: string): ConnectorSummary | undefined {
+ }
+ 
++function findStoredConnector(name: string): ConnectorSummary | undefined {
++  const state = useConnectorStore.getState();
++  return matchConnector([...state.myConnectors, ...state.connectors, ...state.builtinConnectors], name);
++}
++
++async function enterpriseDependency(name: string, selected: string | null): Promise<ConnectorSummary | undefined> {
++  const local = await connectorApi.list('mine', '', { refresh: true });
++  const installed = matchConnector(local, name);
++  if (installed) return installed;
++
++  const sources = (await connectorApi.listSourceProviders()).filter(
++    (source) => source.enabled !== false && (!source.capabilities?.length || source.capabilities.includes('search')),
++  );
++  const source = sources.find((item) => item.source_id === selected) ?? sources[0];
++  if (!source) return undefined;
++  const items = await connectorApi.list('plaza', '', { sourceId: source.source_id, refresh: true });
++  const match = matchConnector(items, name);
++  return match && { ...match, sourceId: source.source_id };
++}
++
+ async function ensurePendingConnector(name: string): Promise<ConnectorConnectResponse | null> {
+   const store = useConnectorStore.getState();
+   let connector = findStoredConnector(name);
+-  if (!connector) {
+-    // Enterprise catalogue (filter=hub) requires source_id; align with ConnectorMarket
+-    // index / MarketplacePage. Personal catalogSourceId stays null → undefined.
++  if (isEnterprise()) {
++    const scope = catalogScope();
++    try {
++      connector = await enterpriseDependency(name, store.catalogSourceId);
++    } catch {
++      useConnectorStore.setState({ error: i18n.t('connectorMarket.sources.loadFailed') });
++      return null;
++    }
++    if (scope !== catalogScope()) return null;
++    if (!connector) {
++      useConnectorStore.setState({ error: i18n.t('connectorMarket.sources.missingDependency', { name }) });
++      return null;
++    }
++  } else if (!connector) {
+     await store.loadList(equipmentListFilter('mcp', 'catalog'), {
+       silent: true,
+@@ -68,7 +102,12 @@ async function ensurePendingConnector(name: string): Promise<ConnectorConnectRes
+       : '';
+   if (assetId) {
+-    const installed = await store.installPackage(assetId);
++    const installed = await store.installPackage(assetId, connector?.sourceId ? {
++      sourceId: connector.sourceId,
++      versionId: connector.version,
++      packageName: connector.runtimePackageName || connector.name,
++    } : undefined);
+     if (!installed) return null;
+     const fromInstall = installed.connect;
++    if (fromInstall?.type === 'connect_failed' || fromInstall?.type === 'cancelled') return null;
+     if (
+       fromInstall &&
+@@ -81,5 +120,5 @@ async function ensurePendingConnector(name: string): Promise<ConnectorConnectRes
+     }
+   }
+-  return store.connect(name);
++  return store.connect(connector?.runtimePackageName || name);
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/client.ts
+@@ -108,5 +108,5 @@ function rethrowAgentError(error: unknown): never {
+ 
+ function extractPendingConnectors(error: unknown): string[] | undefined {
+-  const payload = error instanceof AgentManagementError ? error.payload : undefined;
++  const payload = error && typeof error === 'object' && 'payload' in error ? error.payload : undefined;
+   if (payload && typeof payload === 'object') {
+     const pending = (payload as { pending_connectors?: unknown }).pending_connectors;
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -6720,4 +6726,5 @@
+     "sources": {
+       "tabsLabel": "连接器目录来源",
++      "missingDependency": "找不到依赖的连接器“{{name}}”。请确认它已在当前助手的连接器源中上架。",
+       "noSources": "暂无可用连接器源",
+       "loadFailed": "加载连接器源失败"
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -6723,4 +6729,5 @@
+     "sources": {
+       "tabsLabel": "Connector catalogue sources",
++      "missingDependency": "Required connector “{{name}}” was not found. Check that it is published in this assistant’s connector source.",
+       "noSources": "No connector sources available",
+       "loadFailed": "Failed to load connector sources"
+diff --git a/jiuwenswarm/channels/web/frontend/tests/pendingConnectorFlow.test.mjs b/jiuwenswarm/channels/web/frontend/tests/pendingConnectorFlow.test.mjs
+--- a/jiuwenswarm/channels/web/frontend/tests/pendingConnectorFlow.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/pendingConnectorFlow.test.mjs
+@@ -38,4 +38,5 @@ before(async () => {
+       { in: fileURLToPath(new URL('src/components/ConnectorMarket/usePendingConnectorFlow.tsx', root)), out: 'hook' },
+       { in: fileURLToPath(new URL('src/stores/connectorStore.ts', root)), out: 'connectorStore' },
++      { in: fileURLToPath(new URL('src/services/connectorApi.ts', root)), out: 'connectorApi' },
+     ],
+     absWorkingDir: fileURLToPath(root),
+@@ -52,4 +53,5 @@ before(async () => {
+   const store = await import(pathToFileURL(join(cacheDir, 'connectorStore.js')).href);
+   hookMod = { usePendingConnectorFlow: hook.usePendingConnectorFlow, useConnectorStore: store.useConnectorStore };
++  hookMod.api = (await import(pathToFileURL(join(cacheDir, 'connectorApi.js')).href)).connectorApi;
+ });
+ 
+@@ -176,4 +178,47 @@ test('全部连接成功：只触发 onAllConnected，不触发 onAborted', asyn
+ });
+ 
++for (const scenario of ['fresh', 'installed', 'missing', 'connect-failed']) {
++  test('enterprise pending connector: ' + scenario, async (context) => {
++    const restore = installDom();
++    window.__JIUWENSWARM_EDITION__ = 'enterprise';
++    const actions = [];
++    const card = { id: 'asset-a', name: 'demo', runtimePackageName: 'demo', source: 'hub', version: 'v1' };
++    context.mock.method(hookMod.api, 'listSourceProviders', async () => [
++      { source_id: 'disabled', enabled: false },
++      { source_id: 'demo-source', enabled: true, capabilities: ['search'] },
++    ]);
++    context.mock.method(hookMod.api, 'list', async (filter, query, options) => {
++      if (filter === 'mine') return scenario === 'installed' ? [{ ...card, installed: true }] : [];
++      actions.push(options.sourceId);
++      return scenario === 'missing' ? [] : [{ ...card, installed: false }];
++    });
++    const flow = mountFlow({
++      names: ['demo'],
++      connectMock: async (name) => {
++        actions.push('connect:' + name);
++        return { type: 'connected' };
++      },
++      installMock: async (id, options) => {
++        actions.push([id, options]);
++        return { connect: { type: scenario === 'connect-failed' ? 'connect_failed' : 'connected' } };
++      },
++    });
++    try {
++      await flow.render();
++      const expected = scenario === 'installed' ? ['connect:demo'] : ['demo-source'];
++      if (scenario === 'fresh' || scenario === 'connect-failed') {
++        expected.push(['asset-a', { sourceId: 'demo-source', versionId: 'v1', packageName: 'demo' }]);
++      }
++      assert.deepEqual(actions, expected);
++      const success = scenario === 'fresh' || scenario === 'installed';
++      assert.deepEqual(flow.calls, success ? { allConnected: 1, aborted: [] } : { allConnected: 0, aborted: ['failed'] });
++      if (scenario === 'missing') assert.match(hookMod.useConnectorStore.getState().error, /demo/);
++    } finally {
++      await flow.unmount();
++      restore();
++    }
++  });
++}
++
+ test('Hub connector 未安装：先 mcp.install，不再误走 mcp.connect', async () => {
+   const restore = installDom();
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagementClient.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagementClient.test.mjs
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagementClient.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagementClient.test.mjs
+@@ -7,12 +7,15 @@ await build({
+   splitting: true,
+   packages: 'external',
++  loader: { '.svg': 'text', '.css': 'empty' },
+   platform: 'node',
+   format: 'esm',
+   outdir: 'node_modules/.cache/agent-management-client',
+   outExtension: { '.js': '.mjs' },
+-  banner: { js: 'const window = globalThis.window ?? (globalThis.window = {});' },
++  banner: { js: 'import.meta.glob = () => ({}); const window = globalThis.window ?? (globalThis.window = {});' },
+   define: { 'import.meta.env': '{}' },
+ });
+ globalThis.window = Object.assign(globalThis.window ?? {}, {
++  addEventListener() {},
++  removeEventListener() {},
+   location: globalThis.window?.location ?? { search: '' },
+ });
+@@ -20,4 +23,12 @@ const { createLiveAgentManagementClient, retryWhilePodStarting } =
+   await import('../node_modules/.cache/agent-management-client/features/agentManagement/client.mjs');
+ const { webClient } = await import('../node_modules/.cache/agent-management-client/services/webClient.mjs');
++test('expert install preserves structured connector dependencies from HTTP', async () => {
++  webClient.request = async () => {
++    throw Object.assign(new Error('Dependencies required'), { payload: { pending_connectors: ['demo'] } });
++  };
++  await assert.rejects(createLiveAgentManagementClient().installDefinition('demo-expert'), {
++    name: 'AgentInstallPendingError', pendingConnectors: ['demo'],
++  });
++});
+ const templates = [
+   {

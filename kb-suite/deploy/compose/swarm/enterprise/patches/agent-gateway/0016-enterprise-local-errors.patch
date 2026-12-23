@@ -1,0 +1,13 @@
+diff --git a/agent_gateway/channel_manager/web/web_http_routes.py b/agent_gateway/channel_manager/web/web_http_routes.py
+index 4363bf8..65b770c 100644
+--- a/agent_gateway/channel_manager/web/web_http_routes.py
++++ b/agent_gateway/channel_manager/web/web_http_routes.py
+@@ -240,5 +240,7 @@ def _envelope_from_res(
+             err_code = "FORBIDDEN"
+             frame = {**frame, "error": "该专家未分配给当前助手，请联系管理员分配，或从企业广场下载后导入。"}
+-    if err_code == "INTERNAL_ERROR" and rpc_method in {"mcp.install", "mcp.connect"}:
++    if rpc_method == "agent_templates.delete" and details.get("code") == "FORBIDDEN":
++        err_code = "FORBIDDEN"
++    if err_code == "INTERNAL_ERROR" and rpc_method in {"mcp.install", "mcp.connect", "mcp.import_local"}:
+         if details.get("code") in ("MCP_NOT_FOUND", "MCP_BAD_REQUEST"):
+             err_code = details["code"]

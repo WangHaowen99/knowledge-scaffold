@@ -1,0 +1,128 @@
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index 5dcd35d..ff51f81 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -1305,4 +1305,5 @@
+     "offline": "Delisted",
+     "offlineCount": "Delisted: {{count}}",
++    "unnamed": "Unnamed {{kind}} {{number}}",
+     "unverified": "Status unknown",
+     "catalogUnavailable": "The marketplace is unavailable. Saved selections are retained.",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index a0666e2..c53e7bc 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -1305,4 +1305,5 @@
+     "offline": "已下线",
+     "offlineCount": "{{count}} 项已下线",
++    "unnamed": "未命名{{kind}} {{number}}",
+     "unverified": "状态待确认",
+     "catalogUnavailable": "暂时无法加载企业广场目录，已保留原有选择。",
+diff --git a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
+index 006176f..4c65e18 100644
+--- a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplateModal.tsx
+@@ -110,5 +110,5 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+           kind: item.kind,
+           id: item.id,
+-          displayName: item.display_name !== item.id ? item.display_name : '',
++          displayName: item.display_name && item.display_name !== item.id ? item.display_name : '',
+           version: item.version || '',
+         },
+@@ -193,9 +193,9 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+                 >
+                   <div className="font-medium break-words">{active ? '✓ ' : ''}{item.display_name && item.display_name !== item.id ? item.display_name : title}</div>
+-                  <div className="text-[11px] text-muted">{item.version} · #{item.id.slice(-8)}</div>
++                  {item.version && <div className="text-[11px] text-muted">{item.version}</div>}
+                 </button>
+               );
+             })}
+-            {savedOnly.map((item) => (
++            {savedOnly.map((item, index) => (
+               <button
+                 key={itemKey(item)}
+@@ -205,8 +205,11 @@ export function ExpertPackageTemplateModal({ open, template, copyFrom, onClose,
+                 onClick={() => setSelected((current) => current.filter((row) => itemKey(row) !== itemKey(item)))}
+               >
+-                <div className="font-medium break-words">✓ {item.displayName && item.displayName !== item.id ? item.displayName : title}</div>
++                <div className="font-medium break-words">
++                  ✓ {item.displayName.trim() && item.displayName.trim() !== item.id
++                    ? item.displayName : t('expertPackageTemplate.unnamed', { kind: title, number: index + 1 })}
++                </div>
+                 <div className="text-xs text-muted">
+                   {t(catalogError ? 'expertPackageTemplate.unverified' : 'expertPackageTemplate.offline')}
+-                  {item.version ? ' · ' + item.version : ''} · #{item.id.slice(-8)}
++                  {item.version ? ' · ' + item.version : ''}
+                 </div>
+               </button>
+diff --git a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
+index 28e9786..1e41a73 100644
+--- a/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
++++ b/applications/manager/manager_web/src/pages/templates/ExpertPackageTemplatesPage.tsx
+@@ -35,10 +35,10 @@ export function ExpertPackageTemplatesPage() {
+   const [items, setItems] = useState<ExpertPackageTemplate[]>([]);
+   const [togglingId, setTogglingId] = useState<string | null>(null);
+-  const { data: catalog, loading: catalogLoading, error: catalogError } = useAsync(
++  const { data: catalog, loading: catalogLoading, error: catalogError, reload: reloadCatalog } = useAsync(
+     async () => {
+       const page = await PackageCatalogApi.catalog();
+       return page.error ? null : new Set(page.items.map(item => item.kind + ':' + item.id));
+     },
+-    [modalOpen],
++    [],
+   );
+   const availability = (row: ExpertPackageTemplate) => {
+@@ -46,7 +46,14 @@ export function ExpertPackageTemplatesPage() {
+     if (catalogError || !catalog) return <div className="text-xs text-muted">{t('expertPackageTemplate.unverified')}</div>;
+     const missing = row.packages.filter(item => !catalog.has(item.kind + ':' + item.asset_id));
+-    return missing.length ? (
+-      <div className="text-xs text-danger">{t('expertPackageTemplate.offlineCount', { count: missing.length })}</div>
+-    ) : null;
++    if (!missing.length) return null;
++    const labels = missing.map((item) => {
++      const name = item.display_name?.trim();
++      return name && name !== item.asset_id ? name : t('expertPackageTemplate.kind.' + item.kind);
++    });
++    return (
++      <div className="max-w-xs whitespace-normal break-words text-xs text-danger">
++        {t('expertPackageTemplate.offlineCount', { count: missing.length })}{zh ? '：' : ': '}{labels.join(zh ? '、' : ', ')}
++      </div>
++    );
+   };
+ 
+@@ -55,5 +62,5 @@ export function ExpertPackageTemplatesPage() {
+   }, [searchQuery]);
+ 
+-  const { data, loading, error, reload } = useAsync(
++  const { data, loading, error, reload: reloadTemplates } = useAsync(
+     () =>
+       ExpertPackageTemplateApi.list({
+@@ -65,4 +72,12 @@ export function ExpertPackageTemplatesPage() {
+   );
+ 
++  const reload = () => Promise.all([reloadTemplates(), reloadCatalog()]);
++
++  useEffect(() => {
++    const refresh = () => { if (!modalOpen) void reloadCatalog(); };
++    window.addEventListener('focus', refresh);
++    return () => window.removeEventListener('focus', refresh);
++  }, [modalOpen, reloadCatalog]);
++
+   useEffect(() => {
+     if (data?.items) setItems(data.items);
+@@ -182,5 +197,4 @@ export function ExpertPackageTemplatesPage() {
+                         <td className="align-top">
+                           <div className="font-medium break-words">{row.template_name}</div>
+-                          <div className="mono text-[11px] text-muted break-all">{row.template_id}</div>
+                         </td>
+                         <td className="max-w-[14rem] text-[11px] text-muted" title={row.description ?? undefined}>
+@@ -259,5 +273,8 @@ export function ExpertPackageTemplatesPage() {
+         open={modalOpen}
+         template={editing}
+-        onClose={() => setModalOpen(false)}
++        onClose={() => {
++          setModalOpen(false);
++          void reloadCatalog();
++        }}
+         onSaved={() => {
+           setModalOpen(false);

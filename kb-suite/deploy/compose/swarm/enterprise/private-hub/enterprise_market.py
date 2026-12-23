@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import secrets
 from urllib.parse import quote
@@ -9,9 +10,13 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from starlette.concurrency import run_in_threadpool
 
 from main import app as marketplace
+from preset_catalog import install_routes, presets
+from plugins_market.core.config import settings
 from plugins_market.core.errors import PublishError
 from plugins_market.imports.publish_wrap import PublishMetadataOverrides, prepare_publish_zip_content
-from plugins_market.validation import extract_plugin_metadata
+from enterprise_policy import validate_runtime_bundle
+from plugins_market.validation.constants import MAX_JSON_BYTES, NAME_PATTERN
+from plugins_market.validation.zip_utils import DecompressCounter, open_zip_bytes, safe_read_zip_member, validate_zip_safety
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=marketplace.router.lifespan_context)
 manager_origin = os.environ['ENTERPRISE_MANAGER_ORIGIN'].rstrip('/')
@@ -58,6 +63,9 @@ async def administrator(request: Request):
     return user['user_id']
 
 
+install_routes(app, base, administrator)
+
+
 async def hub_request(method, path, **kwargs):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=marketplace), base_url='http://localhost') as client:
         response = await client.request(method, path, **kwargs)
@@ -72,8 +80,50 @@ async def hub_request(method, path, **kwargs):
     return result['data']
 
 
+def self_review_blocked(actor, publisher):
+    return not settings.allow_self_moderation and actor.strip() == (publisher or '').strip()
+
+
+def filter_presets(items, name, version, publisher, moderation, status, action):
+    if (publisher and not official_match(publisher)) or moderation not in {'', 'APPROVED'}:
+        return []
+    return [row for row in items
+            if name.casefold() in row['display_name'].casefold() and version.casefold() in row['version'].casefold()
+            and (not status or status == ('offline' if row['hidden'] else row['publish_result']))
+            and (not action or action == ('restore' if row['hidden'] else 'offline'))]
+
+
+def filter_packages(query, asset, release, linked, name, version, publisher, moderation, status, action):
+    from sqlalchemy import func, or_, false
+
+    if name:
+        matches = [key for key, title in linked.items() if name.casefold() in title.casefold()]
+        query = query.filter(or_(asset.name.icontains(name, autoescape=True), asset.asset_id.in_(matches),
+                                 asset.display_name.icontains(name, autoescape=True)))
+    if version:
+        query = query.filter(release.version.icontains(version, autoescape=True))
+    if publisher:
+        value = asset.publisher_name.icontains(publisher, autoescape=True) & (asset.publisher_id != system_user)
+        if official_match(publisher):
+            value = or_(value, asset.publisher_id == system_user)
+        query = query.filter(value)
+    if moderation:
+        query = query.filter(func.upper(func.coalesce(release.moderation_status, 'APPROVED')) == moderation)
+    if action == 'restore' or status == 'offline':
+        return query.filter(false())
+    if status:
+        query = query.filter(release.publish_result == status)
+    return query
+
+
+def official_match(value):
+    return value.casefold() in 'official' or value in '官方'
+
+
 @app.get(f'{base}/catalog')
-async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: int = 200, actor=Depends(administrator)):
+async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: int = 200, actor=Depends(administrator),
+                  name: str = '', version: str = '', publisher: str = '', moderation: str = '', status: str = '',
+                  action: str = ''):
     """Overview for Manager: recent versions, moderation state and per-type counts. Hub stays the source of truth.
 
     ``kind`` narrows the version list to one asset type and ``review=pending`` to versions awaiting review;
@@ -85,6 +135,11 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
         raise HTTPException(400, '不支持的审核状态筛选')
     if not 1 <= page_size <= 200 or not 1 <= page <= 2147483647:
         raise HTTPException(400, '分页参数无效')
+    if action not in {'', 'offline', 'restore'} or moderation not in {'', 'PENDING', 'APPROVED', 'REJECTED'}:
+        raise HTTPException(400, '不支持的筛选条件')
+    if status == 'listed':
+        status = 'publish_success'
+    fields = (name.strip(), version.strip(), publisher.strip(), moderation, status, action)
     from sqlalchemy import func
     from plugins_market.core.publish_result import PUBLISH_RESULT_PENDING_MODERATION
     from plugins_market.core.database import SessionLocal
@@ -94,34 +149,47 @@ async def catalog(kind: str = '', review: str = '', page: int = 1, page_size: in
         with SessionLocal() as session:
             assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
                 MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
-            ).filter(MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public')
+            ).filter(MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility.in_(('public', 'private')))
             awaiting = (MarketAssetVersionDB.moderation_status == 'PENDING',
                         func.coalesce(MarketAssetVersionDB.publish_result, '').in_(['', PUBLISH_RESULT_PENDING_MODERATION]))
-            listed = assets
+            public = assets.filter(MarketAssetDB.visibility == 'public')
+            listed = assets if review else public
             if kind:
                 listed = listed.filter(MarketAssetDB.plugin_type == kind)
             if review:
                 listed = listed.filter(*awaiting)
+            entries, linked, delayed = presets.entries(session) if not review else ([], {}, False)
+            listed = filter_packages(listed, MarketAssetDB, MarketAssetVersionDB, linked, *fields)
             versions = listed.order_by(MarketAssetVersionDB.create_time.desc(), MarketAssetVersionDB.version_id.desc())
-            items = [dict(asset_id=asset.asset_id, name=asset.name, display_name=asset.display_name,
+            selected = [item for item in entries if not kind or item['plugin_type'] == kind]
+            selected = filter_presets(selected, *fields)
+            offset = (page - 1) * page_size
+            page_entries = selected[offset:offset + page_size]
+            items = [dict(asset_id=asset.asset_id, name=asset.name,
+                          display_name=linked.get(asset.asset_id, asset.display_name), preset=asset.asset_id in linked,
                           plugin_type=asset.plugin_type, version=version.version, version_id=version.version_id,
-                          submitted_at_ms=version.create_time,
+                          submitted_at_ms=version.create_time, visibility=asset.visibility,
                           publish_result=version.publish_result,
                           moderation_status=(version.moderation_status or 'APPROVED').upper(),
-                          publisher=asset.publisher_name, official=asset.publisher_id == system_user)
-                     for asset, version in versions.offset((page - 1) * page_size).limit(page_size)]
+                          publisher=asset.publisher_name, official=asset.publisher_id == system_user,
+                          self_review_blocked=self_review_blocked(actor, asset.publisher_id))
+                     for asset, version in versions.offset(max(0, offset - len(selected))).limit(page_size - len(page_entries))]
             version_counts = dict.fromkeys(asset_types, 0)
-            version_counts.update(assets.with_entities(MarketAssetDB.plugin_type, func.count()).group_by(
+            version_counts.update(public.with_entities(MarketAssetDB.plugin_type, func.count()).group_by(
                 MarketAssetDB.plugin_type).all())
             counts = dict.fromkeys(asset_types, 0)
             counts.update(session.query(MarketAssetDB.plugin_type, func.count()).filter(
                 MarketAssetDB.plugin_type.in_(asset_types), MarketAssetDB.visibility == 'public',
                 MarketAssetDB.public_latest_version != '').group_by(MarketAssetDB.plugin_type).all())
             pending = assets.filter(*awaiting).count()
-            total = (listed.count() if kind else pending) if review else (
-                version_counts[kind] if kind else sum(version_counts.values()))
+            total = listed.count() if any(fields) or review or kind else sum(version_counts.values())
+            for entry in entries:
+                version_counts[entry['plugin_type']] += 1
+                if not entry['hidden']:
+                    counts[entry['plugin_type']] += 1
         return dict(hub_url=hub_origin, counts=counts, version_counts=version_counts, pending=pending,
-                    total=total, page=page, page_size=page_size, items=items)
+                    total=total + len(selected), page=page, page_size=page_size, items=page_entries + items,
+                    preset_sync_delayed=delayed)
     return await run_in_threadpool(overview)
 
 
@@ -140,14 +208,17 @@ def moderate(asset_id: str, actor=Depends(administrator), version: str = Form(..
     if action == 'reject' and not reason.strip():
         raise HTTPException(422, '请填写驳回原因')
     with SessionLocal() as session:
-        row = session.query(MarketAssetVersionDB).join(
+        record = session.query(MarketAssetVersionDB, MarketAssetDB.publisher_id).join(
             MarketAssetDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
-        ).filter(MarketAssetDB.asset_id == asset_id, MarketAssetDB.visibility == 'public',
+        ).filter(MarketAssetDB.asset_id == asset_id, MarketAssetDB.visibility.in_(('public', 'private')),
                  MarketAssetDB.plugin_type.in_(asset_types), MarketAssetVersionDB.version == version,
                  MarketAssetVersionDB.version_id == version_id).with_for_update().first()
+        row = record[0] if record else None
         if not row or row.moderation_status != 'PENDING' or not is_skill_in_manual_moderation_stage(
                 row.publish_result, row.moderation_status):
             raise HTTPException(409, '该版本已变更或不再待审核，请刷新列表')
+        if self_review_blocked(actor, record[1]):
+            raise HTTPException(403, '本人投稿需由其他管理员审核')
         auth = AuthContext(is_admin=False, acting_user_id=actor, acting_user_name=actor,
                            is_market_moderation_admin=True)
         try:
@@ -183,12 +254,34 @@ async def offline(asset_id: str, version: str, actor=Depends(administrator)):
     return {'asset_id': asset_id, 'name': name, 'version': version}
 
 
+def native_overrides(content):
+    with open_zip_bytes(content) as archive:
+        validate_zip_safety(archive)
+        names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+        if any(name.count('/') == 1 and name.endswith('/plugin.yaml') for name in names):
+            return PublishMetadataOverrides()
+        candidates = [name for name in names if name == 'manifest.json' or
+                      (name.count('/') == 1 and name.endswith('/manifest.json'))]
+        if len(candidates) != 1:
+            return PublishMetadataOverrides()
+        raw = safe_read_zip_member(archive, candidates[0], DecompressCounter(MAX_JSON_BYTES))
+    manifest = json.loads(raw)
+    if isinstance(manifest, dict) and manifest.get('package_type') in ('agent_template', 'agent_group'):
+        return PublishMetadataOverrides(version=None if manifest.get('version') else '1.0.0')
+    if not isinstance(manifest, dict) or manifest.get('package_type') != 'mcp':
+        return PublishMetadataOverrides()
+    identity = manifest.get('id')
+    if not isinstance(identity, str) or not NAME_PATTERN.fullmatch(identity):
+        raise HTTPException(400, '连接器 manifest.json 的 id 须以小写字母开头，仅可包含小写字母、数字和短横线')
+    return PublishMetadataOverrides(asset_name=identity)
+
+
 def inspect_bundle(content, filename):
     try:
         wrapped = prepare_publish_zip_content(
-            content, filename=filename, overrides=PublishMetadataOverrides(), default_author='enterprise',
+            content, filename=filename, overrides=native_overrides(content), default_author='enterprise',
         )
-        metadata = extract_plugin_metadata(wrapped)
+        metadata = validate_runtime_bundle(wrapped)
     except (PublishError, ValueError) as error:
         raise HTTPException(400, getattr(error, 'message', '') or '无法识别资源包，请检查 ZIP 结构和版本')
     if metadata.get('plugin_type') not in asset_types:

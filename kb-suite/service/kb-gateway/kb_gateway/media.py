@@ -127,14 +127,14 @@ def brief(registry: Registry) -> list[dict]:
     return [_entry(b) for b in _listed(registry)]
 
 
-async def _each(registry: Registry, call) -> list[dict]:
+async def _each(registry: Registry, call, *, probe: bool = False) -> list[dict]:
     async def one(backend: Backend) -> dict:
         if not backend.healthy:
             return _entry(backend, error=f"当前不可用：{backend.last_error}")
-        if not backend.has(FEATURE):
+        if not backend.has(FEATURE) and not (probe and backend.enterprise_da):
             return _entry(backend, error="这个后端不使用语音转写和视频理解设置")
         try:
-            return _entry(backend, **await call(backend))
+            return {**_entry(backend, **await call(backend)), "supported": True}
         except UpstreamError as exc:
             return _entry(backend, error=exc.message)
 
@@ -163,7 +163,7 @@ async def test(registry: Registry, kind: str, url: str, api_key: str, model: str
         body = {"api_url": url, "api_key": api_key, "model": model}
         return {"status": await backend.json("POST", f"/v1/media/{kind}/test", json=body, timeout=TEST_TIMEOUT_S)}
 
-    return await _each(registry, probe)
+    return await _each(registry, probe, probe=True)
 
 
 async def hand_over(store: Store, backend: Backend) -> bool:
