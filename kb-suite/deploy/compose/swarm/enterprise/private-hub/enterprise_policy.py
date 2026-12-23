@@ -41,7 +41,9 @@ def validate_runtime_bundle(content):
                 if not isinstance(members, list) or 'leader' not in members or len(set(members)) != len(members):
                     raise ValueError
                 for member in members:
-                    if not isinstance(member, str) or not member or '/' in member or '\\' in member:
+                    if not isinstance(member, str) or not member:
+                        raise ValueError
+                    if '/' in member or '\\' in member:
                         raise ValueError
                     folder = f'{prefix}agents/{member}/'
                     validate_expert(manifest(folder), folder, names)
@@ -62,7 +64,9 @@ def validate_expert(data, prefix, names):
     if not isinstance(persona, str) or data.get('package_type') != 'agent_template':
         raise ValueError
     folder = PurePosixPath(persona.strip().replace('\\', '/'))
-    if not folder.parts or folder.is_absolute() or '..' in folder.parts or PureWindowsPath(persona).drive:
+    if not folder.parts or '..' in folder.parts:
+        raise ValueError
+    if folder.is_absolute() or PureWindowsPath(persona).drive:
         raise ValueError
     if not any(item.startswith(f'{prefix}{folder}/') and item.endswith('.md') for item in names):
         raise ValueError

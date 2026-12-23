@@ -53,7 +53,11 @@ class AssetUploadTests(unittest.IsolatedAsyncioTestCase):
         transfer = self.enterContext(patch('agent_gateway.routing.e2a_proxy.fetch_agent_unary', side_effect=self.deliver))
         app = FastAPI()
         enterprise_files.register_enterprise_file_routes(app, SimpleNamespace(agent_client=None, channel_id='example'))
-        app.dependency_overrides[enterprise_files.require_user_plane] = lambda: None
+
+        def require_test_user():
+            return None
+
+        app.dependency_overrides[enterprise_files.require_user_plane] = require_test_user
         payload = io.BytesIO()
         manifest = dict(package_type='agent_template', name='sample-expert', id='sample-expert',
                         persona={'dir': './persona'}, version='1.0.0', description='Sample expert')

@@ -480,11 +480,11 @@ def test_enterprise_mineru_for_delegated_users(enterprise):
         assert client.get("/v1/mineru", headers=delegated(tenant="org_b")).json()["saved"] is None
         for kind in ("asr", "video"):
             path = f"/v1/media/{kind}"
-            value = dict(enabled=True, model="demo", api_url="https://media.example.org", api_key="synthetic")
+            value = dict(enabled=True, model="demo", api_url="https://media.example.org", api_key=secrets.token_hex(16))
             saved = client.put(path, headers=delegated(), json=value)
             assert saved.status_code == 200 and saved.json()["saved"]["api_key"] == "******"
             assert client.get(path, headers=delegated("operator_b")).json()["saved"] is None
-            assert client.get(path + "/status", headers=delegated("operator_b")).status_code == 200
+            assert client.get(f"{path}/status", headers=delegated("operator_b")).status_code == 200
         path = "/v1/settings?backend=dap"
         assert client.put(path, headers=delegated(), json={"parse_pdf": False}).status_code == 200
         assert client.get(path, headers=delegated("operator_b")).json() == {}

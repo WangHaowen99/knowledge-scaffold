@@ -13,7 +13,9 @@ from .registry import Backend, UpstreamError
 class PersonalSettings:
     def __init__(self, principal: Principal):
         user = principal.user
-        if not user or not user.tenant or not user.user or user.engine_binding:
+        if not user or user.engine_binding:
+            raise AuthError(403, "需要用户本人登录后设置")
+        if not user.tenant or not user.user:
             raise AuthError(403, "需要用户本人登录后设置")
         identity = json.dumps([user.tenant, user.user], ensure_ascii=False).encode()
         self.directory = Path(get_settings().state_dir) / "users" / hashlib.sha256(identity).hexdigest()

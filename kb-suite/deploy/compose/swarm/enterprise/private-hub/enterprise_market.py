@@ -87,10 +87,17 @@ def self_review_blocked(actor, publisher):
 def filter_presets(items, name, version, publisher, moderation, status, action):
     if (publisher and not official_match(publisher)) or moderation not in {'', 'APPROVED'}:
         return []
-    return [row for row in items
-            if name.casefold() in row['display_name'].casefold() and version.casefold() in row['version'].casefold()
-            and (not status or status == ('offline' if row['hidden'] else row['publish_result']))
-            and (not action or action == ('restore' if row['hidden'] else 'offline'))]
+    matches = []
+    for row in items:
+        if name.casefold() not in row['display_name'].casefold() or version.casefold() not in row['version'].casefold():
+            continue
+        current_status = 'offline' if row['hidden'] else row['publish_result']
+        current_action = 'restore' if row['hidden'] else 'offline'
+        if status and status != current_status:
+            continue
+        if not action or action == current_action:
+            matches.append(row)
+    return matches
 
 
 def filter_packages(query, asset, release, linked, name, version, publisher, moderation, status, action):
@@ -260,8 +267,10 @@ def native_overrides(content):
         names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
         if any(name.count('/') == 1 and name.endswith('/plugin.yaml') for name in names):
             return PublishMetadataOverrides()
-        candidates = [name for name in names if name == 'manifest.json' or
-                      (name.count('/') == 1 and name.endswith('/manifest.json'))]
+        candidates = []
+        for name in names:
+            if name == 'manifest.json' or (name.count('/') == 1 and name.endswith('/manifest.json')):
+                candidates.append(name)
         if len(candidates) != 1:
             return PublishMetadataOverrides()
         raw = safe_read_zip_member(archive, candidates[0], DecompressCounter(MAX_JSON_BYTES))

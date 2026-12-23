@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import re
+import ssl
 import zipfile
 from urllib.parse import quote, urlsplit
 
@@ -136,21 +137,31 @@ def connector_archive(row, spec):
     return buffer.getvalue()
 
 
-def skill_archive(spec):
-    url = spec.get('source_url') or ''
-    parsed = urlsplit(url)
+def skill_download_context(parsed):
     host = parsed.hostname or ''
     allowed = os.getenv('ENTERPRISE_SKILL_DOWNLOAD_HOSTS', 'skills.example.org').split(',')
-    if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (443, None)
-            or not (host in allowed or re.fullmatch(r'[a-z0-9-]+[.]obs[.][a-z0-9-]+[.]myhuaweicloud[.]com', host))):
+    trusted_host = host in allowed or re.fullmatch(r'[a-z0-9-]+[.]obs[.][a-z0-9-]+[.]myhuaweicloud[.]com', host)
+    if parsed.scheme != 'https' or parsed.port not in (443, None) or not trusted_host:
         raise HTTPException(409, '当前技能源没有可下载的归档，请联系管理员检查来源')
-    target = url
-    if host == 'skills.example.org':
-        if not parsed.path.startswith('/enterprise-skills/') or '..' in parsed.path:
-            raise HTTPException(409, '请选择有效的企业技能包')
-        target = 'http://hub-objects:8333' + parsed.path + '?' + parsed.query
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(409, '技能包地址不能包含登录信息')
+    if host != 'skills.example.org':
+        return True
+    if not parsed.path.startswith('/enterprise-skills/') or '..' in parsed.path:
+        raise HTTPException(409, '请选择有效的企业技能包')
+    return ssl.create_default_context(cafile='/etc/skillhub/roots.pem')
+
+
+def skill_archive(spec):
+    url = spec.get('source_url') or ''
     try:
-        with httpx.stream('GET', target, timeout=25, trust_env=False, follow_redirects=False) as response:
+        verify = skill_download_context(urlsplit(url))
+    except ValueError:
+        raise HTTPException(409, '技能包地址无效') from None
+    except OSError:
+        raise HTTPException(502, '企业技能下载证书不可用') from None
+    try:
+        with httpx.stream('GET', url, verify=verify, timeout=25, trust_env=False, follow_redirects=False) as response:
             response.raise_for_status()
             data = bytearray()
             for chunk in response.iter_bytes(65536):
@@ -211,6 +222,28 @@ def interactions(keys, actor, action=None):
         return result
 
 
+def published_links(session, linked):
+    if not linked:
+        return {}
+    published = session.query(MarketAssetDB.asset_id).filter(
+        MarketAssetDB.asset_id.in_(linked), MarketAssetDB.visibility == 'public',
+        func.coalesce(MarketAssetDB.public_latest_version, '') != '')
+    return {asset_id: linked[asset_id] for asset_id, in published}
+
+
+def runtime_items(entries, visible):
+    items = []
+    for item in entries:
+        if not item.get('enabled') or not item.get('template_id'):
+            continue
+        if item['key'] not in visible and item.get('asset_id') not in visible:
+            continue
+        items.append(dict(key=item['key'], kind=item['kind'], template_id=item['template_id'],
+                          title=item['title'], revision=item.get('revision') or '1',
+                          description=item['description'], asset_id=item.get('asset_id', '')))
+    return items
+
+
 def install_routes(app, base, administrator):
     @app.get('/api/v1/runtime-presets')
     def runtime_presets(request: Request):
@@ -225,16 +258,9 @@ def install_routes(app, base, administrator):
             if delayed:
                 raise HTTPException(503, '预置目录同步中')
             visible = {row['asset_id'] for row in cards if row['preset'] and not row['hidden']}
-            if linked:
-                visible.update(asset_id for asset_id, in session.query(MarketAssetDB.asset_id).filter(
-                    MarketAssetDB.asset_id.in_(linked), MarketAssetDB.visibility == 'public',
-                    func.coalesce(MarketAssetDB.public_latest_version, '') != ''))
+            visible.update(published_links(session, linked))
         entries = json.loads(presets.source.read_bytes())
-        return {'items': [dict(key=item['key'], kind=item['kind'], template_id=item['template_id'],
-                               title=item['title'], revision=item.get('revision') or '1',
-                               description=item['description'], asset_id=item.get('asset_id', ''))
-                          for item in entries if item.get('enabled') and item.get('template_id')
-                          and (item['key'] in visible or item.get('asset_id') in visible)]}
+        return {'items': runtime_items(entries, visible)}
 
     @app.get('/api/v1/enterprise-presets')
     def gallery_presets(viewer=Depends(require_auth)):
@@ -242,25 +268,22 @@ def install_routes(app, base, administrator):
 
         with SessionLocal() as session:
             rows, linked, _ = presets.entries(session)
-            if linked:
-                linked = {asset_id: linked[asset_id] for asset_id, in session.query(MarketAssetDB.asset_id).filter(
-                    MarketAssetDB.asset_id.in_(linked), MarketAssetDB.visibility == 'public',
-                    func.coalesce(MarketAssetDB.public_latest_version, '') != '')}
+            linked = published_links(session, linked)
         return {'items': [row for row in rows if not row['hidden']], 'linked': sorted(linked), 'titles': linked}
 
     base_url = '/api/v1/enterprise-presets'
 
-    @app.get(base_url + '/interactions')
+    @app.get(f'{base_url}/interactions')
     def reactions(ids: str, viewer=Depends(require_auth)):
         allowed = {item['asset_id'] for item in gallery_presets(viewer)['items']}
         return interactions([key for key in ids.split(',')[:100] if key in allowed], viewer.acting_user_id)
 
-    @app.get(base_url + '/{key}/interactions')
+    @app.get(f'{base_url}/{{key}}/interactions')
     def reaction(key: str, viewer=Depends(require_auth)):
         selected(key)
         return {'code': 200, 'data': interactions([key], viewer.acting_user_id)[0]}
 
-    @app.post(base_url + '/{key}/interact')
+    @app.post(f'{base_url}/{{key}}/interact')
     def toggle(key: str, body: dict, viewer=Depends(require_auth)):
         selected(key)
         action = body.get('action_type')
@@ -270,11 +293,11 @@ def install_routes(app, base, administrator):
         return {'code': 200, 'data': dict(result, action_type=action,
                                           active=result['liked' if action == 'like' else 'starred'])}
 
-    @app.get(base_url + '/{key}/versions/{version}')
+    @app.get(f'{base_url}/{{key}}/versions/{{version}}')
     def detail(key: str, version: str, viewer=Depends(require_auth)):
         return {'code': 200, 'data': selected(key, version)}
 
-    @app.get(base_url + '/{key}/versions/{version}/files')
+    @app.get(f'{base_url}/{{key}}/versions/{{version}}/files')
     def files(key: str, version: str, with_content: str = '', viewer=Depends(require_auth)):
         data = package(selected(key, version))
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -285,13 +308,13 @@ def install_routes(app, base, administrator):
                 content = raw.decode('utf8', errors='replace')
         return {'code': 200, 'data': dict(files=listing, content=content, content_path=with_content or None)}
 
-    @app.get(base_url + '/{key}/artifact')
+    @app.get(f'{base_url}/{{key}}/artifact')
     def artifact(key: str, version: str = '', viewer=Depends(require_auth)):
         row = selected(key, version)
         url = f"{base_url}/{key}/download?version={quote(row['version'], safe='')}"
         return {'code': 200, 'data': dict(download_url=url, asset_id=key, name=row['name'], version=row['version'])}
 
-    @app.get(base_url + '/{key}/download')
+    @app.get(f'{base_url}/{{key}}/download')
     def download(key: str, version: str, viewer=Depends(require_auth)):
         row = selected(key, version)
         content = package(row)

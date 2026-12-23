@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -86,7 +86,7 @@ def web_image(service, base, dist):
                        str(dist.resolve()), data=recipe.encode())
     marker = '/hub-sso/publish' if service == 'user-web' else '/api/v1/auth/workswarm/enter'
     result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint', 'grep',
-                 '--', image, '-rFq', '--', marker, f'{root}/assets', check=False)
+                 '--', image, '-rFq', '--', marker, str(PurePosixPath(root) / 'assets'), check=False)
     if result.returncode:
         raise ValueError(f'{service}: missing WorkSwarm marketplace sign-in. Rebuild the frontends or pass --{service}-dist.')
     return image
@@ -96,7 +96,7 @@ def verify_preset_images(manifest):
     platform = manifest['platform']
     checks = [
         (platform['manager-web'], 'manager-web', ['grep', '-rFq', '--', 'enterpriseMarket.presetAbout',
-                                                WEB_ROOTS['manager-web'] + '/assets']),
+                                                str(PurePosixPath(WEB_ROOTS['manager-web']) / 'assets')]),
         (manifest['hub']['hub-frontend'], 'hub-frontend', ['grep', '-rFq', '--', '/enterprise-presets',
                                                          '/usr/share/nginx/html']),
         (platform['manager'], 'manager', ['python', '-B', '-c',

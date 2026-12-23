@@ -46,6 +46,27 @@ class PresetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()
 
+    def test_skill_archive_keeps_signed_https_url_and_trusts_managed_edge(self):
+        source = 'https://skills.example.org/enterprise-skills/demo.zip?part=one%2Ftwo'
+        response = httpx.Response(200, request=httpx.Request('GET', source), content=b'sample')
+        with patch('preset_catalog.ssl.create_default_context') as context, patch('preset_catalog.httpx.stream') as stream:
+            stream.return_value.__enter__.return_value = response
+            self.assertEqual(preset_catalog.skill_archive({'source_url': source}), b'sample')
+        context.assert_called_once_with(cafile='/etc/skillhub/roots.pem')
+        stream.assert_called_once_with('GET', source, verify=context.return_value, timeout=25,
+                                       trust_env=False, follow_redirects=False)
+
+    def test_skill_archive_rejects_invalid_sources_before_download(self):
+        sources = ('https://unlisted.example.org/demo.zip', 'https://skills.example.org/other/demo.zip',
+                   'https://skills.example.org:8080/enterprise-skills/demo.zip',
+                   'https://skills.example.org/enterprise-skills/../demo.zip')
+        with patch('preset_catalog.httpx.stream') as stream:
+            for source in sources:
+                with self.subTest(source=source), self.assertRaises(preset_catalog.HTTPException) as error:
+                    preset_catalog.skill_archive({'source_url': source})
+                self.assertEqual(error.exception.status_code, 409)
+            stream.assert_not_called()
+
     async def test_public_download_requires_login_and_rechecks_offline(self):
         import io
         import zipfile
@@ -53,8 +74,8 @@ class PresetTests(unittest.IsolatedAsyncioTestCase):
         self.save(dict(self.connector, transport='streamable-http', service='sample-link',
                        fields=['Authorization'], url='https://private.example.org', headers={'Authorization': 'private'}))
         endpoint = 'https://gallery.example.org/api/v1/enterprise-presets/preset-connector'
-        metadata = await self.client.get(endpoint + '/artifact')
-        link = 'https://gallery.example.org' + metadata.json()['data']['download_url']
+        metadata = await self.client.get(f'{endpoint}/artifact')
+        link = httpx.URL(endpoint).join(metadata.json()['data']['download_url'])
         response = await self.client.get(link)
         self.assertEqual(response.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
@@ -84,16 +105,17 @@ class PresetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_downstream_restarts_and_retries_do_not_relist_hidden_entries(self):
         self.save(self.connector)
-        path = 'presets/' + self.connector['key']
+        path = f"presets/{self.connector['key']}"
         response = await self.client.delete(path, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.save(dict(self.connector, title='Edited connector'))
         with patch.object(preset_catalog, 'presets', preset_catalog.PresetCatalog(self.source, self.store)):
             self.assertEqual((await self.gallery())['items'], [])
         self.user['is_platform_admin'] = False
-        self.assertEqual((await self.client.post(path + '/restore', headers=self.headers)).status_code, 403)
+        restore = f'{path}/restore'
+        self.assertEqual((await self.client.post(restore, headers=self.headers)).status_code, 403)
         self.user['is_platform_admin'] = True
-        self.assertEqual((await self.client.post(path + '/restore', headers=self.headers)).status_code, 200)
+        self.assertEqual((await self.client.post(restore, headers=self.headers)).status_code, 200)
         entry, = (await self.gallery())['items']
         self.assertEqual((entry['display_name'], entry['version']), ('Edited connector', '2'))
         self.save()

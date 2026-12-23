@@ -121,6 +121,7 @@ services:
       - ./enterprise_market.py:/adapter/enterprise_market.py:ro
       - ./preset_catalog.py:/adapter/preset_catalog.py:ro
       - presets:/catalog:ro
+      - trust:/etc/skillhub:ro
       - ./enterprise_policy.py:/adapter/enterprise_policy.py:ro
       - ./enterprise_sso.py:/adapter/enterprise_sso.py:ro
       - ./identity_extensions:/adapter/identity_extensions:ro
@@ -187,7 +188,9 @@ services:
     depends_on:
       hub-backend: {condition: service_healthy}
     networks:
-      default: {}
+      default:
+        aliases:
+          - skills.example.org
       link:
         aliases: [enterprise-market, skills.example.org]
     volumes:
