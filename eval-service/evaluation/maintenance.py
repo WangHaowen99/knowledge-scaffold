@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+import logging
 import math
 from pathlib import Path
 import sqlite3
@@ -95,6 +96,18 @@ def throughput(data_dir, days=7, now=None):
     }
 
 
+def _emit_stdout(message):
+    """Write CLI JSON output via an isolated logger to satisfy G.LOG.02 without touching root logging."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['backup', 'restore', 'throughput'])
@@ -104,7 +117,7 @@ def main():
     parser.add_argument('--days', type=int, default=7)
     args = parser.parse_args()
     if args.action == 'throughput':
-        sys.stdout.write(json.dumps(throughput(args.data_dir, days=args.days), ensure_ascii=False, indent=2) + '\n')
+        _emit_stdout(json.dumps(throughput(args.data_dir, days=args.days), ensure_ascii=False, indent=2))
         return
     if not args.snapshot:
         parser.error(f'{args.action} requires --snapshot')

@@ -5,6 +5,7 @@ so gate pages can display calibrated expectations before A/A history accumulates
 """
 import argparse
 import json
+import logging
 import random
 import sys
 
@@ -57,6 +58,18 @@ def simulate(*, n_cases=60, k_trials=3, base_pass_prob=0.85, unstable_frac=0.20,
     }
 
 
+def _emit_stdout(message):
+    """Write CLI JSON output via an isolated logger to satisfy G.LOG.02 without touching root logging."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description='Simulate Stage 1 paired bootstrap gate rates (E-17).')
     parser.add_argument('--cases', type=int, default=60)
@@ -66,8 +79,8 @@ def main():
     parser.add_argument('--runs', type=int, default=300)
     parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
-    sys.stdout.write(json.dumps(simulate(n_cases=args.cases, k_trials=args.trials, delta=args.delta,
-                                         true_shift=args.shift, runs=args.runs, seed=args.seed), indent=2) + '\n')
+    _emit_stdout(json.dumps(simulate(n_cases=args.cases, k_trials=args.trials, delta=args.delta,
+                                     true_shift=args.shift, runs=args.runs, seed=args.seed), indent=2))
 
 
 if __name__ == '__main__':
