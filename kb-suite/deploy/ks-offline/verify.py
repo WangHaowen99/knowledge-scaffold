@@ -15,6 +15,7 @@ from urllib.parse import urlunsplit
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.append(str(ROOT / 'kb-suite/deploy/compose/swarm/enterprise'))
 from enterprise_cli import executable, run
+import start
 
 LOG = logging.Logger('ks_offline.verify', level=logging.INFO)
 MANIFEST = json.loads((ROOT / 'images.json').read_bytes())
@@ -40,11 +41,26 @@ def images():
         raise ValueError('Unexpected offline image platform or ID')
 
 
+def desktop_settings(host, port, bind):
+    origin = os.getenv('IDENTITY_DESKTOP_SERVER_ORIGIN', '').strip()
+    if origin:
+        target = start.desktop_tls.endpoint({'IDENTITY_DESKTOP_SERVER_ORIGIN': origin})
+        if not target.auto_tls or target.host != host or target.port != port:
+            raise ValueError('Set IDENTITY_DESKTOP_SERVER_ORIGIN to the HTTPS origin of KBS_PUBLIC_HOST:KBS_USER_PORT')
+    if int(os.getenv('ENT_WEB_PORT', port)) != port or os.getenv('ENT_WEB_BIND', bind) != bind:
+        raise ValueError('ENT_WEB_PORT and ENT_WEB_BIND must match KBS_USER_PORT and KBS_WEB_BIND')
+    return origin
+
+
 def configure():
     images()
     path = STATE / 'deploy.env'
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.exists():
+        saved = dict(line.split('=', 1) for line in path.read_text().splitlines())
+        origin = desktop_settings(saved['KBS_PUBLIC_HOST'], int(saved['KBS_USER_PORT']), saved['KBS_WEB_BIND'])
+        if origin and origin != saved.get('IDENTITY_DESKTOP_SERVER_ORIGIN'):
+            raise ValueError('Reuse the original IDENTITY_DESKTOP_SERVER_ORIGIN for this installation')
         return
     host = os.getenv('KBS_PUBLIC_HOST', '').strip().lower()
     if not host and sys.stdin.isatty():
@@ -53,13 +69,18 @@ def configure():
     if not re.fullmatch('[a-z0-9][a-z0-9.-]*', host) or host == '0.0.0.0':
         raise ValueError('Set KBS_PUBLIC_HOST to the browser-visible host without a scheme or port')
     default_bind = '127.0.0.1' if host in ('localhost', '127.0.0.1') else '0.0.0.0'
-    bind = str(ipaddress.IPv4Address(os.getenv('KBS_WEB_BIND', default_bind)))
+    bind = str(ipaddress.IPv4Address(os.getenv('KBS_WEB_BIND', os.getenv('ENT_WEB_BIND', default_bind))))
     ports = {key: int(os.getenv(key, default)) for key, default in PORTS.items()}
+    if 'KBS_USER_PORT' not in os.environ and 'ENT_WEB_PORT' in os.environ:
+        ports['KBS_USER_PORT'] = int(os.environ['ENT_WEB_PORT'])
     if len(set(ports.values())) != len(ports) or not all(1024 <= port <= 65535 for port in ports.values()):
         raise ValueError('Use distinct ports in the range 1024..65535')
     values = dict(ports, KBS_PUBLIC_HOST=host, KBS_WEB_BIND=bind, KBS_SKILLHUB_BIND=bind,
                   KBS_ALLOWED_HOSTS='localhost,127.0.0.1,agentserver,gateway,' + host,
                   KBS_SKILLHUB_ORIGIN=web_origin(host, ports['KBS_SKILLHUB_PORT']))
+    origin = desktop_settings(host, ports['KBS_USER_PORT'], bind)
+    if origin:
+        values['IDENTITY_DESKTOP_SERVER_ORIGIN'] = origin
     with path.open('x', encoding='utf-8') as stream:
         for name, value in values.items():
             stream.write(f'{name}={value}\n')
@@ -91,11 +112,12 @@ def verify_project(project, expected):
 def services():
     project = os.environ['KBS_ENTERPRISE_PROJECT']
     main = MANIFEST['platform']
-    frontend = {'identity', 'manager', 'manager-web', 'gateway', 'user-web', 'web-server',
-                'agentserver', 'postgres', 'redis', 'minio'}
+    frontend, knowledge = start.offline_groups()
     platform = verify_project(project, {name: main[name] for name in frontend})
-    verify_project(os.environ['KBS_PROJECT'], {name: main[name] for name in main.keys() - frontend})
+    verify_project(os.environ['KBS_PROJECT'], {name: main[name] for name in knowledge})
     verify_project(project + '-skills', MANIFEST['hub'])
+    start.desktop_tls.wait_ready(STATE / 'desktop-https/compose.https.json', timeout=30)
+    LOG.info('Verified desktop HTTPS and HTTP on the shared workstation port.')
     for role in ('gateway', 'agentserver'):
         docker('exec', platform[role], 'python', '/opt/enterprise-migrate-plugins.py', '--check-only',
                '--source', '/home/app/.jiuwenswarm/profile/application_plugins')

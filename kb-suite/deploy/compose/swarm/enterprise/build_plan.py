@@ -136,6 +136,8 @@ def inputs(refs, *, authz=False, backends=None):
             paths = [directory / name for name in names]
         else:
             paths = [directory / name for name in ("Dockerfile", "pyproject.toml", role.replace("-", "_"))]
+        if role == "authz-admin":
+            paths.append(directory / "frontend")
         if role in ADAPTERS:
             paths.extend(SERVICE / "provider-kit" / name for name in ("pyproject.toml", "kb_provider_kit"))
         hashes[role] = images.digest_files(paths)

@@ -128,18 +128,21 @@ def adapter_revision():
     return digest.hexdigest()[:16]
 
 
+def gallery_image():
+    patch = (HERE / 'gallery-presets.patch').read_bytes().replace(b'\r\n', b'\n')
+    return 'skillhub-gallery:' + REVISION + '-' + hashlib.sha256(patch).hexdigest()[:12]
+
+
 def stack(api, directory, project, port, origin, user_origin='', hub_origin='', bind=''):
     command = api.compose_command() + ['-p', project, '-f', str(HERE / 'stack.yaml')]
     hub = site(port, hub_origin, bind)
     listen = f"[{hub['bind']}]" if ':' in hub['bind'] else hub['bind']
-    gallery_patch = (HERE / 'gallery-presets.patch').read_bytes().replace(b'\r\n', b'\n')
-    gallery_tag = REVISION + '-' + hashlib.sha256(gallery_patch).hexdigest()[:12]
     settings = dict(os.environ, HUB_PORT=str(port), HUB_SOURCE=(directory / ('skillhub-' + REVISION)).as_posix(),
                     HUB_ORIGIN=hub['origin'], HUB_AUTHORITY=hub['authority'], HUB_BIND=listen,
                     HUB_COOKIE_SECURE='true' if hub['secure'] else 'auto',
                     HUB_MANAGER_ORIGIN=origin, HUB_USER_ORIGIN=user_origin, HUB_ADAPTER_REVISION=adapter_revision(),
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
-                    HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + gallery_tag))
+                    HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', gallery_image()))
     index = os.getenv('KBS_PYPI_INDEX', '').strip() or 'https://pypi.tuna.tsinghua.edu.cn/simple'
     if index:
         host = urlparse(index).hostname or ''
