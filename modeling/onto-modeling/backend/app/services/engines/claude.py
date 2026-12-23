@@ -14,8 +14,12 @@ import asyncio
 import json
 import logging
 import os
+import re
+import shutil
+import subprocess
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +32,50 @@ from .jiuwen_progress import THINKING_EVERY
 _log = logging.getLogger(__name__)
 _RAW_ERROR_PATTERN = None  # 延迟编译
 _CONFIG_ERROR_PATTERN = None
+
+_SUBAGENT_MODEL_ENV = frozenset({
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+    "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+})
+
+
+@lru_cache(maxsize=16)
+def _check_cli_model_policy(path: str, mtime_ns: int, size: int) -> None:
+    """Cache by executable identity; older CLIs may silently ignore FORCE."""
+    try:
+        # The executable is resolved from deployment config or the bundled SDK;
+        # only the fixed --version argument is passed, without shell parsing.
+        result = subprocess.run(  # NOSONAR(S4721): reviewed CLI version probe, no user command input.
+            [path, "--version"], capture_output=True, text=True,
+            timeout=10, check=True, shell=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("无法核实 Claude CLI 版本，子 Agent 模型约束未启动") from exc
+    version = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", result.stdout)
+    if not version or tuple(map(int, version.groups())) < (2, 1, 332):
+        raise RuntimeError("子 Agent 模型约束需要 Claude CLI 2.1.332 或更新版本，请升级 SDK 或 ONTO_WEB_CLI_PATH")
+
+
+def _model_policy_cli_path() -> str:
+    import claude_agent_sdk
+
+    if config.CLI_PATH:
+        candidate = config.CLI_PATH
+    else:
+        bundled = Path(claude_agent_sdk.__file__).parent / "_bundled"
+        candidate = str(bundled / "claude")
+        if not Path(candidate).is_file():
+            candidate = str(bundled / "claude.exe")
+        if not Path(candidate).is_file():
+            candidate = shutil.which("claude") or ""
+    resolved = shutil.which(candidate) if candidate else None
+    if not resolved:
+        raise RuntimeError("找不到支持子 Agent 模型约束的 Claude CLI")
+    path = Path(resolved).resolve()
+    stat = path.stat()
+    _check_cli_model_policy(str(path), stat.st_mtime_ns, stat.st_size)
+    return str(path)
 
 
 def _looks_like_config_error(text: str) -> bool:
@@ -194,14 +242,8 @@ def _session_env(owner: str = "") -> dict:
     elif config.MAX_THINKING_TOKENS:
         env["MAX_THINKING_TOKENS"] = config.MAX_THINKING_TOKENS
 
-    if owner:
-        # 个人配置出错要让本次连接失败，吞掉会悄悄改用部署机的 Key
-        env.update(model_settings.session_env(owner))
-    else:
-        try:
-            env.update(model_settings.session_env())
-        except Exception:  # noqa: BLE001 - 管理员配置读不出时沿用部署环境变量（原行为）
-            _log.warning("读取管理员模型配置失败，沿用部署环境", exc_info=True)
+    # 配置读取失败必须阻止连接，不能丢失凭据或子 Agent 模型约束后继续。
+    env.update(model_settings.session_env(owner) if owner else model_settings.session_env())
     body = _thinking_extra_body(env, model_settings.thinking_enabled())
     if body:
         env["CLAUDE_CODE_EXTRA_BODY"] = body
@@ -553,12 +595,19 @@ class ClaudeEngine(ObservableEngine):
 
     def _create_client(self, options: Any) -> Any:
         """测试替换点：单测注入假客户端，避免拉起真实 CLI 子进程。"""
+        from ...governance import agent_exec, agent_identity
+
+        verified_cli = _model_policy_cli_path()
+        if options.cli_path == str(agent_identity.CLI_SHIM):
+            options.env[agent_exec.REAL_CLI_ENV] = verified_cli
+        else:
+            options.cli_path = verified_cli
         return ClaudeSDKClient(options=options)
 
     async def connect(self) -> bool:
         _mark_workspace_trusted(self._ctx.cwd)
         resume_id = self._ctx.load_resume_token()
-        client = self._create_client(self._build_options(resume_id))
+        client = await asyncio.to_thread(self._create_client, self._build_options(resume_id))
         try:
             await client.connect()
         except Exception:
@@ -567,7 +616,7 @@ class ClaudeEngine(ObservableEngine):
             # resume 失败（transcript 缺失/损坏）：清掉续接点，全新会话重试
             self._ctx.clear_resume_token()
             resume_id = None
-            client = self._create_client(self._build_options(None))
+            client = await asyncio.to_thread(self._create_client, self._build_options(None))
             await client.connect()
         self.resume_attempted = bool(resume_id)
         self._received_any = False
@@ -1035,17 +1084,16 @@ class ClaudeEngine(ObservableEngine):
                    "PostToolUse": [HookMatcher(matcher="Bash", hooks=[after])],
                    "PostToolUseFailure": [HookMatcher(hooks=[after])]},
         )
-        if self._ctx.model_owner:
-            # 部署机 ~/.claude/settings.json 的 env 会盖过上面的 env 参数（实测），
-            # 个人 Key 若被它覆盖就会悄悄改用部署机的 Key；--settings 优先级更高。
-            # 只覆盖网关 / Key / 模型，其余变量仍与管理员配置下的会话一致。
-            # 管理员配置（model_owner 为空）不走这里，保持原行为
-            gateway_env = {
-                name: value
-                for name, value in kwargs["env"].items()
-                if name.startswith("ANTHROPIC_")
-            }
-            kwargs["settings"] = json.dumps({"env": gateway_env})
+        # --settings outranks user/project settings for both admin and personal
+        # sessions. Preserve a single gateway/key/model tuple and child policy.
+        gateway_env = {
+            name: value
+            for name, value in kwargs["env"].items()
+            if name.startswith("ANTHROPIC_") or name in _SUBAGENT_MODEL_ENV
+        }
+        kwargs["settings"] = json.dumps({"env": gateway_env})
+        if kwargs["env"].get("ANTHROPIC_MODEL"):
+            kwargs["model"] = kwargs["env"]["ANTHROPIC_MODEL"]
         if resume_id:
             kwargs["resume"] = resume_id
         if config.CLI_PATH:
