@@ -54,8 +54,8 @@ export default function AccessOverview(props) {
   const { rows, total } = useMemo(() => accessPage(index, names, search, page, pageSize),
     [index, names, search, page]);
   const columns = [
-    { title: '成员', width: '21%', render: (_, { user }) => <Person label={names.user(user)} color="blue" /> },
-    { title: '知识库 / 知识空间', width: '21%', render: (_, { library }) => (
+    { title: '成员', width: '24%', render: (_, { user }) => <Person label={names.user(user)} color="blue" /> },
+    { title: '知识库 / 知识空间', width: '22%', render: (_, { library }) => (
       <div className="library-stack">
         <button className="group-link library-link" type="button" disabled={busy}
           onClick={() => selectLibrary(library.kb_id)}>
@@ -70,7 +70,7 @@ export default function AccessOverview(props) {
     { title: '整库权限', render: (_, { library, user, actions }) => (
       <span className="abilities">{library.owner === user ? '管理知识库及全部内容' : actionLabels(actions)}</span>
     ) },
-    { title: '知识角色与来源', width: '28%', render: (_, { grants }) => <Origins {...{ grants, names, roles }} /> },
+    { title: '知识角色与来源', width: '26%', render: (_, { grants }) => <Origins {...{ grants, names, roles }} /> },
     { title: '操作', width: 72, align: 'right', render: (_, row) => (
       <Button type="link" size="small" disabled={busy} onClick={() => setDetail(row)}>详情</Button>
     ) },

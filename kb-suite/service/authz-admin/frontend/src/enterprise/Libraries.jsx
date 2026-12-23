@@ -72,7 +72,7 @@ function AccessList({ data, library, names, space, go, busy, open }) {
       </button>
     ) : (
       <Person label={names.subject(row)} type={row.subject_type}
-        color={row.subject_type === 'group' ? 'purple' : row.source === 'ownership' ? 'green'
+        color={row.subject_type === 'group' ? 'purple' : row.source === 'ownership' ? 'brand'
           : row.source === 'owner' ? 'sand' : 'blue'} />
     ) },
     { title: '知识角色', width: '18%', render: (_, row) => {

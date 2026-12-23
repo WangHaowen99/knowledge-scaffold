@@ -134,7 +134,7 @@ export function Spaces(props) {
         ...s.create_groups.map((id) => ({ key: 'g:' + id, label: names.group(id), type: 'group' })),
       ]} empty="无人可建库" />
     ) },
-    { title: '操作', width: canEdit ? 215 : 154, align: 'right', render: (_, s) => (
+    { title: '操作', width: canEdit ? 228 : 154, align: 'right', render: (_, s) => (
       <>
         <Button type="link" size="small" disabled={busy} onClick={() => go('libraries', s.space_id)}>查看知识库</Button>
         {canEdit && <Button type="link" size="small" disabled={busy} onClick={() => setAdmin(s.space_id)}>管理员</Button>}
