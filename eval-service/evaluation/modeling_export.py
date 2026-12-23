@@ -36,7 +36,7 @@ def report(text):
     lines, kept, passed, case, in_reason = text.split('\n'), [], 0, None, False
     for line in lines:
         heading = CASE.match(line)
-        if heading or line.startswith('## ') or (line.startswith('### ') and not heading):
+        if heading or line.startswith(('## ', '### ')):
             case = heading.group(2) if heading else None
             in_reason = False
             if case == 'pass':
@@ -84,4 +84,10 @@ def suggestions(text):
 def derived(values):
     """The modeling copies of whichever of the report, answers and suggestions ``values`` holds."""
     render = {'report.md': report, 'answers.json': answers, 'suggestions.md': suggestions}
-    return {NAMES[name]: render[name](body) for name, body in values.items() if name in NAMES and body is not None}
+    out = {}
+    for name, body in values.items():
+        target = NAMES.get(name)
+        renderer = render.get(name)
+        if target and renderer and body is not None:
+            out[target] = renderer(body)
+    return out

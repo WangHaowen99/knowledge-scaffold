@@ -4,6 +4,7 @@ Every candidate outcome drafts a lesson. Before publishing a lesson to modeling,
 gate, test and holdout questions via ``suggestions.common()`` to block wording leaks. Rejected/returned
 candidates can register their ``diff_digest`` as ``blocked_digest`` to block identical retries.
 """
+import json
 import time
 import uuid
 from typing import Literal
@@ -66,14 +67,14 @@ def draft_with_judge(judge, judge_settings, *, pattern, candidate, outcome, summ
                 'temperature': 0,
                 'messages': [
                     {'role': 'system', 'content': '根据候选验证结果起草一条泛化的知识库经验（summary/rule_lesson/boundary），不要包含具体题面或个例数值。'},
-                    {'role': 'user', 'content': __import__('json').dumps(prompt, ensure_ascii=False)},
+                    {'role': 'user', 'content': json.dumps(prompt, ensure_ascii=False)},
                 ],
                 'tools': [{'type': 'function', 'function': {'name': 'submit_lesson', 'parameters': schema}}],
                 'tool_choice': {'type': 'function', 'function': {'name': 'submit_lesson'}},
             },
         )
         call = resp['choices'][0]['message']['tool_calls'][0]['function']
-        data = __import__('json').loads(call['arguments'])
+        data = json.loads(call['arguments'])
         if isinstance(data, dict) and call.get('name') == 'submit_lesson':
             return {
                 'summary': str(data.get('summary') or '')[:2000],

@@ -117,12 +117,13 @@ def record(store, jobs, packages, owner, run, body, token, actor):
     }
     for item in items_dump or ():
         existing_item = store.get_suggestion_item(item['item_id'])
-        if (
+        unauthorized_item = (
             not existing_item
             or existing_item.get('run_id') not in allowed_run_ids
             or existing_item.get('owner') != owner
-            or (package and existing_item.get('ontology_id') != package)
-        ):
+        )
+        wrong_package = bool(package and existing_item and existing_item.get('ontology_id') != package)
+        if unauthorized_item or wrong_package:
             raise Failure('item_not_found', f"建议条目 {item['item_id']} 不属于当前轮次或无权修改", 403, 'authorization')
 
     now = time.time()

@@ -120,7 +120,9 @@ def added_text(workspace: Path, doc: Path, base: str | None) -> str:
         cmd.append(base)
     cmd += ['--', rel]
     try:
-        out = subprocess.run(cmd, cwd=workspace, text=True, capture_output=True, check=True).stdout
+        out = subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
+            cmd, cwd=workspace, text=True, capture_output=True, check=True,
+        ).stdout
     except Exception:
         return doc.read_text(encoding='utf-8')
     added_lines = [
@@ -136,7 +138,7 @@ def changed_docs(workspace: Path, base: str | None) -> list[Path]:
     """git 视角的本体文档改动；base 为 None 时取工作区全部未入库改动。"""
     def git(*args: str) -> list[str]:
         try:
-            out = subprocess.run(
+            out = subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
                 # quotepath=false：中文路径不被转义成 "\345\272\224..." 形式
                 ['git', '-c', 'core.quotepath=false', *args],
                 cwd=workspace, text=True, capture_output=True, check=True,

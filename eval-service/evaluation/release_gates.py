@@ -144,7 +144,8 @@ def _extract_evidence_fingerprint(store, comparison_id, gate_record=None):
         runs_map = comp_rec.get('runs') or {}
         for arm in ('candidate', 'baseline'):
             cand = _find_record_by_id(store, 'runs', runs_map.get(arm, ''))
-            if cand and (cand.get('fingerprint') or cand.get('model') or cand.get('judge_meta')):
+            has_evidence_meta = bool(cand) and any(cand.get(k) for k in ('fingerprint', 'model', 'judge_meta'))
+            if has_evidence_meta:
                 run = cand
                 break
     fp = dict(existing)

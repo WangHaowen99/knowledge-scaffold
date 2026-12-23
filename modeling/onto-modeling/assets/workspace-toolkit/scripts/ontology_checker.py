@@ -2341,7 +2341,7 @@ def check_scripts(ontology_dir: Path) -> list:
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             issues.append(Issue(str(rel), "错误", "脚本契约", f"Python 脚本无法解析：{exc}", "规则检查"))
             continue
-        if path.name in solver_evaluators or (
+        has_solver_context = (
             (ontology_dir / "solver").is_dir()
             and "__main__" not in source
             and any(
@@ -2349,7 +2349,8 @@ def check_scripts(ontology_dir: Path) -> list:
                 and any(isinstance(t, ast.Name) and t.id == "SOLVER_CONTEXT" for t in node.targets)
                 for node in tree.body
             )
-        ):
+        )
+        if path.name in solver_evaluators or has_solver_context:
             continue
         calls = []
         for node in ast.walk(tree):

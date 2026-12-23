@@ -382,12 +382,14 @@ def align(caller):
             # 改了时长却没登记成功：不能继续用旧时长的授权，改短时尤其如此
             if grant.get('seconds') not in (None, seconds):
                 replaced.append((service, state['delegation'].pop(service)))
-            # 关了「自动化确认发布与发起评测」或取消「自动采纳」却没能重新登记：旧登记不能继续保留
-            elif (grant.get('login') and not login_wanted(state)) or (
-                    grant.get('auto_adopt') and not auto_adopt_wanted(state)):
-                replaced.append((service, state['delegation'].pop(service)))
-                store.audit(state, caller.username, '后台授权',
-                            '评测服务重新登记失败：已停用原登记，并请评测服务删除旧范围授权')
+            else:
+                # 关了「自动化确认发布与发起评测」或取消「自动采纳」却没能重新登记：旧登记不能继续保留
+                login_disabled = bool(grant.get('login')) and not login_wanted(state)
+                auto_adopt_disabled = bool(grant.get('auto_adopt')) and not auto_adopt_wanted(state)
+                if login_disabled or auto_adopt_disabled:
+                    replaced.append((service, state['delegation'].pop(service)))
+                    store.audit(state, caller.username, '后台授权',
+                                '评测服务重新登记失败：已停用原登记，并请评测服务删除旧范围授权')
     unrevoked = [(service, grant) for service, grant in replaced
                  if not _revoke(service, grant.get(KEYS[service]), caller.token)]
     if unrevoked:

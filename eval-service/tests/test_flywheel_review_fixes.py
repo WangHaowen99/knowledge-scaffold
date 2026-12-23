@@ -414,9 +414,9 @@ def test_aggregate_trials_prefers_valid_representative_and_detail_counts_handles
         {'status': 'settled', 'category': 'fail', 'verdict': 'fail', 'judgement': {'verdict': 'fail', 'reason': 'wrong'}, 'answer': 'ans2'},
     ]
     execution._aggregate_trials(case_mixed, trials_mixed, repeat_count=3)
-    assert case_mixed['status'] == 'settled'
-    assert case_mixed['judgement']['verdict'] == 'fail'
-    assert case_mixed['stability'] == 'unstable'
+    assert case_mixed.get('status') == 'settled'
+    assert (case_mixed.get('judgement') or {}).get('verdict') == 'fail'
+    assert case_mixed.get('stability') == 'unstable'
 
     # All-clarify settled case has valid trials without a judge verdict; detail_counts must bucket it as fail, not pending.
     case_clarify = {'question': 'Synthetic Q2', 'reference': 'R2', 'status': 'executing'}
@@ -425,9 +425,9 @@ def test_aggregate_trials_prefers_valid_representative_and_detail_counts_handles
         {'status': 'manual', 'category': 'clarify', 'verdict': None, 'judgement': None, 'answer': 'need more info'},
     ]
     execution._aggregate_trials(case_clarify, trials_clarify, repeat_count=2)
-    assert case_clarify['status'] == 'settled'
+    assert case_clarify.get('status') == 'settled'
     assert 'judgement' not in case_clarify
-    assert case_clarify['category'] == 'clarify'
+    assert case_clarify.get('category') == 'clarify'
 
     counts = scoring.detail_counts({
         'cases': [
@@ -534,8 +534,8 @@ def test_judge_score_retries_transient_timeout_with_generous_timeout(tmp_path, m
 
     store = Store(tmp_path)
     cfg = Config(
-        data_dir=tmp_path, auth_url='http://example.com', hub_url='http://example.com',
-        consumer_url='http://example.com', judge_url='http://judge.example.com/v1',
+        data_dir=tmp_path, auth_url='https://example.com', hub_url='https://example.com',
+        consumer_url='https://example.com', judge_url='https://judge.example.com/v1',
         judge_key='synthetic-judge-key', judge_model='synthetic-judge', judge_revision='rev1',
     )
     jset = JudgeSettings(cfg, store)
@@ -681,8 +681,8 @@ def test_judge_score_typed_values_schema_and_malformed_values_recovery(tmp_path)
 
     store = Store(tmp_path)
     cfg = Config(
-        data_dir=tmp_path, auth_url='http://example.com', hub_url='http://example.com',
-        consumer_url='http://example.com', judge_url='http://judge.example.com/v1',
+        data_dir=tmp_path, auth_url='https://example.com', hub_url='https://example.com',
+        consumer_url='https://example.com', judge_url='https://judge.example.com/v1',
         judge_key='synthetic-judge-key', judge_model='synthetic-judge', judge_revision='rev1',
     )
     jset = JudgeSettings(cfg, store)
@@ -836,7 +836,12 @@ def test_artifact_jobs_skips_suggestions_for_internal_comparison_arms(environmen
     })
     called = []
     orig_generate = app.state.jobs.suggestions.generate
-    app.state.jobs.suggestions.generate = lambda *a, **kw: (called.append(True), orig_generate(*a, **kw))[1]
+
+    def _spy_generate(*a, **kw):
+        called.append(True)
+        return orig_generate(*a, **kw)
+
+    app.state.jobs.suggestions.generate = _spy_generate
     try:
         app.state.jobs.generate(gate_run['id'], owner, 'tok', force=True, suggestions=True)
     finally:
@@ -1095,7 +1100,7 @@ def test_aggregate_trials_clears_stale_answer_admission_and_comparison_arm_sugge
         {'status': 'manual', 'category': 'clarify', 'verdict': None, 'judgement': None, 'answer': 'clarify'},
     ]
     execution._aggregate_trials(case, trials, repeat_count=3)
-    assert case['stability'] == 'stable_fail'
+    assert case.get('stability') == 'stable_fail'
     assert 'answer_admission' not in case
     found = sug_mod.failed_cases({'cases': [case]})
     assert len(found) == 1 and found[0][0] == 1 and found[0][2] == 'fail'
@@ -1221,7 +1226,13 @@ def test_public_views_include_package_name_versions_and_pattern_name(environment
     _register_pkg_release(deps, 'rel_ui_s', '0.1.1-eval.1', _pkg_zip(version='0.1.1-eval.1', files={'objects/order.md': 'v2'}), kind='evaluation_snapshot', base_release_id='rel_ui_b')
     _register_pkg_release(deps, 'rel_ui_f', '0.1.2', _pkg_zip(version='0.1.2', files={'objects/order.md': 'v2'}), kind='release')
     orig_json = deps.json
-    deps.json = lambda method, base, path, **kw: ({'evidence_revision': 1} if path.endswith('/quality-evidence') else orig_json(method, base, path, **kw))
+
+    def _fake_json(method, base, path, **kw):
+        if path.endswith('/quality-evidence'):
+            return {'evidence_revision': 1}
+        return orig_json(method, base, path, **kw)
+
+    deps.json = _fake_json
 
     pat = patterns.create_pattern(store, oid, owner, name='撤回状态规则缺失', scope='objects/order.md', category='A')
     patterns.transition_pattern(store, pat['pattern_id'], owner, 'active')
@@ -1277,10 +1288,10 @@ def test_bug06_k3_clarify_only_valid_trial_scores_fail_and_never_renders_error()
         {'status': 'manual', 'category': 'clarify', 'verdict': None, 'judgement': None, 'answer': '请补充更多信息'},
     ]
     execution._aggregate_trials(c_clarify, trials, repeat_count=3)
-    assert c_clarify['status'] == 'settled'
-    assert c_clarify['category'] == 'clarify'
-    assert c_clarify['stability'] == 'stable_fail'
-    assert c_clarify['valid_trials'] == 1
+    assert c_clarify.get('status') == 'settled'
+    assert c_clarify.get('category') == 'clarify'
+    assert c_clarify.get('stability') == 'stable_fail'
+    assert c_clarify.get('valid_trials') == 1
     assert 'answer_admission' not in c_clarify
     assert 'judgement' not in c_clarify
 

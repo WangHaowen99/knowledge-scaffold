@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 import fcntl
 import json
+import logging
 from pathlib import Path
 import threading
 import re
@@ -38,6 +39,8 @@ from .feedback.pipeline import Assistant, Pipeline
 from .feedback.store import FeedbackStore, run_owner
 from . import carryover, delivery, execution_evidence, modeling_result, package_routes, solver_validation
 from . import calibration, candidates, comparisons as comparison_routes, gate_sets, lessons, metamorphic, patterns, plans, quality_evidence, release_gates
+
+logger = logging.getLogger(__name__)
 from .feedback import gate_candidates
 from .delegations import Delegations, MAX_SECONDS
 
@@ -243,11 +246,11 @@ def create_app(config=None,transport=None):
                     try:
                         await asyncio.to_thread(app.state.sweep_candidates)
                     except Exception:
-                        pass
+                        logger.debug('Background candidate sweep failed', exc_info=True)
                     try:
                         await asyncio.to_thread(quality_evidence.retry_outbox, store, http, config, delegations)
                     except Exception:
-                        pass
+                        logger.debug('Background quality-evidence outbox retry failed', exc_info=True)
                     try:
                         if judge_settings.default_enabled():
                             health = calibration.judge_health(store, judge_settings)
@@ -255,7 +258,7 @@ def create_app(config=None,transport=None):
                             if anchor_exists and (health.get('anchor_stale') or not health.get('anchor_checked')):
                                 await asyncio.to_thread(calibration.run_anchor_check, store, judge, judge_settings, reason='weekly_schedule')
                     except Exception:
-                        pass
+                        logger.debug('Background anchor calibration check failed', exc_info=True)
             sweeper=asyncio.create_task(maintenance())
             try:
                 yield
@@ -477,10 +480,13 @@ def create_app(config=None,transport=None):
             try:
                 calibration.run_anchor_check(store, judge, judge_settings, reason=reason)
             except Exception:
-                pass
+                logger.warning('Async anchor check failed (reason=%s)', reason, exc_info=True)
         threading.Thread(target=_bg, daemon=True, name=f'anchor-{reason}').start()
 
-    engine.on_judge_drift = lambda _owner, _rid: _trigger_anchor_async('drift_suspected')
+    def _on_judge_drift(_owner, _rid):
+        _trigger_anchor_async('drift_suspected')
+
+    engine.on_judge_drift = _on_judge_drift
 
     @app.put(f'{prefix}/judge-settings')
     def judge_settings_save(body:JudgeConfig,request:Request):
@@ -1528,6 +1534,11 @@ def create_app(config=None,transport=None):
                 steward = False
         return h_ids, h_qs, steward
 
+    def _is_sealed_holdout(case_obj, h_ids, h_qs, steward):
+        if steward or not (h_ids or h_qs):
+            return False
+        return gate_sets.is_holdout_case(case_obj, h_ids, h_qs)
+
     @app.get(f'{prefix}/runs/{{rid}}/results')
     def results(rid:str,request:Request,offset:int=Query(0,ge=0)):
         omitted=('answer','reference','overrides','judgement','override','trace','arguments',
@@ -1537,7 +1548,7 @@ def create_app(config=None,transport=None):
         h_ids, h_qs, steward = _holdout_context(request, owner, run)
         items=[]
         for i, c in enumerate(cases[offset:offset+20], offset):
-            if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(c, h_ids, h_qs):
+            if _is_sealed_holdout(c, h_ids, h_qs, steward):
                 items.append(gate_sets.seal_case_for_result(c, i, steward=False, holdout_ids=h_ids))
                 continue
             item={k:v for k,v in c.items() if k not in omitted}
@@ -1554,7 +1565,7 @@ def create_app(config=None,transport=None):
         cases=run['cases']
         if not 0<=cid<len(cases): raise Failure('not_found','用例不存在',404)
         h_ids, h_qs, steward = _holdout_context(request, owner, run)
-        if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(cases[cid], h_ids, h_qs):
+        if _is_sealed_holdout(cases[cid], h_ids, h_qs, steward):
             raise Failure('not_found','用例不存在',404)
         return cases[cid]
 
@@ -1564,7 +1575,7 @@ def create_app(config=None,transport=None):
         if not 0<=cid<len(run['cases']): raise Failure('not_found','用例不存在',404)
         case=run['cases'][cid]
         h_ids, h_qs, steward = _holdout_context(request, owner, run)
-        if (h_ids or h_qs) and not steward and gate_sets.is_holdout_case(case, h_ids, h_qs):
+        if _is_sealed_holdout(case, h_ids, h_qs, steward):
             raise Failure('not_found','用例不存在',404)
         if run.get('execution_kind') == 'mcp':
             return {'trace_status':'collected' if case.get('evidence') else 'unavailable', 'events':[],
@@ -1740,7 +1751,7 @@ def create_app(config=None,transport=None):
             try:
                 gate_candidates.promote_from_feedback_run(store,ontology_id,run,creator=confirmed_by or '')
             except Exception:
-                pass
+                logger.warning('Failed to promote gate candidates from feedback run %s', run.get('id'), exc_info=True)
         meta=jobs.handover(owner,run)
         if meta: jobs.announce(owner,run,meta)
         return state
@@ -2147,7 +2158,9 @@ def create_app(config=None,transport=None):
             bf += b_f
             cp += c_p
             cf += c_f
-            if b_v > 0 and c_v > 0 and (b_p / b_v) == 1.0 and (c_p / c_v) < 1.0:
+            base_all_passed = b_v > 0 and b_p == b_v
+            cand_lost_any = c_v > 0 and c_p < c_v
+            if base_all_passed and cand_lost_any:
                 lost += 1
         return {'base_pass': bp, 'base_fail': bf, 'cand_pass': cp, 'cand_fail': cf}, lost
 

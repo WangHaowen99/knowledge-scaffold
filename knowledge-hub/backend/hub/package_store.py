@@ -617,7 +617,9 @@ class PackageStore:
             return []
         revs = []
         for path in folder.iterdir():
-            if path.is_file() and path.suffix == '.json' and path.stem.isdigit() and int(path.stem) >= 1:
+            if not path.is_file() or path.suffix != '.json':
+                continue
+            if path.stem.isdigit() and int(path.stem) >= 1:
                 revs.append(int(path.stem))
         return sorted(revs)
 

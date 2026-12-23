@@ -131,7 +131,7 @@ def test_comparison_config_mode_without_source_run_id(environment):
 
 
 def test_simulate_gate_script_runs():
-    out = subprocess.check_output(
+    out = subprocess.check_output(  # NOSONAR(S4721) fixed interpreter and repo tool script, no shell
         [sys.executable, 'eval-service/tools/simulate_gate.py', '--cases', '40', '--runs', '40', '--seed', '7'],
         cwd='/data/zrb/knowledge-scaffold',
         text=True,

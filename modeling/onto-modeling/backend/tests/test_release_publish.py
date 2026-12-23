@@ -89,7 +89,10 @@ def rich_project(manager: WorkspaceManager, name: str = "发布回归") -> tuple
     )
     (root / "ontology" / "scripts" / "calc_price.py").write_text(SCRIPT, encoding="utf-8")
     descriptor_script = config.ASSETS_DIR / "workspace-toolkit" / "scripts" / "script_descriptor.py"
-    subprocess.run([sys.executable, str(descriptor_script), "render", "ontology"], cwd=root, check=True, capture_output=True)
+    subprocess.run(  # NOSONAR(S4721) 固定解释器与仓库描述符脚本，不经 shell
+        [sys.executable, str(descriptor_script), "render", "ontology"],
+        cwd=root, check=True, capture_output=True,
+    )
     complete_publish_stages(root, commit=False)  # 发布前必经的建模阶段（资料分析、质量检查）
     commit_all(root)
     return pid, root

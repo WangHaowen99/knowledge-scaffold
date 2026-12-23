@@ -219,8 +219,10 @@ def _sync_pattern_runs(state, active_patterns, current_release, current_version)
                    f"模式「{card['name'] or pattern_id}」处于活跃状态，准备生成单点候选改动。", 'wait')
     # Close unstarted waiting pattern runs whose pattern is no longer active
     for run in state['runs']:
-        if (run.get('kind') == 'pattern' and run['status'] == 'waiting_optimize'
-                and run.get('pattern_id') and run['pattern_id'] not in active_ids):
+        if run.get('kind') != 'pattern' or run.get('status') != 'waiting_optimize':
+            continue
+        pid_key = run.get('pattern_id')
+        if pid_key and pid_key not in active_ids:
             run.update(status='ignored', reason='pattern_inactive', human_hold=True)
             store.note(run, '失败模式已不再活跃', '评测服务中该失败模式已暂停或关闭，取消待生成候选。', 'wait')
 
@@ -487,7 +489,7 @@ def update_settings(caller, changes):
                                          {'fields': {'release_batch': 'one_of'}})
                 labels = {'each': '单候选发布', 'batch': '批量合并发布'}
                 store.audit(state, caller.username, '发布批次策略',
-                            f"{labels.get(settings.get('release_batch', 'each'))} → {labels[batch_mode]}")
+                            f"{labels.get(settings.get('release_batch', 'each'))} → {labels.get(batch_mode, batch_mode)}")
                 settings['release_batch'] = batch_mode
             batch_size = changes.get('release_batch_size')
             if batch_size is not None and batch_size != settings.get('release_batch_size', 2):

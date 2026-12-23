@@ -56,7 +56,7 @@ def test_throughput_reports_duration_effective_time_p50_and_p90(tmp_path):
     assert stats['effective_case_seconds_p50'] == 60.0
     assert stats['effective_case_seconds_p90'] == 120.0
 
-    out = subprocess.check_output(
+    out = subprocess.check_output(  # NOSONAR(S4721) fixed interpreter and evaluation CLI module, no shell
         [sys.executable, '-m', 'evaluation.maintenance', 'throughput', '--data-dir', str(tmp_path), '--days', '7'],
         cwd='/data/zrb/knowledge-scaffold/eval-service',
         text=True,

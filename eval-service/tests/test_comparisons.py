@@ -1,4 +1,5 @@
 import json
+import math
 import threading
 
 import pytest
@@ -171,7 +172,7 @@ def test_compute_classifies_strong_changes_and_keeps_noise_apart():
                           baseline_reask=[(0, 'pass'), (0, 'pass'), (1, 'fail'), (1, 'fail'), (2, 'pass'), (2, 'fail')],
                           candidate_reask=[(0, 'fail'), (0, 'fail'), (1, 'pass'), (1, 'pass'), (2, 'fail'), (2, 'fail')]))
     assert [row['class'] for row in result['cases']] == ['regressed', 'fixed', 'unstable', 'excluded']
-    assert result['fixed_strong'] == result['regressed_strong'] == 1 and result['sign_test_p'] == 1.0
+    assert result['fixed_strong'] == result['regressed_strong'] == 1 and math.isclose(result['sign_test_p'], 1.0)
     # One side errs where the other answers: a quarter of the cases, far above the allowed gap.
     assert result['comparable'] == {'ok': False, 'reasons': ['error_gap']}
 

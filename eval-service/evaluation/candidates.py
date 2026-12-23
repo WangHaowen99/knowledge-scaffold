@@ -8,6 +8,7 @@ escalates rejected_streak >= 3, and automatically drafts a lesson (E-25) on ever
 """
 from datetime import datetime, timezone
 import io
+import logging
 import math
 import threading
 import time
@@ -20,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import lessons, patterns, plans
 from .core import Failure, digest
 from .store import gate_owner
+
+logger = logging.getLogger(__name__)
 
 MAX_NON_INDEX_FILES = 3
 FISHER_ALPHA = 0.05
@@ -176,7 +179,7 @@ def _enrich_lesson_async(store, lesson_id, pattern_id, candidate_snapshot, outco
             )
             store.put_lesson(updated)
         except Exception:
-            pass
+            logger.warning('Async lesson drafting failed for lesson %s', lesson_id, exc_info=True)
 
     threading.Thread(
         target=_worker,
@@ -208,7 +211,7 @@ def _draft_candidate_lesson(store, record, outcome, *, summary='', rule_lesson='
                 eff_rule = drafted.get('rule_lesson') or eff_rule
                 eff_boundary = drafted.get('boundary') or eff_boundary
         except Exception:
-            pass
+            logger.warning('Inline lesson drafting failed for candidate %s', record.get('id'), exc_info=True)
     ls = lessons.draft_lesson(
         store, ontology_id, pattern_id, record['id'], outcome,
         summary=eff_summary, rule_lesson=eff_rule, boundary=eff_boundary,
@@ -601,7 +604,9 @@ def register(app, prefix, store, packages, actor, package_access, delegations, r
         }
         items = []
         for r in rows:
-            if (pattern_id and r.get('pattern_id') != pattern_id) or (status and r.get('status') != status):
+            if pattern_id and r.get('pattern_id') != pattern_id:
+                continue
+            if status and r.get('status') != status:
                 continue
             item = _public_candidate(r)
             if not item.get('pattern_name') and item.get('pattern_id') in pat_names:

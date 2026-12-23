@@ -6,6 +6,7 @@ so gate pages can display calibrated expectations before A/A history accumulates
 import argparse
 import json
 import random
+import sys
 
 
 def _bootstrap_ci(diffs, rng, resamples=2000):
@@ -65,8 +66,8 @@ def main():
     parser.add_argument('--runs', type=int, default=300)
     parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
-    print(json.dumps(simulate(n_cases=args.cases, k_trials=args.trials, delta=args.delta,
-                              true_shift=args.shift, runs=args.runs, seed=args.seed), indent=2))
+    sys.stdout.write(json.dumps(simulate(n_cases=args.cases, k_trials=args.trials, delta=args.delta,
+                                         true_shift=args.shift, runs=args.runs, seed=args.seed), indent=2) + '\n')
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@ Explore comparisons run sequentially with two-stage reasks on disagreements (sta
 Gate and A/A comparisons run K=3 trials per case interleaved (when data source permits) and produce
 paired bootstrap 95% CIs, ordered verdicts, F1-F5 flags and L0 critical checks (stage='p1').
 """
+import logging
 import math
 import threading
 import time
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from . import artifacts, calibration, gate_sets, scoring
 from .core import Failure, digest
 from .execution import Credential, same_model_profile
+
+logger = logging.getLogger(__name__)
 
 ARMS = ('baseline', 'candidate', 'candidate_reask', 'baseline_reask')
 HELPERS = ('baseline', 'candidate_reask', 'baseline_reask')
@@ -199,8 +202,11 @@ def compute(runs, source=None):
     base, cand = runs['baseline'], runs['candidate']
     reasked = {'baseline': {}, 'candidate': {}}
     for side in ('baseline', 'candidate'):
+        side_reasked = reasked.get(side)
+        if side_reasked is None:
+            continue
         for case in (runs.get(f'{side}_reask') or {}).get('cases') or []:
-            reasked[side].setdefault(case.get('source_index'), []).append(_verdict(case))
+            side_reasked.setdefault(case.get('source_index'), []).append(_verdict(case))
     errors = {side: sum(_verdict(c) not in VALID for c in runs[side]['cases']) / max(len(runs[side]['cases']), 1)
               for side in ('baseline', 'candidate')}
     cmp_check = comparable(base, cand, error_gap=abs(errors['baseline'] - errors['candidate']))
@@ -599,7 +605,7 @@ class Comparisons:
                     try:
                         calibration.run_anchor_check(self.store, self.judge, self.judge_settings, reason='pre_gate_stale')
                     except Exception:
-                        pass
+                        logger.warning('Pre-gate anchor check failed', exc_info=True)
                 threading.Thread(target=_bg_anchor, daemon=True, name='anchor-check').start()
 
         intent = body.model_dump(exclude={'graph_confirmation_code', 'replace_existing_graph'})
@@ -691,7 +697,7 @@ class Comparisons:
             token, _ = self._login(owner, record)
             self.consumer.call('DELETE', f'/workspaces/{ws}', token)
         except Exception:
-            pass
+            logger.debug('Failed to delete temporary comparison workspace %s', ws, exc_info=True)
 
     def _current_run(self, owner, record):
         for arm in reversed(ARMS):
@@ -810,7 +816,8 @@ class Comparisons:
                                     tok, ref_tok = self._login(owner, record)
                                     self.engine.start(owner, b_run['id'], tok, ref_tok, cancel=True)
                                 except Exception:
-                                    pass
+                                    logger.warning('Failed to cancel baseline run %s after candidate launch failure',
+                                                   b_run.get('id'), exc_info=True)
                         return self._handle_start_failure(owner, record, exc)
                 if runs.get('baseline', {}).get('status') == 'completed' and runs.get('candidate', {}).get('status') == 'completed':
                     return self._finish(owner, record, runs)
@@ -921,7 +928,7 @@ class Comparisons:
             try:
                 self.on_finish(owner, record)
             except Exception:
-                pass
+                logger.warning('Comparison finish callback failed for %s', record.get('id'), exc_info=True)
 
     def notification(self, owner, run):
         record = self.of_run(owner, run)

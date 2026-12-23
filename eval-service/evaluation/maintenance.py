@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import sqlite3
+import sys
 import time
 
 from .core import Failure
@@ -103,7 +104,7 @@ def main():
     parser.add_argument('--days', type=int, default=7)
     args = parser.parse_args()
     if args.action == 'throughput':
-        print(json.dumps(throughput(args.data_dir, days=args.days), ensure_ascii=False, indent=2))
+        sys.stdout.write(json.dumps(throughput(args.data_dir, days=args.days), ensure_ascii=False, indent=2) + '\n')
         return
     if not args.snapshot:
         parser.error(f'{args.action} requires --snapshot')

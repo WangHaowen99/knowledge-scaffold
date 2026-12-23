@@ -307,7 +307,7 @@ def graduate_cases(store, ontology_id, passed_case_ids, *, failed_case_ids=None,
             elif cid in passed:
                 item['consecutive_fails'] = 0
         cases.append(item)
-    if graduated or demoted or passed or failed:
+    if any((graduated, demoted, passed, failed)):
         g_owner = gate_owner(ontology_id)
         saved = store.save(g_owner, gs['id'], dict(gs, cases=cases, updated_at=time.time()))
         store.put_eval_set_revision(

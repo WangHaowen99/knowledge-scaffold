@@ -296,8 +296,11 @@ class Judge:
             except Failure as exc:
                 if exc.code == 'invalid_response':
                     raise self.protocol_error('invalid_response_json', '判分接口响应无法解析为 JSON') from exc
-                if (temp_supported and 'temperature' in request and exc.upstream_status == 400
-                        and 'temperature' in str(exc).lower()):
+                temp_rejected = (
+                    temp_supported and 'temperature' in request
+                    and exc.upstream_status == 400
+                )
+                if temp_rejected and 'temperature' in str(exc).lower():
                     if temp_key is not None:
                         self._temp_unsupported.add(temp_key)
                     temp_supported = False
@@ -1459,12 +1462,11 @@ class Engine:
             current=self.store.get(owner,rid,'runs')
             if repeat_count > 1:
                 existing_trials = {(t['case_index'], t['trial']): t for t in self.store.run_trials(rid)}
-                items = [
-                    (i, tr)
-                    for i, case in enumerate(current['cases'])
-                    for tr in range(repeat_count)
-                    if (existing_trials.get((i, tr)) or {}).get('status') not in SETTLED
-                ]
+                items = []
+                for i, _case in enumerate(current['cases']):
+                    for tr in range(repeat_count):
+                        if (existing_trials.get((i, tr)) or {}).get('status') not in SETTLED:
+                            items.append((i, tr))
             else:
                 items = [i for i, case in enumerate(current['cases']) if case['status'] not in SETTLED]
             futures=[] if current.get('cancel_requested') else self.case_scheduler.submit(
@@ -1474,12 +1476,14 @@ class Engine:
             future.result()
         if self.stopping: return
         # E-09/E-17: auto-supplement critical or historically stable cases that failed during a gate/aa run up to K=8.
-        if repeat_count > 1 and not solver and run.get('purpose') in ('gate', 'aa') and not self.store.get(owner, rid, 'runs').get('cancel_requested'):
+        can_supplement = repeat_count > 1 and not solver and run.get('purpose') in ('gate', 'aa')
+        if can_supplement and not self.store.get(owner, rid, 'runs').get('cancel_requested'):
             self._supplement_unstable_trials(owner, rid, ws, key, width, repeat_count, halt, work, unsettled, interleave_group)
         if self.stopping: return
         # Auto-retry residual judge_error trials/cases whose consumer answers are already cached so transient
         # judge timeouts or rate limits do not force users to click "resume" repeatedly.
-        if not solver and not halt.is_set() and (repeat_count > 1 or run.get('purpose') in ('gate', 'pattern', 'aa')):
+        needs_auto_rejudge = repeat_count > 1 or run.get('purpose') in ('gate', 'pattern', 'aa')
+        if not solver and not halt.is_set() and needs_auto_rejudge:
             self._auto_retry_judge_errors(owner, rid, ws, key, repeat_count, halt, work, unsettled, interleave_group)
         if self.stopping: return
         with self.guard:
@@ -2119,7 +2123,7 @@ class Engine:
                     try:
                         self.on_judge_drift(owner, rid)
                     except Exception:
-                        pass
+                        logger.warning('Judge drift callback failed for run %s', rid, exc_info=True)
 
     def _record_trial_row(self, rid, index, trial, item):
         ans = item.get('answer')

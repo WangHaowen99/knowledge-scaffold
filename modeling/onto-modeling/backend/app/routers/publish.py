@@ -290,11 +290,13 @@ async def create_release(project_id: str, request: Request):
     if not override_reason:
         publish.stages.ensure(deps.workspaces, project_id)
     check = check_view(project_id, commit)
-    failing = [
-        gate for gate in check["gates"]
-        if gate["blocking"]
-        and not (override_reason and gate["id"] in ("rule_check", "modeling_stages"))
-    ]
+    failing = []
+    for gate in check["gates"]:
+        if not gate["blocking"]:
+            continue
+        if override_reason and gate["id"] in ("rule_check", "modeling_stages"):
+            continue
+        failing.append(gate)
     if failing:
         telemetry.count("onto_check_failures_total", check="publish_gate")
         raise ApiError("gate_blocked", "门禁链有未通过项，不能发布", 422, {"gates": failing})

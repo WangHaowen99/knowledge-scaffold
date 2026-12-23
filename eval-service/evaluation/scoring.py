@@ -100,9 +100,8 @@ def failure_class(case_or_trial):
     verdict = judgement.get('verdict') if isinstance(judgement, dict) else case_or_trial.get('verdict')
 
     # 1. Execution environment failure
-    if status in ('execution_error', 'error', 'interrupted', 'waiting_auth') or (
-        case_or_trial.get('error') and status not in ('judge_error',) and verdict is None
-    ):
+    has_unjudged_error = bool(case_or_trial.get('error')) and status != 'judge_error' and verdict is None
+    if status in ('execution_error', 'error', 'interrupted', 'waiting_auth') or has_unjudged_error:
         if _is_env_error(case_or_trial):
             return 'exec_env', False
         if _is_pkg_error(case_or_trial):

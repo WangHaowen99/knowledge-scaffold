@@ -25,6 +25,21 @@ def _load_module():
     return module
 
 
+def _git_run(args: list[str], cwd: Path, **kwargs):
+    return subprocess.run(  # NOSONAR(S4721) 固定 git 参数列表，不经 shell
+        args, cwd=cwd, check=True, capture_output=True, **kwargs,
+    )
+
+
+def _run_checker(root: Path, base: str, report: Path, *, as_json: bool = False):
+    cmd = [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report)]
+    if as_json:
+        cmd.append('--json')
+    return subprocess.run(  # NOSONAR(S4721) 固定解释器与仓库检查脚本，不经 shell
+        cmd, capture_output=True, text=True, encoding='utf-8',
+    )
+
+
 def _init_repo(tmp_path: Path) -> Path:
     root = tmp_path / 'project_demo'
     (root / 'ontology' / 'object').mkdir(parents=True)
@@ -33,18 +48,16 @@ def _init_repo(tmp_path: Path) -> Path:
     (root / 'ontology' / 'object' / 'order_demo.md').write_text(
         '# 对象描述\n订单主表定义。\n', encoding='utf-8'
     )
-    subprocess.run(['git', 'init'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'config', 'user.name', 'operator_a'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'add', '.'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'commit', '-m', 'init'], cwd=root, check=True, capture_output=True)
+    _git_run(['git', 'init'], root)
+    _git_run(['git', 'config', 'user.email', 'test@example.com'], root)
+    _git_run(['git', 'config', 'user.name', 'operator_a'], root)
+    _git_run(['git', 'add', '.'], root)
+    _git_run(['git', 'commit', '-m', 'init'], root)
     return root
 
 
 def _head(root: Path) -> str:
-    return subprocess.run(
-        ['git', 'rev-parse', 'HEAD'], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    return _git_run(['git', 'rev-parse', 'HEAD'], root, text=True).stdout.strip()
 
 
 SYNTHETIC_REPORT = """# 评测报告（合成数据）
@@ -81,23 +94,13 @@ def test_copied_multiline_standard_answer_blocks_with_error(tmp_path):
         '统计范围仅包含已完成结算且状态为正常归档的合成业务单据。\n',
         encoding='utf-8',
     )
-    subprocess.run(['git', 'add', '.'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'commit', '-m', 'add copied answer'], cwd=root, check=True, capture_output=True)
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report)],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-    )
+    _git_run(['git', 'add', '.'], root)
+    _git_run(['git', 'commit', '-m', 'add copied answer'], root)
+    proc = _run_checker(root, base, report)
     assert proc.returncode == 1
     assert '应试痕迹' in proc.stdout
 
-    proc_json = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report), '--json'],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-    )
+    proc_json = _run_checker(root, base, report, as_json=True)
     assert proc_json.returncode == 1
     assert '"severity": "错误"' in proc_json.stdout
 
@@ -114,25 +117,15 @@ def test_four_digit_number_copied_from_answer_warns_without_blocking(tmp_path):
         '示例基线参考值：48291.50。\n',
         encoding='utf-8',
     )
-    subprocess.run(['git', 'add', '.'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'commit', '-m', 'add number'], cwd=root, check=True, capture_output=True)
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report)],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-    )
+    _git_run(['git', 'add', '.'], root)
+    _git_run(['git', 'commit', '-m', 'add number'], root)
+    proc = _run_checker(root, base, report)
     # Warning only: exit code 0, but reports 数值雷同
     assert proc.returncode == 0
     assert '数值雷同' in proc.stdout
     assert '48291' in proc.stdout
 
-    proc_json = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report), '--json'],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-    )
+    proc_json = _run_checker(root, base, report, as_json=True)
     assert proc_json.returncode == 0
     assert '"severity": "警告"' in proc_json.stdout
 
@@ -148,14 +141,9 @@ def test_generic_rule_addition_passes_cleanly(tmp_path):
         '计算区域汇总指标时，应先过滤作废状态记录，再按结算时间维度分组求和。\n',
         encoding='utf-8',
     )
-    subprocess.run(['git', 'add', '.'], cwd=root, check=True, capture_output=True)
-    subprocess.run(['git', 'commit', '-m', 'add generic rule'], cwd=root, check=True, capture_output=True)
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), '--workspace', str(root), '--base', base, '--report', str(report)],
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-    )
+    _git_run(['git', 'add', '.'], root)
+    _git_run(['git', 'commit', '-m', 'add generic rule'], root)
+    proc = _run_checker(root, base, report)
     assert proc.returncode == 0
     assert '错误' not in proc.stdout
     assert '数值雷同' not in proc.stdout

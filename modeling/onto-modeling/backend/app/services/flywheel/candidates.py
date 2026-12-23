@@ -181,7 +181,7 @@ def apply_patch(worktree: Path | str, patch_path: Path | str) -> None:
     patch_file = Path(patch_path)
     if not patch_file.is_file():
         raise WorkspaceError('候选补丁文件缺失', 409, 'patch_missing')
-    proc = subprocess.run(
+    proc = subprocess.run(  # NOSONAR(S4721) 固定 git apply 参数列表，不经 shell
         ['git', '-c', 'core.quotepath=false', 'apply', '--index', str(patch_file)],
         cwd=Path(worktree),
         capture_output=True,
@@ -190,7 +190,7 @@ def apply_patch(worktree: Path | str, patch_path: Path | str) -> None:
     )
     if proc.returncode != 0:
         # Retry without --index for non-staged worktree trees
-        proc2 = subprocess.run(
+        proc2 = subprocess.run(  # NOSONAR(S4721) 固定 git apply 参数列表，不经 shell
             ['git', '-c', 'core.quotepath=false', 'apply', str(patch_file)],
             cwd=Path(worktree),
             capture_output=True,
@@ -228,7 +228,8 @@ def publish_and_submit(caller, run_id: str, automatic: bool):
     changed = checks.changed_paths(root, base_commit)
 
     # F-category / explicit skip / missing meta -> no_changes & restore workspace
-    if not meta or meta.get('skip') is True or meta.get('no_candidate') is True or not changed:
+    skipped_by_meta = not meta or meta.get('skip') is True or meta.get('no_candidate') is True
+    if skipped_by_meta or not changed:
         reason_text = (meta or {}).get('reason') or '助手未生成候选改动（无修改、F 类问题或未写 candidate 清单）'
         snapshots.restore(manager, pid, base_commit, f'revert: 数据飞轮候选 {run_id} 未生成，恢复工作区')
         clear_candidate_meta(root)

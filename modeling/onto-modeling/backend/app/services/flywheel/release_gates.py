@@ -56,13 +56,13 @@ def _declared_paths(cand_run: dict) -> set[str]:
 
 def queued_candidates(state: dict) -> list[dict]:
     """Adopted pattern runs not yet assigned to an active/released release gate, oldest first."""
-    items = [
-        run for run in state['runs']
-        if run.get('kind') == 'pattern'
-        and run.get('status') == 'adopted'
-        and not run.get('release_run_id')
-        and (run.get('candidate') or {}).get('candidate_id')
-    ]
+    items = []
+    for run in state['runs']:
+        if run.get('kind') != 'pattern' or run.get('status') != 'adopted':
+            continue
+        if run.get('release_run_id') or not (run.get('candidate') or {}).get('candidate_id'):
+            continue
+        items.append(run)
     items.sort(key=lambda r: float(r.get('adopted_at') or r.get('received_at') or 0))
     return items
 
@@ -343,13 +343,12 @@ def _apply_gate_status(state: dict, run: dict, remote: dict) -> str | None:
     is_single_candidate = len(candidate_ids) <= 1
     decision_obj = remote.get('decision') if isinstance(remote.get('decision'), dict) else {}
     human_decision = decision_obj.get('decision')
-    if (
+    single_unlocated_reject = (
         remote_status == 'failed'
         and verdict == 'reject'
         and is_single_candidate
-        and not located_ids
-        and human_decision != 'reject'
-    ):
+    )
+    if single_unlocated_reject and not located_ids and human_decision != 'reject':
         run.update(status='release_hold', reason='gate_reject', human_hold=True)
         store.note(
             run,

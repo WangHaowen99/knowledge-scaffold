@@ -743,7 +743,7 @@ def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=
             summary_extra['recommended_release_id'] = pkg.get('recommended_release_id')
             summary_extra['recommended_override'] = bool(pkg.get('recommended_override'))
     except Exception:
-        pass
+        logger.debug('Failed to fetch recommended release metadata for %s', base.get('ontology_id'), exc_info=True)
     items = value['items']
     if recommendation_catalog is not None and items:
         try:

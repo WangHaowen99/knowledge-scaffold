@@ -138,7 +138,11 @@ def test_m02_parse_suggestions_skips_f_category_agent_execution_rows(env):
 
     # 当评测建议里全部为 F 类时，飞轮直接标记 ignored (nothing_to_optimize)，不修改知识包
     orig_files = env['evaluation'].files
-    env['evaluation'].files = lambda rid: {**orig_files(rid), 'suggestions.md': only_f.encode('utf-8')}
+
+    def _only_f_files(rid):
+        return {**orig_files(rid), 'suggestions.md': only_f.encode('utf-8')}
+
+    env['evaluation'].files = _only_f_files
     env['evaluation'].complete(RUN)
     view = sync(env)
     run = run_of(view, 'FW-001')

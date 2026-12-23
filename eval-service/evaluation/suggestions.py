@@ -337,8 +337,11 @@ def agent_items_checked(value, payload):
     An F item must quote a package document of this batch and name tool calls of this batch's cases; the model
     cannot see other batches, so this is the only place both can be checked."""
     documents = [str(doc.get('content') or '') for doc in payload.get('documents') or []]
-    calls = {(item.get('number'), call.get('n')) for item in payload.get('cases') or []
-             for call in item.get('tool_calls') or [] if isinstance(call, dict)}
+    calls = set()
+    for item in payload.get('cases') or []:
+        for call in item.get('tool_calls') or []:
+            if isinstance(call, dict):
+                calls.add((item.get('number'), call.get('n')))
     checked = []
     for item in value.get('items') or []:
         if isinstance(item, dict) and item.get('category') == 'F':
@@ -354,8 +357,11 @@ def agent_items_checked(value, payload):
 
 def merged_agent_items_checked(value, results):
     """After merging, an F item may only cover cases some batch already backed up as F."""
-    verified = {number for _, batch in results for item in batch.get('items') or []
-                if isinstance(item, dict) and item.get('category') == 'F' for number in item.get('cases') or []}
+    verified = set()
+    for _, batch in results:
+        for item in batch.get('items') or []:
+            if isinstance(item, dict) and item.get('category') == 'F':
+                verified.update(item.get('cases') or [])
     checked = []
     for item in value.get('items') or []:
         if isinstance(item, dict) and item.get('category') == 'F' and not set(item.get('cases') or []) <= verified:
