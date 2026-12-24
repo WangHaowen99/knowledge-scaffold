@@ -21,6 +21,9 @@ const RESUMABLE = ['optimization_interrupted', 'optimization_failed', 'assistant
 const IGNORABLE = ['version_mismatch', 'suggestions_failed', 'no_changes', ...RESUMABLE];
 const ROLLBACKABLE = ['published', 'waiting_publish', 'waiting_evaluation', 'blocked'];
 const ROUNDS = [1, 3, 5, 0];
+const DAILY = [5, 10, 20, 0];
+const BATCH_MODES = ['each', 'batch'];
+const BATCH_SIZES = [2, 3, 4];
 const DAYS = [1, 3, 7, 30, 0];
 const PAGE_LIMIT = 50;
 const PHASE = { optimize: 6, publish: 4, evaluate: 8 };
@@ -29,12 +32,22 @@ const LABELS = {
   publish: '自动化确认发布与发起评测',
   max_rounds: '连续自动处理上限',
   delegation_days: '后台运行有效期',
+  auto_adopt: '自动采纳候选',
+  release_batch: '发布批次策略',
+  release_batch_size: '批量发布候选数',
+  release_batch_hours: '批量发布等待时长',
+  max_candidates_per_day: '每日候选上限',
 };
 const describe = {
   optimize: (on) => (on ? '已开启' : '已关闭'),
   publish: (on) => (on ? '已开启' : '已关闭'),
   max_rounds: (n) => (n ? `最多 ${n} 轮` : '无限次'),
   delegation_days: (n) => (n ? `${n} 天` : '无限制'),
+  auto_adopt: (on) => (on ? '已开启' : '已关闭'),
+  release_batch: (m) => (m === 'batch' ? '攒批合并发布' : '单候选发布'),
+  release_batch_size: (n) => `${n} 个`,
+  release_batch_hours: (n) => `${n} 小时`,
+  max_candidates_per_day: (n) => (n ? `每天最多 ${n} 个` : '不限'),
 };
 const DIFF = [
   ['objects/补货建议单.md', [
@@ -183,7 +196,10 @@ export function register({
     const fw = {
       pid, pkg: cur || { ontology_id: null, release_id: null, version: null }, runs: seeded.runs, iter: seeded.iter,
       seq: seeded.runs.length, audit: cur ? seedAudit(t) : [], loginSaved: false, grantedAt: t,
-      settings: { optimize: false, publish: false, max_rounds: 3, delegation_days: 30 },
+      settings: {
+        optimize: false, publish: false, max_rounds: 3, delegation_days: 30,
+        auto_adopt: false, release_batch: 'each', release_batch_size: 2, release_batch_hours: 24, max_candidates_per_day: 10,
+      },
     };
     db.flywheel.set(pid, fw);
     return fw;
@@ -313,6 +329,18 @@ export function register({
     }
     if ('delegation_days' in changes && !DAYS.includes(changes.delegation_days)) {
       return err(400, 'invalid_argument', '后台授权有效期只能是 1、3、7、30 天或无限制');
+    }
+    if ('auto_adopt' in changes && typeof changes.auto_adopt !== 'boolean') {
+      return err(400, 'invalid_argument', '自动采纳候选只能是开或关');
+    }
+    if ('release_batch' in changes && !BATCH_MODES.includes(changes.release_batch)) {
+      return err(400, 'invalid_argument', '发布批次只能是 each 或 batch');
+    }
+    if ('release_batch_size' in changes && !BATCH_SIZES.includes(changes.release_batch_size)) {
+      return err(400, 'invalid_argument', '批量发布候选数只能是 2、3 或 4');
+    }
+    if ('max_candidates_per_day' in changes && !DAILY.includes(changes.max_candidates_per_day)) {
+      return err(400, 'invalid_argument', '每日候选上限只能是 5、10、20 或不限');
     }
     Object.keys(LABELS).forEach((key) => {
       if (!(key in changes) || changes[key] === fw.settings[key]) return;

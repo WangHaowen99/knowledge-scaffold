@@ -15,6 +15,7 @@ import {
   packageVersions,
   passRate,
   runStartTime,
+  mainScoreText,
   scoreText,
   shortId,
 } from './domain.js';
@@ -146,14 +147,14 @@ export function DeliveryCard({ run, onChanged, navigate }) {
             </Button>
           )}
           {done && navigate && !feedback && (
-            // The existing re-evaluation, on the version modeling published from these suggestions.
+            // E-06: launch comparison between the evaluated release and the newly published release.
             <Button
               variant="primary"
               onClick={() =>
-                navigate(`/new?from=${run.id}&release_id=${encodeURIComponent(run.optimization.result.release_id)}`)
+                navigate(`/compare?source_run_id=${run.id}&candidate_release_id=${encodeURIComponent(run.optimization.result?.release_id || '')}`)
               }
             >
-              在新版本上再次评测
+              对比评测
             </Button>
           )}
         </div>
@@ -201,7 +202,8 @@ export function DeliveryCard({ run, onChanged, navigate }) {
 export function ArtifactPanel({ run, kind, ready, waiting, note }) {
   const [text, setText] = useState(null),
     [error, setError] = useState(''),
-    [answerId, setAnswerId] = useState(null);
+    [answerId, setAnswerId] = useState(null),
+    [consumerItems, setConsumerItems] = useState([]);
   const components = useMemo(() => markdownComponents(setAnswerId), []);
   const name = kind === 'report' ? 'report.md' : 'suggestions.md';
   useEffect(() => {
@@ -209,13 +211,19 @@ export function ArtifactPanel({ run, kind, ready, waiting, note }) {
     let live = true;
     setText(null);
     setError('');
+    setConsumerItems([]);
     api(`/runs/${run.id}/artifacts/${name}`, undefined, 'GET', true, 'text')
       .then((value) => live && setText(value))
       .catch((e) => live && setError(e.message));
+    if (kind === 'suggestions') {
+      api(`/runs/${run.id}/suggestion-items`)
+        .then((res) => live && setConsumerItems((res?.items || []).filter((it) => it.category === 'F')))
+        .catch(() => {});
+    }
     return () => {
       live = false;
     };
-  }, [run.id, name, ready, run.artifacts?.revision]);
+  }, [run.id, name, kind, ready, run.artifacts?.revision]);
   function download() {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
@@ -251,6 +259,18 @@ export function ArtifactPanel({ run, kind, ready, waiting, note }) {
                 {text}
               </Markdown>
             </article>
+            {kind === 'suggestions' && consumerItems.length > 0 && (
+              <section className="card">
+                <h4>智能体执行问题（交消费侧，不改知识包）</h4>
+                <ul>
+                  {consumerItems.map((it) => (
+                    <li key={it.item_id}>
+                      <strong>{it.item_id}</strong>：{it.evidence} · 建议：{it.suggestion}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
       </section>
@@ -373,7 +393,7 @@ export function RunHistory({ run, navigate, onTotal }) {
                       <span className="muted">未形成有效评测</span>
                     ) : (
                       <>
-                        <b>{scoreText(item.summary)}</b> 分 · {passRate(item.summary)}
+                        主分 <b>{mainScoreText(item.summary)}</b> · 加权 {scoreText(item.summary)} · {passRate(item.summary)}
                       </>
                     )}
                   </td>

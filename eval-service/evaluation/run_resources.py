@@ -21,9 +21,11 @@ class RunResources:
     package: tuple
     workspace: str
     graph: GraphRange | None
+    comparison_id: str | None = None
 
     def conflict(self, other):
-        if self.package == other.package:
+        same_cmp = bool(self.comparison_id and self.comparison_id == other.comparison_id)
+        if self.package == other.package and not same_cmp:
             return 'package'
         if self.workspace and self.workspace == other.workspace:
             return 'workspace'
@@ -66,4 +68,5 @@ def run_resources(store, owner, run):
     binding = '' if source.get('independent_mapping') and not source.get('import_data') else configured
     workspace = (run.get('workspace_binding') or {}).get('id') or run.get('workspace') or binding
     graph = graph_range(source, config, configured or (workspace if config.get('workspace_property') != 'workspace_name' else ''), package)
-    return RunResources((owner, package), workspace, graph)
+    cmp_id = (run.get('comparison') or {}).get('id') or None
+    return RunResources((owner, package), workspace, graph, cmp_id)

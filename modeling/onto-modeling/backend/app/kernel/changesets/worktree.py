@@ -42,6 +42,10 @@ MODELING_RECORD = ".onto/object-coverage.json"
 STATE_DIR = ".ontology-state"
 # 建副本、撤回时从主线带过来，合入时带回主线的派生回执（锁、Studio 复核草稿、后端自己管的求解回执不带）
 RECEIPTS = ("research-review.json", "research-inventory.json", "research-baseline.json", "script-verifications.json")
+# 飞轮助手在副本内写出的只回传主线的单轮结论文件（由飞轮在每轮启动前清理，不从主线反推回副本）
+FLYWHEEL_OUTPUT_RECEIPTS = ("flywheel-candidate.json", "flywheel-dispositions.json", "flywheel-recheck.json")
+# 飞轮失败模式材料包目录（不进 git，主线拉取后单向同步到副本供只读）
+FLYWHEEL_PATTERN_DIR = ("eval-service", "patterns")
 # 副本旁的标记（ADR-0087）：内容是插件开发装配目录的绝对路径。有它、目标还在时副本的 .claude 指过去，
 # 这一轮里别处调 ensure 也不会改回建模的装配
 OVERRIDE_FILE = "claude-override"
@@ -390,22 +394,45 @@ def _share_with_agent(copy: Path) -> None:
 
 
 def seed_state(root: Path, copy: Path) -> None:
-    """主线上比副本新的验收回执带进副本（建副本、跟上主线、撤回之后）；副本里更新的不被旧的盖掉。"""
-    _copy_receipts(Path(root) / STATE_DIR, Path(copy) / STATE_DIR)
+    """主线上比副本新的验收回执与飞轮模式材料包带进副本（建副本、跟上主线、撤回之后）；副本里更新的不被旧的盖掉。"""
+    _copy_receipts(Path(root) / STATE_DIR, Path(copy) / STATE_DIR, RECEIPTS)
+    sync_flywheel_patterns(root, copy)
 
 
 def collect_state(root: Path, copy: Path) -> list[str]:
-    """把副本里更新的回执带回主线（每轮收尾、合入时）；返回带回的文件名。
+    """把副本里更新的回执与飞轮助手结论带回主线（每轮收尾、合入时）；返回带回的文件名。
 
     回执绑定内容指纹，不随变更集走：只跑了验证、没改文件的一轮也要带回去，否则下一轮就被主线上的旧回执盖掉。
     """
-    return _copy_receipts(Path(copy) / STATE_DIR, Path(root) / STATE_DIR)
+    return _copy_receipts(Path(copy) / STATE_DIR, Path(root) / STATE_DIR, (*RECEIPTS, *FLYWHEEL_OUTPUT_RECEIPTS))
 
 
-def _copy_receipts(source: Path, dest: Path) -> list[str]:
+def sync_flywheel_patterns(root: Path, copy: Path) -> list[str]:
+    """把主线 `.ontology-state/eval-service/patterns/*.json` 单向同步进助手副本，供 `/ontology-evolution --pattern` 读取。"""
+    src_dir = Path(root).joinpath(STATE_DIR, *FLYWHEEL_PATTERN_DIR)
+    if not src_dir.is_dir() or src_dir.is_symlink():
+        return []
+    dest_dir = Path(copy).joinpath(STATE_DIR, *FLYWHEEL_PATTERN_DIR)
+    names = [p.name for p in sorted(src_dir.glob("*.json")) if p.is_file() and not p.is_symlink()]
+    if not names:
+        return []
+    copied = _copy_receipts(src_dir, dest_dir, names)
+    if copied:
+        _share_with_agent(Path(copy) / STATE_DIR / FLYWHEEL_PATTERN_DIR[0])
+    return copied
+
+
+def clear_flywheel_outputs(copy: Path) -> None:
+    """每轮飞轮优化启动前清理助手副本里遗留的单轮结论文件，避免旧结论串到新一轮。"""
+    state_dir = Path(copy) / STATE_DIR
+    for name in FLYWHEEL_OUTPUT_RECEIPTS:
+        (state_dir / name).unlink(missing_ok=True)
+
+
+def _copy_receipts(source: Path, dest: Path, names=RECEIPTS) -> list[str]:
     """只拷比目标新的（按修改时间，拷时保留时间）：两边来回同步不会拿旧的盖新的。"""
     copied = []
-    for name in RECEIPTS:
+    for name in names:
         src = source / name
         if src.is_symlink() or not src.is_file():
             continue

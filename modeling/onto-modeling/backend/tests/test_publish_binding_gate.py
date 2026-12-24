@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.services import publish as publish_service
-from app.services import package_mapping
+from app.services import package_mapping, publish_checks
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
 from tests.publish_fixtures import complete_publish_stages
 from tests.text_versions import write_text_versions
@@ -16,7 +16,7 @@ openpyxl = pytest.importorskip("openpyxl")
 
 FIELDS_HEADER = (
     "# 对象属性清单\n"
-    "| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |\n"
+    "| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 别名 | 规则 |\n"
     "| --- | --- | --- | --- | --- | --- | --- |\n"
 )
 
@@ -27,8 +27,11 @@ def _publish(manager, pid, *args, **kwargs):
 
 
 def object_doc(source: str | None, columns: list[str]) -> str:
-    rows = "".join(f"| 字段{i} | {name} | 合成字段 | 否 | 字符串 | 无 | 无 |\n" for i, name in enumerate(columns))
-    head = "# 对象描述\n合成对象。\n\n# 英文名称\nOrder\n\n"
+    rows = "".join(
+        f"| 字段{i} | {name} | 合成字段 | {'是' if i == 0 else '否'} | 文本 | 无 | 无 |\n"
+        for i, name in enumerate(columns)
+    )
+    head = "# 对象描述\n合成对象。\n\n# 对象别名\n无\n\n# 关联对象\n无\n\n# 英文名称\nOrder\n\n"
     return head + (f"# 数据来源\n{source}\n\n" if source is not None else "") + FIELDS_HEADER + rows
 
 
@@ -150,6 +153,7 @@ def gated_project(manager: WorkspaceManager) -> tuple[str, Path]:
     write_object(root, "客户", "T_CLIENT", ["CUSTOMER_ID", "NAME"])
     complete_publish_stages(root, commit=False)  # 发布前必经的建模阶段
     commit_all(root)
+    publish_checks.run_and_record(root)
     return pid, root
 
 
@@ -209,6 +213,8 @@ def test_degraded_publish_still_enforces_script_contract(manager, tmp_path):
         encoding="utf-8",
     )
     commit_all(root)
+    # 模拟规则检查已完成，从而验证发布阶段的脚本契约门禁（规则检查对脚本文档也会报参数不一致，先记录检查或确认报错来自契约校验）
+    publish_checks.save_record(root, publish_checks.current_content_revision(root), {'passed': True, 'errors': [], 'warnings': [], 'static_checks': {'critical': 0, 'warning': 0, 'info': 0, 'checker_version': publish_checks.checker_version()}})
     with pytest.raises(WorkspaceError, match="契约无效"):
         _publish(manager, pid, tmp_path / "pkg.zip", allow_unbound=True)
     assert manager.get_project(pid).get("last_package_publish") is None
@@ -219,6 +225,7 @@ def test_publish_without_any_table_is_not_degraded(manager, tmp_path):
     write_object(manager.project_root(pid), "订单", "T_ORDER", ["ORDER_ID"])
     complete_publish_stages(manager.project_root(pid), commit=False)
     commit_all(manager.project_root(pid))
+    publish_checks.run_and_record(manager.project_root(pid))
     _publish(manager, pid, tmp_path / "pkg.zip")
     audit = manager.get_project(pid)["last_package_publish"]
     assert audit["degraded"] is False and audit["unbound_count"] == 0

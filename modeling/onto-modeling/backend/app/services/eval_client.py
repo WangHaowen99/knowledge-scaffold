@@ -135,13 +135,13 @@ def _parsed(data):
         raise WorkspaceError('评测服务响应格式错误', 502, 'eval_invalid_response') from exc
 
 
-def delegate(token, package_id, seconds, handle, refresh=''):
+def delegate(token, package_id, seconds, handle, refresh='', auto_adopt=False):
     """Register, with the user's login, that modeling may read this package's evaluations later.
 
     ``handle`` is chosen by modeling and written down before asking (grants), so a registration whose answer gets
     lost can still be revoked. With a refresh token the delegation also holds a login of its own, so evaluations
-    can be started on it."""
-    body = {'ontology_id': package_id, 'expires_in': seconds, 'delegation': handle}
+    can be started on it. ``auto_adopt`` (Appendix A.11 / M-12) authorizes adopting recommended candidates."""
+    body = {'ontology_id': package_id, 'expires_in': seconds, 'delegation': handle, 'auto_adopt': bool(auto_adopt)}
     data, _ = request('POST', '/delegations', token, body, service=True, refresh=refresh)
     return _parsed(data)
 
@@ -150,6 +150,107 @@ def renew_delegation(handle, token, seconds):
     """The user is back: their delegation runs for the chosen period again, keeping its login."""
     data, _ = request('POST', '/delegations/current/renewal', token, {'expires_in': seconds},
                       service=True, delegation=handle)
+    return _parsed(data)
+
+
+def patterns(credential, ontology_id, *, status='active'):
+    """List failure patterns for ``ontology_id`` (Appendix A.6 / M-09). Works with user login or delegation."""
+    params = {'ontology_id': ontology_id}
+    if status:
+        params['status'] = status
+    query = urllib.parse.urlencode(params)
+    data, _ = request('GET', f'/patterns?{query}', credential)
+    return _parsed(data)
+
+
+def pattern_pack(credential, pattern_id):
+    """Fetch one failure pattern's optimization pack (training cases, lessons, blocked digests, items; Appendix A.6)."""
+    safe = urllib.parse.quote(str(pattern_id), safe='')
+    data, _ = request('GET', f'/patterns/{safe}/pack', credential)
+    return _parsed(data)
+
+
+def gate_set(credential, ontology_id):
+    """Read package gate-set summary to determine whether pattern-candidate flow is enabled (M-07)."""
+    safe = urllib.parse.quote(str(ontology_id), safe='')
+    data, _ = request('GET', f'/packages/{safe}/gate-set', credential)
+    return _parsed(data)
+
+
+def submit_candidate(credential, body, refresh=''):
+    """Submit a candidate snapshot for pattern-tier verification (Appendix A.7)."""
+    data, _ = request('POST', '/candidates', credential, body, refresh=refresh)
+    return _parsed(data)
+
+
+def resume_candidate(credential, candidate_id, refresh=''):
+    """Resume a `waiting_auth` candidate whose test tier paused for fresh login credentials."""
+    safe = urllib.parse.quote(str(candidate_id), safe='')
+    data, _ = request('POST', f'/candidates/{safe}/resume', credential, {}, refresh=refresh)
+    return _parsed(data)
+
+
+def get_candidate(credential, candidate_id):
+    """Poll one candidate's verification status and verdicts (Appendix A.7)."""
+    safe = urllib.parse.quote(str(candidate_id), safe='')
+    data, _ = request('GET', f'/candidates/{safe}', credential)
+    return _parsed(data)
+
+
+def decide_candidate(credential, candidate_id, *, request_id, decision, reason=''):
+    """Adopt or reject a verified candidate (Appendix A.7)."""
+    safe = urllib.parse.quote(str(candidate_id), safe='')
+    body = {'request_id': request_id, 'decision': decision, 'reason': reason}
+    data, _ = request('POST', f'/candidates/{safe}/decision', credential, body)
+    return _parsed(data)
+
+
+def withdraw_candidate(credential, candidate_id):
+    """Withdraw an in-flight candidate (Appendix A.7)."""
+    safe = urllib.parse.quote(str(candidate_id), safe='')
+    data, _ = request('POST', f'/candidates/{safe}/withdraw', credential, {})
+    return _parsed(data)
+
+
+def create_release_gate(credential, body):
+    """Submit merged candidate snapshot for package-level release gate (Appendix A.8)."""
+    data, _ = request('POST', '/release-gates', credential, body)
+    return _parsed(data)
+
+
+def get_release_gate(credential, gate_id):
+    """Poll one release gate's verdict and bisect subsets (Appendix A.8)."""
+    safe = urllib.parse.quote(str(gate_id), safe='')
+    data, _ = request('GET', f'/release-gates/{safe}', credential)
+    return _parsed(data)
+
+
+def submit_release_gate_subset(credential, gate_id, subset_id, *, request_id, snapshot_release_id, snapshot_digest):
+    """Backfill a bisect subset snapshot into a release gate (Appendix A.8)."""
+    safe_g = urllib.parse.quote(str(gate_id), safe='')
+    safe_s = urllib.parse.quote(str(subset_id), safe='')
+    body = {
+        'request_id': request_id,
+        'snapshot_release_id': snapshot_release_id,
+        'snapshot_digest': snapshot_digest,
+    }
+    data, _ = request('POST', f'/release-gates/{safe_g}/subsets/{safe_s}', credential, body)
+    return _parsed(data)
+
+
+def decide_release_gate(credential, gate_id, *, request_id, decision, reason):
+    """User-only manual decision (`approve` | `reject` | `override`) on a release gate (Appendix A.8)."""
+    safe = urllib.parse.quote(str(gate_id), safe='')
+    body = {'request_id': request_id, 'decision': decision, 'reason': reason}
+    data, _ = request('POST', f'/release-gates/{safe}/decision', credential, body)
+    return _parsed(data)
+
+
+def bind_release_gate_release(credential, gate_id, *, request_id, release_id, release_digest):
+    """Bind the formal Hub release to a passed/approved release gate so Hub quality evidence is written (Appendix A.8)."""
+    safe = urllib.parse.quote(str(gate_id), safe='')
+    body = {'request_id': request_id, 'release_id': release_id, 'release_digest': release_digest}
+    data, _ = request('POST', f'/release-gates/{safe}/release', credential, body)
     return _parsed(data)
 
 
@@ -162,6 +263,32 @@ def rerun(credential, run_id, request_id, package_ref, refresh='', confirmation=
     if confirmation:
         body.update(replace_existing_graph=True, graph_confirmation_code=confirmation)
     data, _ = request('POST', f'/runs/{run_id}/reruns', credential, body, refresh=refresh)
+    return _parsed(data)
+
+
+def compare(credential, source_run_id, baseline, candidate, request_id, *, purpose='gate', refresh='', confirmation=''):
+    """Start a paired comparison (Appendix A.5) between baseline and candidate releases."""
+    body = {
+        'request_id': request_id,
+        'source_run_id': source_run_id,
+        'baseline': baseline,
+        'candidate': candidate,
+        'purpose': purpose,
+    }
+    if confirmation:
+        body.update(replace_existing_graph=True, graph_confirmation_code=confirmation)
+    data, _ = request('POST', '/comparisons', credential, body, refresh=refresh)
+    return _parsed(data)
+
+
+def comparison(credential, comparison_id):
+    """Fetch a paired comparison's status and result (Appendix A.5)."""
+    data, _ = request('GET', f'/comparisons/{comparison_id}', credential)
+    return _parsed(data)
+
+
+def cancel_comparison(credential, comparison_id):
+    data, _ = request('POST', f'/comparisons/{comparison_id}/cancel', credential, {})
     return _parsed(data)
 
 

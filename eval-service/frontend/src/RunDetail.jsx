@@ -22,6 +22,7 @@ import {
   resultCounts,
   runStartTime,
   runMappingInfo,
+  mainScoreText,
   scoreText,
   shortId,
 } from './domain.js';
@@ -214,6 +215,10 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
             <span title={run.id}>#{shortId(run.id)}</span> {packageName(run)} <span className="version-tag">{versions.base || '—'}</span>
             <Badge tone={STATUS[run.status]?.[1]}>{STATUS[run.status]?.[0] || run.status}</Badge>
             {solver && <Badge tone="blue">{RUN_TYPES.solver}</Badge>}
+            {!solver && !run.gate_set && <Badge tone="neutral">评测集对建模可见</Badge>}
+            {!solver && run.model?.model && run.judge?.model && String(run.model.model).toLowerCase() === String(run.judge.model).toLowerCase() && (
+              <Badge tone="amber" title="问答模型与判分模型相同，存在同模型自评偏差风险">同模型自评风险</Badge>
+            )}
           </>
         }
         actions={
@@ -244,6 +249,12 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                   再次评测
                 </button>
               )}
+              {run.status === 'completed' && !solver && run.origin !== 'consumer_feedback' && run.execution_kind !== 'mcp' && (
+                <button onClick={() => navigate(`/compare?source_run_id=${id}`)}>
+                  <Icon name="task" />
+                  对比评测
+                </button>
+              )}
               {!ACTIVE.has(run.status) && (
                 <button className="danger" onClick={() => onAction('delete', run, refresh)}>
                   <Icon name="trash" />
@@ -260,6 +271,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           start && `${start.date.slice(5)} ${start.time.slice(0, 5)} ${run.queue && !run.started_at ? '提交' : '开始'}`,
           took && `用时 ${took}`,
           `任务 ${shortId(run.id)}`,
+          run.summary?.inputs?.fingerprint?.consumer_runtime?.evaluation_isolation ? '消费隔离已确认' : null,
           active && lastSync && `自动更新中 · 最近同步 ${lastSync.toLocaleTimeString('zh-CN', { hour12: false })}`,
         ]
           .filter(Boolean)
@@ -348,13 +360,13 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
         <>
           <section className="panel result-card">
             <div className="result-score">
-              <span>得分</span>
+              <span>主分</span>
               <b>
-                {scoreText(summary)}
-                {summary.score != null && <small>分</small>}
+                {mainScoreText(summary)}
+                {summary.strict_score != null && <small>分</small>}
               </b>
               <p className="pass-rate">
-                通过率 <b>{passRate(summary)}</b>
+                加权分 <b>{scoreText(summary)}</b> · 通过率 <b>{passRate(summary)}</b>
                 <span className="tabular">
                   {counts.pass} / {summary.planned}
                 </span>
@@ -362,7 +374,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
               <small>
                 {summary.score == null
                   ? '没有有效用例，未形成有效评测（不是 0 分）'
-                  : `得分只算有效的 ${summary.judged} 条${excluded ? `（${excluded} 不计入）` : ''}；通过率按全部 ${summary.planned} 条算，部分通过、未通过、异常、待人工都不算通过`}
+                  : `主分是有效的 ${summary.valid} 条里通过的比例，部分通过记 0；加权分把部分通过记 0.5${excluded ? `；${excluded} 不计入` : ''}；通过率按全部 ${summary.planned} 条算`}
               </small>
             </div>
             <div className="result-split">
@@ -770,6 +782,7 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
   const index = cases.findIndex((c) => String(c.id) === String(caseId)),
     canOverride = !solver && !ACTIVE.has(run.status) && !!answer?.answer,
     shown = answer && (answer.override || answer.judgement),
+    drawerState = answer ? caseState(answer) : null,
     failures = answer?.trace?.tool_failures || [];
   async function saveOverride() {
     if (!reason.trim()) throw new Error('请填写改判原因');
@@ -788,7 +801,7 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
       title={
         <>
           用例 {Number(caseId) + 1}{solver ? ' · 断言与证据 ' : ' '}
-          {shown && <Badge tone={VERDICTS[shown.verdict]?.[1]}>{VERDICTS[shown.verdict]?.[0]}</Badge>}
+          {drawerState && VERDICTS[drawerState] && <Badge tone={VERDICTS[drawerState][1]}>{VERDICTS[drawerState][0]}</Badge>}
         </>
       }
       onClose={onClose}
@@ -857,13 +870,37 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
             </div>
             <div className="answer-block">
               <label>{answer.override ? '人工判定' : ANSWER_STATUS[answer.answer_admission?.status] || '判分理由'}</label>
-              {shown ? <p>{shown.reason}</p> : <p>{answer.answer_admission?.reason || VERDICTS[answer.status]?.[0] || '暂无判定'}</p>}
+              {shown ? <p>{shown.reason}</p> : <p>{answer.answer_admission?.reason || VERDICTS[drawerState]?.[0] || '暂无判定'}</p>}
               {answer.override && answer.judgement && (
                 <p className="muted">
                   模型原判：{VERDICTS[answer.judgement.verdict]?.[0]} · {answer.judgement.reason}
                 </p>
               )}
             </div>
+            {answer.checks && answer.checks.status !== 'skipped' && (
+              <div className="answer-block">
+                <label>确定性代码检查（E-12） · <Badge tone={answer.checks.status === 'pass' ? 'green' : 'red'}>{answer.checks.status}</Badge></label>
+                {(answer.checks.reasons || []).length > 0 && <p>{answer.checks.reasons.join('；')}</p>}
+                {(answer.checks.values || []).length > 0 && (
+                  <table className="data-table">
+                    <thead>
+                      <tr><th>指标</th><th>期望值</th><th>实际值</th><th>来源</th><th>结论</th></tr>
+                    </thead>
+                    <tbody>
+                      {answer.checks.values.map((v, i) => (
+                        <tr key={`${v.label}-${i}`}>
+                          <td>{v.label}</td>
+                          <td>{v.expected}{v.unit || ''}</td>
+                          <td>{v.actual ?? '未提取'}{v.actual != null ? (v.unit || '') : ''}</td>
+                          <td>{v.source}</td>
+                          <td><Badge tone={v.ok ? 'green' : 'red'}>{v.ok ? '通过' : '未通过'}</Badge></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
             {answer.execution_verification && <QueryEvidence answer={answer} />}
             <CaseTrace key={caseId} run={run} caseId={caseId} answer={answer} />
             {failures.length > 0 && (

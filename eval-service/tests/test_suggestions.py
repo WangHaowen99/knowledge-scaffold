@@ -1,6 +1,7 @@
 """Batched optimization suggestions against a synthetic judge gateway. All identities and data are synthetic."""
 import io
 import json
+import re
 import zipfile
 
 import httpx
@@ -287,3 +288,53 @@ def test_suggestions_markdown_has_no_html_line_breaks():
     assert 'Synthetic summary second line' in text and '- Synthetic note more' in text
     assert ('| 1 | 1 | C 数据映射 | Synthetic evidence detail | Synthetic revision step | '
             '`ontology/object/order.md`、`ontology/object/missing.md`（新建） |') in text
+
+
+class AgentGateway(Gateway):
+    """Answers every case as F (agent did not follow the package), citing what ``cite`` returns for it."""
+
+    def __init__(self, cite, **kwargs):
+        super().__init__(**kwargs)
+        self.cite = cite
+
+    def json(self, method, base, path, **kwargs):
+        system, content = (message['content'] for message in kwargs['json']['messages'])
+        if system == MERGE_SYSTEM:
+            return super().json(method, base, path, **kwargs)
+        self.requests.append((system, len(content), json.loads(content)))
+        payload = json.loads(content)
+        items = [{'cases': [case['number']], 'category': 'F', 'evidence': f"Synthetic agent evidence {case['number']}",
+                  'suggestion': 'Synthetic agent instruction', **self.cite(case)} for case in payload['cases']]
+        value = {'summary': 'Synthetic batch summary', 'items': items}
+        return {'choices': [{'message': {'tool_calls': [{'function': {'name': 'submit_suggestions', 'arguments': json.dumps(value)}}]}}]}
+
+
+AGENT_EVIDENCE = {0: {'calls': [{'n': 1, 'tool': 'business_data_search', 'status': 'completed', 'input': '{}'}], 'omitted': 0},
+                  1: {'calls': [{'n': 1, 'tool': 'business_data_search', 'status': 'completed', 'input': '{}'}], 'omitted': 0}}
+
+
+def test_an_agent_execution_item_must_quote_the_package_and_name_its_calls():
+    def cite(case):
+        if case['number'] == 1:
+            return {'quote': '库存数量按仓库汇总。', 'calls': [{'case': 1, 'n': 1}]}
+        return {'quote': '这句话不在任何文档里，是模型编的。', 'calls': [{'case': 2, 'n': 1}]}
+
+    text = generate(AgentGateway(cite), run_of(2), evidence=AGENT_EVIDENCE)
+    package_part, agent_part = text.split('## 智能体执行问题（交消费侧，不改知识包）')
+    assert '| 1 | 2 | 证据不足 | F 类引用核对未通过' in package_part
+    assert '- 用例 1：Synthetic agent evidence 1 建议：Synthetic agent instruction' in agent_part
+    # Agent execution items are a list, not table rows, so modeling never counts them as package suggestions.
+    assert not re.search(r'^\| \d+ \| 1 \|', text, re.M)
+
+
+def test_an_agent_execution_item_naming_a_call_that_was_not_made_is_not_trusted():
+    def cite(case):
+        return {'quote': '库存数量按仓库汇总。', 'calls': [{'case': case['number'], 'n': 9}]}
+
+    text = generate(AgentGateway(cite), run_of(1), evidence=AGENT_EVIDENCE)
+    assert '智能体执行问题' not in text and '证据不足' in text
+
+
+def test_agent_execution_problems_are_not_carried_to_modeling():
+    assert suggestions.NOT_FOR_MODELING == {'E', 'F'}
+    assert suggestions.CATEGORIES['F'] == 'F 智能体执行'

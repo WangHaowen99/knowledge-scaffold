@@ -200,6 +200,28 @@ class Packages:
             raise Failure('hub_unconfigured','请配置 evaluation Hub 凭据',503,'configuration')
         return self.http.json(method,self.config.hub_url,path,token=token,service=self.config.hub_token,**kwargs)
 
+    def receipt(self, ontology_id, release_id, token):
+        from urllib.parse import quote
+        return self.call('GET', f"/api/packages/{quote(ontology_id, safe='')}/releases/{quote(release_id, safe='')}", token)
+
+    def earliest_release_creator(self, ontology_id, token):
+        """Return creator of the earliest formal release in Hub for default gate-set steward (E-19)."""
+        from urllib.parse import quote
+        if not token:
+            return None
+        try:
+            data = self.call('GET', f"/api/packages/{quote(ontology_id, safe='')}/releases", token)
+        except Failure:
+            return None
+        items = data.get('releases') or data.get('items') or []
+        formal = [r for r in items if isinstance(r, dict) and r.get('kind', 'release') == 'release']
+        if not formal:
+            return None
+        formal.sort(key=lambda r: str(r.get('created_at') or r.get('committed_at') or ''))
+        earliest = formal[0]
+        creator = earliest.get('creator') or earliest.get('created_by') or earliest.get('publisher')
+        return str(creator).strip() if isinstance(creator, str) and creator.strip() else None
+
     def fetch(self, ref, token):
         from urllib.parse import quote
         path=f"/api/packages/{quote(ref['ontology_id'],safe='')}/releases/{quote(ref['release_id'],safe='')}"

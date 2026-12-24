@@ -19,17 +19,17 @@ import re
 import time
 from datetime import datetime
 
-from . import artifacts as output, modeling_result
+from . import artifacts as output, gate_sets, modeling_result
 from .core import Failure
 from .feedback.pipeline import fingerprint
 from .feedback.report import render as render_feedback
-from .suggestions import row
+from .suggestions import NOT_FOR_MODELING, row
 
 # The run's own suggestions and their rows, before anything was carried; internal, not downloadable.
 OWN, ITEMS = 'suggestions.own', 'suggestions.items'
 # Earlier runs looked at, newest first; the same bound modeling's per-release view scans.
 SCANNED = 1000
-HEADER = '| # | 用例 | 归因 | 依据 | 建议修订 | 落点 |'
+HEADER = '| # | 用例 | 归因 | 依据 | 建议修订 | 落点 | 建议编号 |'
 
 
 def feedback(run):
@@ -110,7 +110,8 @@ def history(store, jobs, owner, run, ids=None):
         outside = [p for p in pairs if p[0]['id'] not in chosen]
     else:
         taken, outside = pairs, []
-    return ([(store.get(owner, row['id'], 'runs'), items(store, owner, row['id']), state) for row, state in taken],
+    return ([(gate_sets.redact_holdout_for_export(store, store.get(owner, row['id'], 'runs')),
+              items(store, owner, row['id']), state) for row, state in taken],
             list(outside))
 
 
@@ -126,13 +127,15 @@ def plan(own, taken, outside=()):
         listed = rows or []
         runtime_cases, other_cases = set(), set()
         for row in listed:
-            if row['category'] == 'E':
+            if row['category'] in NOT_FOR_MODELING:
                 runtime_cases.update(row['cases'])
             else:
                 other_cases.update(row['cases'])
         runtime = runtime_cases - other_cases
         mapping = {}
         for number, case in enumerate(earlier['cases'], 1):
+            if case.get('holdout') or case.get('split') == 'holdout':
+                continue
             verdict, mark = output.outcome(case)[0], fingerprint(case.get('question'))
             execution_blocked = (case.get('execution_verification') or {}).get('status') in ('missing_query','query_failed','unverifiable','unsupported')
             eligible = verdict in ('partial', 'fail') and mark not in decided and number not in runtime
@@ -152,7 +155,7 @@ def plan(own, taken, outside=()):
         for row in listed:
             cases = [mapping[n] for n in row['cases'] if n in mapping]
             cited = [suggested[n] for n in row.get('suggestions') or [] if n in suggested]
-            if row['category'] == 'E' or not (cases or cited):
+            if row['category'] in NOT_FOR_MODELING or not (cases or cited):
                 continue
             dropped = len(row['cases']) - len(cases)
             note = (f'（原来引用的另外 {dropped} 条问题已由本轮或较新的轮次覆盖，这里的文字可能还提到它们，复核时请留意）'
@@ -243,7 +246,7 @@ def suggestions(own_text, own, value):
     total = sum(len(r['rows']) for r in rounds)
     section, number = [f"## 历史未处理建议（共 {total} 条，来自 {len(rounds)} 个{kind(own)}）", ''], own_rows
     for r in rounds:
-        section += [f"### {name(r['run'], own)}", '', HEADER, '|---|---|---|---|---|---|']
+        section += [f"### {name(r['run'], own)}", '', HEADER, '|---|---|---|---|---|---|---|']
         for item in r['rows']:
             number += 1
             section.append(row(number, item))

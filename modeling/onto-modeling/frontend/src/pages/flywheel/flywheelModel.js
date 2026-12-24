@@ -4,9 +4,19 @@ export const POLL_ACTIVE_MS = 4000;
 export const POLL_IDLE_MS = 30000;
 // 轮询主要读本地索引；每隔若干次向评测服务对账，通知丢失时也能补上
 export const RECONCILE_EVERY = 6;
-// 0 表示无限次：一直处理到评测集全部通过
+// 0 表示无限次：一直处理到评测集全部通过（M-05 过渡路径）
 export const ROUND_LIMITS = [1, 3, 5, 0];
 export const roundsLabel = (limit) => (limit ? `最多 ${limit} 轮` : '无限次');
+// M-07 每日候选上限；0 表示不限
+export const DAILY_CANDIDATE_LIMITS = [5, 10, 20, 0];
+export const dailyCandidatesLabel = (limit) => (limit ? `每天最多 ${limit} 个` : '不限');
+// M-07 发布批次策略
+export const RELEASE_BATCH_OPTIONS = [
+  { value: 'each', label: '单候选发布（默认）' },
+  { value: 'batch', label: '攒批合并发布' },
+];
+export const RELEASE_BATCH_SIZES = [2, 3, 4];
+export const RELEASE_BATCH_HOURS = [6, 12, 24, 48, 72];
 // 后台授权时长（天）；0 表示无限制
 export const DELEGATION_OPTIONS = [
   { value: 1, label: '1 天' },
@@ -19,10 +29,25 @@ export const DELEGATION_OPTIONS = [
 export const STATUS = {
   waiting_optimize: ['待确认优化', 'amber'],
   optimizing: ['优化执行中', 'blue'],
+  checking: ['质量检查中', 'blue'],
+  candidate_publishing: ['发布候选快照中', 'blue'],
+  candidate_verifying: ['候选验证中', 'blue'],
+  awaiting_adoption: ['待确认采纳', 'amber'],
+  adopted: ['已采纳待发布', 'green'],
+  not_adopted: ['未采纳', 'gray'],
+  returned: ['已退回重做', 'amber'],
   waiting_publish: ['待确认发布', 'amber'],
   publishing: ['发布执行中', 'blue'],
   waiting_evaluation: ['待确认评测', 'amber'],
   evaluating: ['评测执行中', 'blue'],
+  waiting_release: ['待合并发布', 'amber'],
+  merging: ['合并候选中', 'blue'],
+  release_gating: ['发布门禁中', 'blue'],
+  bisecting: ['门禁二分定位中', 'blue'],
+  release_hold: ['门禁待处理', 'amber'],
+  releasing: ['发布正式版中', 'blue'],
+  released: ['已发布正式版', 'green'],
+  failed: ['门禁未通过', 'red'],
   published: ['已发布', 'green'],
   passed: ['评测通过', 'green'],
   blocked: ['需处理', 'red'],
@@ -34,21 +59,27 @@ export const STATUS = {
   expired: ['已过期', 'gray'],
 };
 
-export const ACTIVE = ['optimizing', 'publishing', 'evaluating'];
+export const ACTIVE = ['optimizing', 'checking', 'candidate_publishing', 'publishing', 'evaluating', 'merging', 'releasing'];
+export const REMOTE_ACTIVE = ['candidate_verifying', 'release_gating', 'bisecting'];
 export const OPTIMIZE_STEPS = ['保存快照', '读取评测建议', '修订知识内容', '质量与发布检查'];
+export const PATTERN_STEPS = ['保存快照', '导入模式材料包', '单点修订与自检', '发布候选快照'];
 export const PUBLISH_STEPS = ['冻结内容快照', '校验发布条件', '上传知识包', '确认 Hub 回执'];
-// 评测在评测服务执行，这里只知道已发起、尚未收到结果，所以停在“执行评测用例”
-export const EVALUATE_STEPS = ['发布到 Hub', '发起评测', '执行评测用例', '关联评测结果'];
+export const RELEASE_GATE_STEPS = ['合并已采纳补丁', '发合并快照', '包层发布门禁', '发布正式版本'];
+// 评测在评测服务执行，这里只知道已发起、尚未收到结果，所以停在“执行对比评测”
+export const EVALUATE_STEPS = ['发布到 Hub', '发起对比评测', '执行对比评测', '关联对比结论'];
 export const EVALUATE_STEP = 2;
 // 优化阶段的阻断显示在「自动化处理优化建议」卡片，其余显示在「自动化确认发布与发起评测」卡片
 export const OPTIMIZE_REASONS = ['suggestions_failed', 'version_mismatch', 'round_limit', 'optimization_interrupted',
-  'optimization_failed', 'assistant_unavailable', 'no_changes'];
+  'optimization_failed', 'assistant_unavailable', 'no_changes', 'regressed', 'comparison_inconclusive',
+  'rejected_scope', 'blocked_duplicate', 'daily_candidate_limit', 'candidate_submit_failed', 'rejected_streak'];
 export const RETRY_REASONS = ['hub_failed', 'publish_interrupted', 'hub_expired', 'request_conflict', 'authorization',
   'solver_unverified'];
 export const RECHECK_REASONS = ['checks_failed', 'content_changed'];
 export const EVALUATION_REASONS = ['evaluation_failed'];
+export const RELEASE_GATE_REASONS = ['workspace_merge_conflict', 'patch_conflict', 'merge_failed', 'release_gate_submit_failed'];
 const RESUMABLE = ['optimization_interrupted', 'optimization_failed', 'assistant_unavailable'];
-const IGNORABLE = ['version_mismatch', 'suggestions_failed', 'no_changes', ...RESUMABLE];
+const IGNORABLE = ['version_mismatch', 'suggestions_failed', 'no_changes', 'regressed', 'comparison_inconclusive',
+  'rejected_scope', 'blocked_duplicate', 'candidate_submit_failed', 'daily_candidate_limit', ...RESUMABLE];
 
 // 运行记录的状态筛选在服务端进行（与后端 RUN_FILTERS 的分组一致），这里只提供下拉框选项
 export const FILTERS = [
@@ -63,8 +94,12 @@ export const FILTERS = [
 export const version = (value) => (value ? `v${value}` : '未发布');
 // 包负责人确认交给建模的用户反馈：没有评测集，发布后不评测；可以针对旧版本
 export const isFeedback = (run) => run?.origin === 'consumer_feedback';
-// 评测得分是评测页面「结果概览」的严格通过率：通过的用例占全部计划用例的百分比，与评测页面一样显示整数百分比
+// M-04 口径对齐：评测服务主分 strict_score 与通过题数（pass / total）；未带 strict_score 时回退 score
 export const rate = (value) => (value == null ? '—' : `${Math.round(Number(value))}%`);
+export const mainScore = (run) => (run?.strict_score != null ? run.strict_score : run?.score ?? null);
+export const afterMainScore = (run) => (run?.after_strict_score != null ? run.after_strict_score : run?.after_score ?? null);
+export const passedCount = (cases) => (cases?.total ? `${cases.pass ?? 0} / ${cases.total}` : '—');
+export const scoreLabel = (run) => (run?.strict_score != null ? '主分' : '通过题数');
 
 // Hub 按补丁号递增分配版本；这里只作预估，确认后以 Hub 回执为准
 export function nextVersion(value) {
@@ -172,6 +207,24 @@ export function reasonTitle(run) {
     no_changes: '本次优化未修改知识内容',
     evaluation_failed: '新版本评测未完成',
     already_resolved: '最新版本已解决',
+    regressed: '对比评测判定退化',
+    comparison_inconclusive: '对比评测结论不确定',
+    rejected_scope: '候选改动越界',
+    blocked_duplicate: '与拉黑改动重复',
+    daily_candidate_limit: '已达今日候选上限',
+    rejected_streak: '连续未采纳，已转人工',
+    candidate_submit_failed: '提交候选验证失败',
+    workspace_merge_conflict: '工作区补丁合入冲突',
+    patch_conflict: '候选补丁合并冲突',
+    merge_failed: '合并候选快照失败',
+    release_gate_submit_failed: '提交发布门禁失败',
+    gate_need_confirm: '发布门禁需人工确认',
+    gate_reject: '发布门禁判定拒绝',
+    ready_to_release: '门禁通过，等待确认发正式版',
+    release_gate_culprit: '门禁二分定位退化',
+    base_changed: '基础版本已变化',
+    base_commit_changed: '基线提交已变化',
+    unit_overlap: '候选改动单元重叠',
   })[run.reason] || '等待处理';
 }
 
@@ -196,6 +249,24 @@ export function reasonText(run, { current, maxRounds } = {}) {
     no_changes: isFeedback(run) ? '建模助手没有修改知识包文档，也没有确认问题已在最新版本解决；请查看演进报告后处理或忽略。'
       : '建模助手没有修改知识包文档，无需发布新版本。',
     already_resolved: '建模助手核对后没有修改知识包文档：反馈的问题在最新版本已不存在。',
+    regressed: '新版本相比上一版本在对比评测中存在退化，已停止自动循环；请检查结果或回退到上一版本。',
+    comparison_inconclusive: '新旧版本对比结论不确定，已暂停自动优化，等待人工确认是否继续。',
+    rejected_scope: '候选改动超出声明的改动单元或超过 3 个非索引文件，已退回并恢复工作区。',
+    blocked_duplicate: '该改动摘要已在失败模式拉黑清单中，不再重复验证。',
+    daily_candidate_limit: '今日自动生成的候选数已达到上限，已转为人工确认或次日继续。',
+    rejected_streak: '该失败模式连续 3 次候选未采纳，已转为人工处理。',
+    candidate_submit_failed: '未能向评测服务提交候选验证，请稍后重试。',
+    workspace_merge_conflict: '正式版本已按门禁内容发布到 Hub，但合入工作区时发生补丁冲突，请人工合并对齐工作区。',
+    patch_conflict: '批量合并候选补丁时发生冲突，请拆批或重新生成候选。',
+    merge_failed: '合并候选并发布门禁快照失败，请查看详情后重试。',
+    release_gate_submit_failed: '未能向评测服务提交包层发布门禁请求，请稍后重试。',
+    gate_need_confirm: '包层发布门禁存在待确认项，请由具备审批权限的成员决定批准或驳回。',
+    gate_reject: '包层发布门禁判定拒绝；仅在人工评估风险可控时，可由本人登录执行人工放行。',
+    ready_to_release: '合并内容已通过包层发布门禁，确认后按与门禁快照逐文件一致的内容发布正式版本。',
+    release_gate_culprit: '合并发布门禁二分定位该候选引入退化，已退回，请查看经验后重新生成。',
+    base_changed: '项目已发布新的正式版本，请基于最新正式版本重新生成候选。',
+    base_commit_changed: '同批候选基线提交不一致，请基于最新提交重新生成候选。',
+    unit_overlap: '与同批其他候选修改了相同单元，已退回等待下一批重新生成。',
   })[run.reason] || run.note || run.error || '请查看本次运行的详细记录。';
 }
 
@@ -203,6 +274,9 @@ export function reasonText(run, { current, maxRounds } = {}) {
 export function holdHint(run, maxRounds) {
   if (run.human_hold === false) return '';
   if (run.reason === 'round_limit') return `已连续自动处理 ${maxRounds} 轮，本次等待人工确认后继续。`;
+  if (run.reason === 'comparison_inconclusive') return '对比评测结论不确定，等待人工确认是否继续优化。';
+  if (run.reason === 'daily_candidate_limit') return '今日自动生成的候选数已达上限，本次等待人工确认。';
+  if (run.reason === 'rejected_streak') return '该模式连续未采纳达上限，已转为人工处理。';
   if (run.reason === 'project_busy') return '通知到达时项目已有待处理事项，本次保留为人工确认。';
   return '';
 }
@@ -222,13 +296,36 @@ export function feedbackNote(run, state) {
   return `反馈针对 ${version(run.version)}，优化时先核对当前版本 ${version(state.package?.version)} 是否仍存在这些问题，仍存在的才修改。`;
 }
 
-// 运行记录里写明新版本的评测：发起方式与结果
+// 运行记录里写明新版本的评测、候选验证或发布门禁结论
 export function evaluationLine(run) {
+  if (run.kind === 'pattern') {
+    const rec = run.candidate?.recommendation;
+    if (run.status === 'candidate_verifying') return '评测服务正在执行门槛层与测试层验证';
+    if (run.status === 'awaiting_adoption') return rec === 'adopt' ? '评测建议采纳，等待确认' : '验证完成，等待人工评估';
+    if (run.status === 'adopted') return '已采纳，等待合并进入发布门禁';
+    if (run.status === 'released') return `已随 ${version(run.target_version)} 发布`;
+    if (run.status === 'not_adopted') return '验证未通过或未采纳（经验已沉淀）';
+    if (run.status === 'returned') return reasonTitle(run);
+    return '';
+  }
+  if (run.kind === 'release') {
+    const rg = run.release_gate || {};
+    if (run.status === 'release_gating') return '正在执行包层发布门禁（含留出集）';
+    if (run.status === 'bisecting') return '门禁触发二分定位，正在回填子集快照';
+    if (run.status === 'release_hold') return reasonTitle(run);
+    if (run.status === 'released') return `门禁通过，已发布 ${version(run.target_version)}`;
+    if (run.status === 'failed') return rg.located?.length ? `二分定位 ${rg.located.length} 个退化候选` : '发布门禁未通过';
+    return '';
+  }
   if (isFeedback(run) && run.status === 'published') return '用户反馈，发布后不评测';
   const value = run.evaluation;
   if (!value || value.status === 'waiting') return '';
   if (value.status === 'running') return value.mode === 'auto' ? '已自动发起新版本评测' : '已确认发起新版本评测';
-  if (value.status === 'done') return value.passed ? '新版本评测全部通过' : `新版本评测 ${rate(value.score)}，转入下一轮`;
+  if (value.status === 'done') {
+    if (value.outcome === 'regressed') return '对比评测判定退化，自动循环已停止';
+    if (value.outcome === 'inconclusive') return '对比评测结论不确定，等待人工确认';
+    return value.passed ? '新版本评测全部通过' : `新版本评测 ${rate(value.score)}，转入下一轮`;
+  }
   if (value.status === 'skipped') return '已跳过新版本评测';
   return '新版本评测未完成';
 }
@@ -242,6 +339,8 @@ export function sourceLine(run) {
 export function mode(run) {
   if (run.mapping_hold) return '等待确认评测配置';
   if (run.kind === 'rollback') return '人工回退';
+  if (run.kind === 'pattern') return '模式候选';
+  if (run.kind === 'release') return '门禁发布';
   if (run.status === 'waiting_evaluation') return run.human_hold === false ? '等待自动评测' : '待人工确认';
   if (run.status === 'passed') return '无需优化';
   if (run.status === 'expired') return '无需处理';
@@ -270,7 +369,8 @@ export function recordsSignature(state, tab) {
     run.score, run.after_score, run.evaluation?.status].join(':')).join(',')}`;
 }
 
-export const isPending = (run) => ['waiting_optimize', 'waiting_publish', 'waiting_evaluation', 'blocked'].includes(run.status);
+export const isPending = (run) => ['waiting_optimize', 'waiting_publish', 'waiting_evaluation', 'awaiting_adoption',
+  'waiting_release', 'release_hold', 'blocked'].includes(run.status);
 export const canRollback = (run) => !!run.snapshot
   && ['published', 'waiting_publish', 'waiting_evaluation', 'blocked'].includes(run.status);
 export const canIgnore = (run) => ['waiting_optimize', 'interrupted'].includes(run.status)
@@ -281,6 +381,13 @@ export const canEvaluate = (run) => run.status === 'waiting_evaluation'
   || (run.status === 'blocked' && EVALUATION_REASONS.includes(run.reason));
 // 评测中的也能跳过（不再等待）：评测任务被删除或迟迟没有结果时由此离开
 export const canSkipEvaluation = (run) => canEvaluate(run) || run.status === 'evaluating';
+export const canDecideCandidate = (run) => run?.kind === 'pattern' && run.status === 'awaiting_adoption';
+export const canDecideReleaseGate = (run) => run?.kind === 'release' && run.status === 'release_hold'
+  && ['gate_need_confirm', 'gate_reject'].includes(run.reason);
+export const canReleaseGatePublish = (run) => run?.kind === 'release' && (
+  (run.status === 'release_hold' && run.reason === 'ready_to_release')
+  || (run.status === 'blocked' && run.reason === 'hub_failed')
+);
 // 删除旧图数据的确认对应一次具体的提示：说明与评测服务给的确认码。提示变了（数据又有变化）要看过新的提示重新勾选
 export const graphPrompt = (run) => (run?.graph_confirmation
   ? { text: run.graph_confirmation, code: run.graph_confirmation_code || '' } : null);
@@ -294,11 +401,11 @@ export function optimizeBlock(state, run) {
   if (!run) return '运行记录不存在';
   if (!state?.can_write) return '只读评审角色不能执行评测优化';
   if (!canResume(run)) return '本次建议已处理，可在运行记录中查看结果';
-  if (!isFeedback(run) && run.release_id !== state.package?.release_id) {
+  if (run.kind !== 'pattern' && !isFeedback(run) && run.release_id !== state.package?.release_id) {
     return `该版本与当前建模项目版本 ${state.package?.version || '未发布'} 不一致，不能评测优化`;
   }
   if (state.active_id) return '项目正在执行任务，请等待本次任务完成';
-  if (state.candidate_id && state.candidate_id !== run.id) return '请先处理当前待发布候选内容';
+  if (run.kind !== 'pattern' && state.candidate_id && state.candidate_id !== run.id) return '请先处理当前待发布候选内容';
   if (state.assistant_busy) return '建模助手正在运行，请等本轮结束后再优化';
   return '';
 }
@@ -320,14 +427,14 @@ export function evaluateBlock(state, run) {
 // 两张卡片各自展示的事项：进行中 > 待确认 > 阻断。阻断只看最新一次评测（优化卡片）
 // 或当前版本（发布卡片）：旧版本的记录在运行记录里处理
 export function optimizeFocus(runs) {
-  const running = runs.find((run) => run.status === 'optimizing');
+  const running = runs.find((run) => ['optimizing', 'checking', 'candidate_publishing'].includes(run.status));
   if (running) return { kind: 'running', run: running };
   const waiting = runs.filter((run) => run.status === 'waiting_optimize');
   if (waiting.length) return { kind: 'waiting', run: waiting[waiting.length - 1], more: waiting.length - 1 };
-  const newest = runs.find((run) => run.kind !== 'rollback');
+  const newest = runs.find((run) => !['rollback', 'release'].includes(run.kind));
   if (newest?.status === 'blocked' && OPTIMIZE_REASONS.includes(newest.reason)) return { kind: 'blocked', run: newest };
   if (newest?.status === 'passed') return { kind: 'passed', run: newest };
-  return { kind: 'idle', run: runs.find((run) => run.changed != null && run.kind !== 'rollback') || null };
+  return { kind: 'idle', run: runs.find((run) => run.changed != null && !['rollback', 'release'].includes(run.kind)) || null };
 }
 
 // 评测阻断属于新发布的版本，其余发布阻断属于优化所基于的版本
@@ -335,16 +442,23 @@ const blockedRelease = (run) => (EVALUATION_REASONS.includes(run.reason) ? run.p
   : run.base_release_id || run.release_id);
 
 export function publishFocus(runs, release) {
-  const running = runs.find((run) => ['publishing', 'evaluating'].includes(run.status));
+  const running = runs.find((run) => ['publishing', 'evaluating', 'merging', 'releasing', 'release_gating', 'bisecting'].includes(run.status));
   if (running) return { kind: 'running', run: running };
+  const releaseHold = runs.find((run) => run.status === 'release_hold');
+  if (releaseHold) return { kind: 'release_hold', run: releaseHold };
+  const adopt = runs.find((run) => run.status === 'awaiting_adoption');
+  if (adopt) return { kind: 'awaiting_adoption', run: adopt };
   const ready = runs.find((run) => run.status === 'waiting_publish');
   if (ready) return { kind: 'waiting', run: ready };
   const evaluate = runs.find((run) => run.status === 'waiting_evaluation');
   if (evaluate) return { kind: 'evaluate', run: evaluate };
-  const blocked = runs.find((run) => run.status === 'blocked' && blockedRelease(run) === release
-    && [...RETRY_REASONS, ...RECHECK_REASONS, ...EVALUATION_REASONS].includes(run.reason));
+  const verifying = runs.find((run) => run.status === 'candidate_verifying');
+  if (verifying) return { kind: 'verifying', run: verifying };
+  const blocked = runs.find((run) => run.status === 'blocked' && (
+    blockedRelease(run) === release || RELEASE_GATE_REASONS.includes(run.reason)
+  ) && [...RETRY_REASONS, ...RECHECK_REASONS, ...EVALUATION_REASONS, ...RELEASE_GATE_REASONS].includes(run.reason));
   if (blocked) return { kind: 'blocked', run: blocked };
-  return { kind: 'idle', run: runs.find((run) => run.status === 'published') || null };
+  return { kind: 'idle', run: runs.find((run) => ['published', 'released'].includes(run.status)) || null };
 }
 
 export function connection(state) {
@@ -446,8 +560,8 @@ const CONFIRMED = {
   'skip-evaluation': ['skip-evaluation', ['info', '已跳过本次评测，记录已保留。']],
 };
 
-// 确认框点「确认」后调用的运行操作、请求体与成功提示；confirm 为 { kind, run, scope, replaceGraph }
-export function confirmPlan({ kind, run, scope, replaceGraph }) {
+// 确认框点「确认」后调用的运行操作、请求体与成功提示；confirm 为 { kind, run, scope, replaceGraph, reason }
+export function confirmPlan({ kind, run, scope, replaceGraph, reason }) {
   if (kind === 'rollback') {
     return {
       name: 'rollback',
@@ -455,6 +569,24 @@ export function confirmPlan({ kind, run, scope, replaceGraph }) {
       notice: scope === 'hub' ? ['info', '建模内容已恢复，正在检查并发布新的恢复版本。']
         : ['success', '建模内容已恢复，已新增回退记录；两个自动化开关已暂停。'],
     };
+  }
+  if (kind === 'adopt-candidate') {
+    return { name: 'candidate-decision', body: { decision: 'adopt', reason: reason || '' }, notice: ['success', '已采纳该候选，候选已进入待发布队列。'] };
+  }
+  if (kind === 'reject-candidate') {
+    return { name: 'candidate-decision', body: { decision: 'reject', reason: reason || '' }, notice: ['info', '已拒绝该候选，记录已保留。'] };
+  }
+  if (kind === 'gate-approve') {
+    return { name: 'gate-decision', body: { decision: 'approve', reason: (reason || '').trim() }, notice: ['success', '已批准发布门禁，正在发布正式版本。'] };
+  }
+  if (kind === 'gate-reject') {
+    return { name: 'gate-decision', body: { decision: 'reject', reason: (reason || '').trim() }, notice: ['info', '已驳回发布门禁，候选已退回。'] };
+  }
+  if (kind === 'gate-override') {
+    return { name: 'gate-decision', body: { decision: 'override', reason: (reason || '').trim() }, notice: ['info', '已执行人工放行，正在发布正式版本。'] };
+  }
+  if (kind === 'release-gate') {
+    return { name: 'release', body: {}, notice: ['info', '正在按门禁快照内容发布正式版本。'] };
   }
   if (kind === 'skip-evaluation' && run?.status === 'evaluating') {
     return { name: 'skip-evaluation', body: {}, notice: ['info', '已不再等待本次评测，评测服务中的评测照常进行。'] };

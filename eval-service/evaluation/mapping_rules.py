@@ -1015,3 +1015,45 @@ def rewrite_relations_section(body: str, relations: list[dict]) -> str:
             lines.append(line)
     result = "\n".join(lines).rstrip("\n")
     return result + ("\n\n" + render_relations_section(relations) if relations else "\n")
+
+
+_ALIAS_LINE_RE = re.compile(r'^(?:[-*]\s*)?(?:别名|同义词|aliases?)\s*[：:]\s*(.+)$', re.I)
+
+
+def extract_object_aliases(files):
+    """Extract object-level alias lists from package ``objects/*.md`` files (E-29).
+
+    Returns ``{object_display_name_or_stem: [alias1, alias2, ...]}``.
+    """
+    aliases = {}
+    for rel, raw in (files or {}).items():
+        if not rel.startswith('objects/') or not rel.endswith('.md') or rel.endswith('/index.md'):
+            continue
+        text = raw.decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else str(raw or '')
+        stem = rel.rsplit('/', 1)[-1][:-3]
+        title = stem
+        found = []
+        in_alias_section = False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith('# ') and title == stem:
+                title = stripped[2:].strip()
+                continue
+            if stripped.startswith('## '):
+                heading = stripped[3:].strip().lower()
+                in_alias_section = heading in ('别名', '同义词', 'aliases', 'alias')
+                continue
+            m = _ALIAS_LINE_RE.match(stripped)
+            if m:
+                parts = re.split(r'[、,，;；/]+', m.group(1))
+                found.extend(p.strip().strip('`"\' ') for p in parts if p.strip().strip('`"\' '))
+            elif in_alias_section and stripped.startswith(('-', '*')):
+                val = stripped[1:].strip().strip('`"\' ')
+                if val and val not in _EMPTY_MARKERS:
+                    found.append(val)
+        deduped = list(dict.fromkeys(a for a in found if a and a != title and a != stem))
+        if deduped:
+            aliases[title] = deduped
+            if stem != title:
+                aliases[stem] = deduped
+    return aliases

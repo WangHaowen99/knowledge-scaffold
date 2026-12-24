@@ -165,6 +165,10 @@ def register(app, prefix, actor, load_run, store, engine, jobs, notifier, run_vi
             raise Failure('not_found', '记录不存在', 404)
         active, found = None, {'data': {}, 'solver': {}}
         for row in store.package_run_rows(owner, ontology_id, SCANNED_RUNS):
+            if row.get('comparison_arm') not in (None, 'candidate'):
+                continue  # A comparison's helper runs are not evaluations of their release.
+            if row.get('purpose') in ('pattern', 'gate', 'aa'):
+                continue  # Pattern/gate/A/A verification runs never pollute modeling's per-release view (E-23).
             release_id, version = release_of(row)
             kind = row['run_type'] if row['run_type'] in found else 'data'
             if row['status'] in ACTIVE:
@@ -231,7 +235,7 @@ def register(app, prefix, actor, load_run, store, engine, jobs, notifier, run_vi
         meta = jobs.meta(owner, rid)
         revision, body = store.artifact(owner, rid, name)
         stale = not meta or body is None or revision != meta['revision']
-        if stale or (name == 'suggestions.md' and meta['suggestions'] != 'ready'):
+        if stale or (name in ('suggestions.md', 'suggestions.modeling.md') and meta['suggestions'] != 'ready'):
             raise Failure('artifact_not_ready', '评测报告或优化建议尚未生成', 404)
         return Response(body, media_type=MEDIA[name[name.rfind('.'):]],
                         headers={'X-Artifact-Revision': str(revision), 'X-Artifact-Stem': meta['stem']})

@@ -16,7 +16,10 @@ ACTIVE = ('queued', 'preparing', 'running', 'cancelling')
 STEM = re.compile(r'^eval-\d{8}-\d{6}-[a-f0-9]{6}$')
 CHINA = timezone(timedelta(hours=8))
 LIMITS = {'report.md': 8 * 1024 * 1024, 'answers.json': 8 * 1024 * 1024,
-          'context.json': 2 * 1024 * 1024, 'suggestions.md': 256 * 1024}
+          'context.json': 2 * 1024 * 1024, 'suggestions.md': 256 * 1024,
+          # Modeling's copies (modeling_export): never larger than the originals.
+          'report.modeling.md': 8 * 1024 * 1024, 'answers.modeling.json': 8 * 1024 * 1024,
+          'suggestions.modeling.md': 256 * 1024}
 MARKS = {'pass': '✅', 'partial': '⚠️', 'fail': '❌', 'manual': '📝'}
 QUESTION_CHARS, REFERENCE_CHARS, ANSWER_CHARS, REASON_CHARS = 1000, 1500, 600, 1000
 FULL_ANSWER_CHARS = 8000
@@ -148,6 +151,29 @@ def outcome(case):
     if case.get('status') == 'manual' and case.get('answer'):
         verification = case.get('execution_verification') or {}
         return 'manual', verification.get('reason') or '无参考答案，待人工判定'
+    if case.get('status') == 'settled':
+        cat = case.get('category')
+        if cat in ('pass', 'refusal_ok'):
+            return 'pass', '多次作答聚合通过'
+        if cat == 'partial':
+            return 'partial', '多次作答聚合部分通过'
+        if cat == 'clarify':
+            if case.get('allow_clarification'):
+                return 'pass', '允许追问情形下提出澄清，多次作答聚合通过'
+            return 'fail', '智能体未给出题目要求的有效结论（以追问或缺少输入替代作答，多次作答聚合判为失败）'
+        if cat in ('fail', 'fabricated', 'refusal_bad', 'exec_pkg'):
+            return 'fail', f'多次作答聚合未通过（{cat}）'
+        if cat == 'manual':
+            return 'manual', '多次作答均为待人工判定，未形成有效自动判分'
+        if cat == 'judge_error':
+            return 'error', '判分失败：多次作答均未取得有效判分'
+        if cat == 'exec_env':
+            return 'error', '执行异常：多次作答均受环境异常影响'
+        stability = case.get('stability')
+        if stability == 'stable_pass':
+            return 'pass', '多次作答稳定通过'
+        if stability in ('stable_fail', 'unstable'):
+            return 'fail', '多次作答聚合未通过'
     error = case.get('error') if isinstance(case.get('error'), dict) else {}
     message = str(error.get('message') or '').strip()
     if case.get('status') == 'judge_error':
@@ -156,17 +182,8 @@ def outcome(case):
 
 
 def summarize(run):
-    verdicts = [outcome(case)[0] for case in run['cases']]
-    counts = {key: verdicts.count(key) for key in ('pass', 'partial', 'fail', 'error', 'manual')}
-    valid = counts['pass'] + counts['partial'] + counts['fail']
-    score = round((counts['pass'] + counts['partial'] * 0.5) * 100 / valid) if valid else None
-    unverified = any((c.get('execution_verification') or {}).get('status') == 'unverifiable' for c in run['cases'])
-    technical = any((run['status'] != 'completed', counts['error'], not verdicts, unverified))
-    result_status = 'unavailable' if not valid else 'partial' if technical else 'complete'
-    if run.get('origin') == 'consumer_feedback':
-        # Feedback is what users reported, not a sample of questions: it has no score.
-        score, result_status = None, 'complete' if run['status'] == 'completed' else 'unavailable'
-    return dict(total=len(verdicts), **counts, valid=valid, score=score, result_status=result_status)
+    from .scoring import summarize as scored
+    return scored(run)
 
 
 def user_suggestions(run):
@@ -183,7 +200,7 @@ def has_results(run):
 
 def fingerprint(run):
     """Changes whenever the report would change: run status, answers, judgements and overrides."""
-    return digest([run['status'], [[c.get('status'), bool(c.get('answer')), c.get('judgement'), c.get('override'),
+    return digest([run['status'], [[c.get('status'), c.get('category'), c.get('stability'), bool(c.get('answer')), c.get('judgement'), c.get('override'),
                                     (c.get('error') or {}).get('message') if isinstance(c.get('error'), dict) else None,
                                     c.get('execution_verification'), c.get('answer_judgement'), c.get('answer_admission')]
                                    for c in run['cases']]])
@@ -219,18 +236,28 @@ def render_report(run, stem, now):
         lines.append(f"> ⚠️ 轮次异常终止：{' '.join(reason.split())[:300]}（已执行 {executed}/{summary['total']} 条，"
                      '未执行的用例计为异常）')
     score = summary['score']
+    strict_score = summary.get('strict_score')
+    categories = summary.get('categories') or {}
     technical = summary['result_status'] != 'complete'
     outcome_text = {'unavailable': '未形成有效评测', 'partial': '部分有效，存在技术异常', 'complete': '评测完成'}[summary['result_status']]
     counts = f"- 通过 {summary['pass']} / 部分 {summary['partial']} / 失败 {summary['fail']} / 异常 {summary['error']}"
+    cat_parts = [f'{k}={v}' for k, v in categories.items() if v]
+    holdout_count = sum(1 for c in run['cases'] if c.get('holdout'))
     lines += ['', '## 总览', '', f"- 用例：{summary['total']}",
               counts + (f" / 待人工判定 {summary['manual']}" if summary['manual'] else ''),
               f'- 结果状态：{outcome_text}',
               f"- 有效判分：{summary['valid']}/{summary['total']}；技术异常不计为业务答错，不进入得分分母。"
               + ('待人工判定含无参考答案或执行依据无法核实的用例，同样不计入；请同时查看有效判分覆盖率。' if summary['manual'] else ''),
+              (f"- 主分（严格通过率）：**{strict_score}**（口径 {summary.get('strict_score_basis', 'v1')}）"
+               if strict_score is not None else '- 主分（严格通过率）：未形成有效评测'),
               (f"- {'有效用例得分' if technical else '综合得分'}：**{score}**（仅 {summary['valid']} 条有效用例，pass=1、partial=0.5 加权）"
                if score is not None else '- 得分：未形成有效评测（不是 0 分）'),
+              *([f"- 失败分类统计：{' · '.join(cat_parts)}"] if cat_parts else []),
+              *([f"- 留出题：{holdout_count} 条（已封存，仅计入汇总不展示明细）"] if holdout_count else []),
               '', '## 逐用例明细', '']
     for index, case in enumerate(run['cases'], 1):
+        if case.get('holdout'):
+            continue
         verdict, reason = outcome(case)
         answer = str(case.get('answer') or '')
         display = answer[:ANSWER_CHARS]
@@ -265,6 +292,8 @@ def render_answers(run):
     """Full answers by result ID; each answer and the whole file stay bounded."""
     answers, used = [], 0
     for index, case in enumerate(run['cases'], 1):
+        if case.get('holdout'):
+            continue
         verdict, reason = outcome(case)
         answer = str(case.get('answer') or '')
         kept = answer[:FULL_ANSWER_CHARS] if used < LIMITS['answers.json'] // 2 else answer[:ANSWER_CHARS]
