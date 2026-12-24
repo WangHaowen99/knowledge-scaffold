@@ -494,6 +494,37 @@ def test_enterprise_mineru_for_delegated_users(enterprise):
             assert client.post(f"/v1/mineru/{action}", headers=delegated(), json={}).status_code == 400
 
 
+@pytest.mark.parametrize("formats", [None, ["pdf", "png", "docx", "pptx"], ["pdf", "docx", "pptx", "doc", "ppt"]])
+def test_personal_mineru_office_formats_follow_user_and_adapter(enterprise, monkeypatch, formats):
+    build, _, providers = enterprise
+    dap = providers["dap"]
+    original = dap.handle
+
+    def handle(request):
+        response = original(request)
+        if request.url.path == "/v1/capabilities" and formats is not None:
+            return httpx.Response(200, json={**response.json(), "personal_mineru_file_types": formats})
+        return response
+
+    monkeypatch.setattr(dap, "handle", handle)
+    with build() as client:
+        def types(headers, backend="dap"):
+            items = client.get("/v1/backends", headers=headers).json()["items"]
+            return set(next(row["file_types"] for row in items if row["id"] == backend))
+
+        owner = delegated()
+        before = types(owner)
+        setting = {"enabled": True, "api_url": "https://mineru.example.org", "mode": "hybrid"}
+        client.put("/v1/mineru", headers=owner, json=setting).raise_for_status()
+        received = types(owner)
+        assert received == before | set(formats or ["pdf", "jpg", "jpeg", "png", "bmp", "webp", "tiff"])
+        assert types(delegated("operator_b")) == types(delegated(tenant="org_b")) == before
+        assert not {"docx", "pptx"}.intersection(types(owner, "ojw"))
+        assert not dap.mineru["enabled"]
+        client.put("/v1/mineru", headers=owner, json={**setting, "enabled": False}).raise_for_status()
+        assert types(owner) == before
+
+
 def test_enterprise_denies_other_deployment_settings_and_masks_backend_errors(enterprise):
     build, _, providers = enterprise
     with build() as client:

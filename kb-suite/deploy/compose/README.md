@@ -195,7 +195,7 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 - **镜像**：`kb-suite/da-platform-knowledge` 用平台代码自带的 `deploy/knowledge-service.Dockerfile` 构建；`kb-suite/dap-postgres`（`dap/Dockerfile.postgres`）以 `pgvector/pgvector:0.8.7-pg17` 为底，加中文分词（scws + zhparser）和 agent-solution 的建表包（`common/agents/deepanalyze-java/deploy/postgres`）。拉不到 Docker Hub 时，用 `DAP_PG_BASE_IMAGE` 换成镜像站的同一镜像。两个镜像的标签里记着用的是 agent-solution 的哪个提交。
 - **建表**：平台知识服务不建表。`up-dap` 在新库上执行数据库镜像里的建表包（`bootstrap-deepanalyze.sh`，42 张表，要求 pgvector 0.8.7）；库里已经有表时不动它。然后写入模型配置（`dap/providers.py`，对话 `qwen-plus`、向量 `text-embedding-v4`，可用 `DA_KB_CHAT_MODEL`、`DA_KB_EMBED_MODEL` 改），打开上传后自动解析（建表包初始写的是 `auto_process=false`，上传的文档会一直停在待处理），把中文分词切到 zhparser（`dap/zhparser.sql`），再起知识服务和适配服务、重建 gateway。
 - **旧数据卷**：以前用 paradedb 数据库镜像（pgvector 0.8.4）、经 DA 原版镜像迁移建出来的 `dap-pg` 卷，和新的数据库镜像不配套；换用新镜像前先备份并删掉这个卷（`docker volume rm <项目>_dap-pg <项目>_dap-data`），知识库要重新导入。
-- **MinerU**：pdf、docx、pptx 和 OCR 交给 MinerU（3.x、4.x 都可以）。MinerU 单独部署，`kbsuite.sh` 不构建也不启动它，地址在知识库页的「MinerU」设置里填（见下文「MinerU 设置」）。平台在没有配置时缺省用 MinerU 官方公共服务，文档会发往外网，所以这里缺省 `MINERU_ENABLED=false`。部署时也可以在 `$KBS_SECRETS_DIR/da-platform.env` 里写 `DAP_MINERU_ENABLED=true`、`DAP_MINERU_API_URL=<地址>`，并用 `DAP_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt` 告诉适配服务；页面上保存过设置后，以页面为准。`settings.mineru_config` 优先于这些变量：页面的设置就写在这里（带 `"source": "kb-suite"`），`up-dap` 只删别人写的那一行。
+- **MinerU**：用户从知识库页面保存的是个人配置（见下文「MinerU 设置」）。部署级 DA 解析另由 `DAP_MINERU_ENABLED`、`DAP_MINERU_API_URL`、`DAP_EXTRA_FILE_TYPES` 或平台的 `settings.mineru_config` 控制。未配置自建服务时维持 `MINERU_ENABLED=false`，避免文件被发往公共服务。
 - **实体抽取**：缺省开（与平台部署缺省一致），每份文档要多调几次模型，耗时可能超过文档本身的解析；不需要时设 `DAP_ENTITY_EXTRACTION=off`。
 - **中文全文检索**：建表包按默认分词建 `chinese` 配置，中文文本切不开，中文关键词查不到东西；`zhparser.sql` 把它切到 zhparser 并重算全文向量，可以重复执行，数据库镜像里没有 zhparser 时什么都不做。
 - **比 DA 原版知识管线少的能力**：平台知识服务对下面这些接口回 501（本期未迁移），也没有 `/api/settings`。适配服务按探测结果声明能力，知识库页对这个后端不显示对应的按钮和设置。
@@ -370,9 +370,14 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 
 ## MinerU 设置（知识库页）
 
-知识库页左栏标题旁的设置按钮（「＋」左边）打开「解析组件」弹框，左上角切换 **MinerU**、**语音转写**、**视频理解** 三项，各自保存。语音转写和视频理解见下一节。
+从知识库页左栏标题旁的设置按钮打开「解析组件」，可以设置 **MinerU**、**语音转写**、**视频理解**，DAP 还提供 **解析偏好**。
 
-MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建也不启动它。部署好以后，在知识库页左栏标题旁的「MinerU」里填写访问地址、测试连通性、选解析模式（Pipeline / Hybrid / VLM），保存后对所有知识后端生效，不用重新部署：
+MinerU 单独部署（个人解析使用 mineru-api 3.x 的 `/tasks` 接口，已验证 3.4.5）。在「MinerU」里填写服务地址、测试连通性、选择解析模式并保存。登录用户的设置按租户和用户隔离，不会修改平台数据库中的全局设置。
+
+- 开启个人 MinerU 后，DAP 直传和分片上传均支持 DOCX、PPTX，按 `pipeline` 解析，PDF 和图片仍按个人偏好处理。旧版 DOC、PPT 由 DA 适配器镜像中的 LibreOffice 先转换，再送往个人 MinerU。结果按 `原文件名.md` 送入知识库，上传前请自行保留原件。
+- 升级时需更新 `dap-adapter`、`kb-gateway` 和知识库前端。旧适配器不会声明个人 Office 格式；未安装 LibreOffice 的适配器不会为个人解析追加 DOC、PPT。
+
+以下是无用户身份的部署级配置行为：
 
 - 设置保存在 kb-gateway 的数据卷 `kb-gateway-state` 里，gateway 交给每个后端（契约 9.9）。后端重启、或者 `up-dap` 重建平台知识服务以后，gateway 会再交一次。
 - WeKnora 适配器直接把上传的图片交给 MinerU 识字，再把正文交给 WeKnora 索引。PDF 和 Office 文件继续使用 WeKnora 租户的解析引擎配置和文档知识库的 MinerU 规则。

@@ -8,17 +8,34 @@ from kb_provider_kit import ProviderError, media, media_settings, mineru, mineru
 from kb_provider_kit.job_control import Defer
 from kb_provider_kit.parsing import ParseError, asr_client, mineru_client, video_client
 
+from . import office
+
+IMAGE_TYPES = {"png", "jpg", "jpeg", "webp", "bmp", "tiff"}
+
+
+def mineru_file_types() -> list[str]:
+    return sorted({"pdf"} | IMAGE_TYPES | office.available_types())
+
+
+async def _parse_mineru(name, data, setting, ext):
+    parser = mineru.check_setting(setting)
+    if ext in office.FORMATS:
+        parser["mode"] = "pipeline"
+    if ext in office.LEGACY:
+        name, data = await office.convert(name, data)
+    return await mineru_client.parse_document(name, data, mineru_settings.from_saved(parser), with_pages=ext == "pdf")
+
 
 async def parse_upload(name, content, raw):
     if not raw:
         return None
     config = json.loads(raw)
     options = config.get("options", {})
-    ext = Path(name).suffix.lower()
-    document = ext == ".pdf" and options.get("parse_pdf", True)
-    image = ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"} and options.get("parse_images", True)
-    audio = ext in {".mp3", ".wav", ".flac", ".m4a", ".ogg"}
-    video = ext in {".mp4", ".mov", ".mkv", ".webm"}
+    ext = Path(name).suffix[1:].lower()
+    document = ext in office.FORMATS or (ext == "pdf" and options.get("parse_pdf", True))
+    image = ext in IMAGE_TYPES and options.get("parse_images", True)
+    audio = ext in {"mp3", "wav", "flac", "m4a", "ogg"}
+    video = ext in {"mp4", "mov", "mkv", "webm"}
     services = {kind: media_settings.from_saved(kind, media.check_setting(kind, config[kind]))
                 for kind in ("video", "asr") if config.get(kind, {}).get("enabled") and config[kind].get("api_url")}
     voice = services.get("asr") if not video or options.get("video_audio", True) else None
@@ -29,8 +46,7 @@ async def parse_upload(name, content, raw):
     data = content if isinstance(content, bytes) else content.read()
     try:
         if use_mineru:
-            parser = mineru_settings.from_saved(mineru.check_setting(config["mineru"]))
-            result = await mineru_client.parse_document(name, data, parser, with_pages=document)
+            result = await _parse_mineru(name, data, config["mineru"], ext)
         elif audio:
             result = await asr_client.transcribe(name, data, voice)
         else:

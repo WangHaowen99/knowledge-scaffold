@@ -103,7 +103,11 @@ async def backends(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowl
                 active = PersonalSettings(principal).parsers(backend)
                 types = set(item["file_types"])
                 if "mineru" in active:
-                    types.update(("pdf", "jpg", "jpeg", "png", "bmp", "webp", "tiff"))
+                    personal_types = backend.capabilities.get("personal_mineru_file_types")
+                    if isinstance(personal_types, list):
+                        types.update(kind for kind in personal_types if isinstance(kind, str))
+                    else:
+                        types.update(("pdf", "jpg", "jpeg", "png", "bmp", "webp", "tiff"))
                 if "asr" in active:
                     types.update(("mp3", "wav", "flac", "m4a", "ogg"))
                 if "video" in active or "asr" in active:

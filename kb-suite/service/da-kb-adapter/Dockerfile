@@ -7,7 +7,9 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
     PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ffmpeg libreoffice-writer-nogui libreoffice-impress-nogui \
+    && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "httpx>=0.27,<1.0" \
       "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9" "asyncpg>=0.29,<0.31"

@@ -158,7 +158,7 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
       // the file types a backend takes follow this setting (PDF, Office and images once MinerU is on)
       await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
-      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置，仅用于本人后续上传', failed.length > 0);
+      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置', failed.length > 0);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -191,7 +191,6 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
         </>
       }
     >
-      <div className="field-hint">仅用于你后续上传的文件，不会修改其他用户的解析配置。</div>
       {error ? <div className="field-hint field-error">{error}</div> : null}
       {!overview && !error ? <Spinner /> : null}
       {overview ? (
@@ -202,7 +201,7 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
               setForm({ ...form, enabled });
               if (enabled) void check(form.mode, false);
             }}
-            label="用 MinerU 解析 PDF 和图片"
+            label="用 MinerU 解析 PDF、Word、PPT 和图片"
           />
           <section className="mineru-section">
             <label className="mineru-section-title" htmlFor="mineru-url">
