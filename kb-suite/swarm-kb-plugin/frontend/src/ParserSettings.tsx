@@ -26,8 +26,7 @@ export default function ParserSettings({ onClose }: { onClose: () => void }) {
   );
   if (tab === 'options') return (
     <Modal title="个人解析偏好" head={head} width={640} className="mineru-modal" onClose={onClose}>
-      <p className="field-hint">仅用于本人后续上传的文件，须先启用对应的解析组件。</p>
-      {backend && <BackendSettings backend={backend} schema={{ type: 'object', properties: {
+      {backend && <BackendSettings backend={backend} showScopeHint={false} schema={{ type: 'object', properties: {
         parse_pdf: { type: 'boolean', title: '使用 MinerU 解析 PDF', default: true },
         parse_images: { type: 'boolean', title: '使用 MinerU 解析图片', default: true },
         video_audio: { type: 'boolean', title: '转写视频中的音轨', default: true },
