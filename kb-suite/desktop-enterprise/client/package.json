@@ -1,6 +1,6 @@
 {
   "name": "workswarm-enterprise-desktop",
-  "version": "1.0.30",
+  "version": "1.0.31",
   "private": true,
   "description": "WorkSwarm Enterprise Desktop (Middleware A Shell + Middleware B Local Sidecar Router)",
   "main": "src/main.cjs",
