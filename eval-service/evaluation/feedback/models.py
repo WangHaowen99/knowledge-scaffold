@@ -105,6 +105,22 @@ class Document(Part):
     version: str = Field(default='', max_length=64)
 
 
+class Deterministic(Part):
+    """A turn the consumer answered by running an operation or solver directly instead of agent reasoning."""
+    operation_key: str = Field(min_length=1, max_length=200)
+    status: Literal['completed', 'failed', 'awaiting_input']
+    error_code: str | None = Field(default=None, max_length=64)
+    ontology_id: str | None = Field(default=None, max_length=200)
+    ontology_version: str | None = Field(default=None, max_length=200)
+    package_revision: str | None = Field(default=None, max_length=200)
+    runtime_revision: str | None = Field(default=None, max_length=200)
+    handler_sha256: str | None = Field(default=None, max_length=200)
+    arguments_sha256: str | None = Field(default=None, max_length=200)
+    result_sha256: str | None = Field(default=None, max_length=200)
+    handler_execution_count: int | None = Field(default=None, ge=0)
+    elapsed_ms: int | None = Field(default=None, ge=0)
+
+
 class Evidence(Part):
     evidence_level: str = Field(default='', max_length=32)
     partial: bool = False
@@ -113,6 +129,7 @@ class Evidence(Part):
     iteration_count: int | None = None
     tool_event_total: int | None = None
     tool_events: list[ToolEvent] = Field(default_factory=list, max_length=40)
+    deterministic: Deterministic | None = None
 
 
 def _present(*names):

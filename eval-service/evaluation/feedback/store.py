@@ -69,6 +69,24 @@ class FeedbackStore:
                             (run_key, actor_key, seq, vote, reason, signal_id, now))
             return row['signal_id'] if row else None
 
+    def vote_derived(self, run_key, actor_key, before):
+        """What this user's votes on a consumer run received before ``before`` produced besides the votes themselves.
+
+        A suggestion without a vote came from its own button and stands on its own."""
+        with self.store.lock:
+            rows = self.db.execute("SELECT signal_id,cluster_id FROM feedback_signals WHERE run_key=? AND actor_key=? AND received<? "
+                                   "AND processing_status IN ('received','clustered') AND ((signal_type='error_qa' AND "
+                                   "detected_by='user_vote') OR (signal_type='user_suggestion' AND vote IS NOT NULL))",
+                                   (run_key, actor_key, before)).fetchall()
+        return [dict(row) for row in rows]
+
+    def rewritten_question(self, run_key):
+        """The question an earlier signal about this consumer run was rewritten to, if any."""
+        with self.store.lock:
+            row = self.db.execute("SELECT derived FROM feedback_signals WHERE run_key=? AND signal_type!='user_suggestion' "
+                                  'AND derived IS NOT NULL ORDER BY received LIMIT 1', (run_key,)).fetchone()
+        return self.derived(dict(row)).get('question') if row else None
+
     def cluster(self, cluster_id):
         with self.store.lock:
             row = self.db.execute('SELECT * FROM feedback_clusters WHERE cluster_id=?', (cluster_id,)).fetchone()

@@ -6,9 +6,10 @@ import zipfile
 
 import pytest
 
-from app.services import hub_packages, knowledge_hub
+from app.services import hub_packages, knowledge_hub, publish_checks
 from app.services.onto_mcp import package_publish
 from app.services.workspace import WorkspaceError, _git
+from tests.publish_fixtures import VALID_OBJECT_MD
 from tests.test_hub_packages import commit, setup  # noqa: F401
 
 
@@ -17,8 +18,10 @@ def test_first_confirmation_rejects_stale_commit_without_reserving_hub_version(s
     root = manager.project_root(pid)
     preview_commit = _git(root, 'rev-parse', 'HEAD').strip()
     _, preview_digest = knowledge_hub.source_state(manager, pid, False)
-    (root / 'ontology/object/object_next.md').write_text('# Synthetic next object\n', encoding='utf-8')
+    (root / 'ontology/object/object_next.md').write_text(
+        VALID_OBJECT_MD.replace('object_demo', 'object_next'), encoding='utf-8')
     commit(root)
+    assert publish_checks.run_and_record(root)['passed']
     with pytest.raises(WorkspaceError) as exc:
         hub_packages.publish(manager, pid, 'stale_preview', 'actor_a', 'scope_a',
                              commit=preview_commit, expected_input_digest=preview_digest,
@@ -36,7 +39,8 @@ def test_unchanged_content_and_completed_retries_keep_the_confirmed_release(setu
     commit(root, 'test: synthetic empty commit')
     arguments = dict(commit=preview_commit, expected_input_digest=preview_digest, expected_base=(None, None))
     first = hub_packages.publish(manager, pid, 'unchanged_preview', 'actor_a', 'scope_a', **arguments)
-    (root / 'ontology/object/object_next.md').write_text('# Synthetic later object\n', encoding='utf-8')
+    (root / 'ontology/object/object_next.md').write_text(
+        VALID_OBJECT_MD.replace('object_demo', 'object_next'), encoding='utf-8')
     commit(root)
     repeated = hub_packages.publish(manager, pid, 'unchanged_preview', 'actor_a', 'scope_a', **arguments)
     assert repeated['release_id'] == first['release_id']
@@ -47,8 +51,10 @@ def test_explicit_historical_publication_does_not_require_current_head(setup):
     manager, pid, store, _, _ = setup
     root = manager.project_root(pid)
     selected_commit = _git(root, 'rev-parse', 'HEAD').strip()
-    (root / 'ontology/object/object_next.md').write_text('# Synthetic later object\n', encoding='utf-8')
+    (root / 'ontology/object/object_next.md').write_text(
+        VALID_OBJECT_MD.replace('object_demo', 'object_next'), encoding='utf-8')
     commit(root)
+    assert publish_checks.run_and_record(root)['passed']
     result = hub_packages.publish(manager, pid, 'historical_release', 'actor_a', 'scope_a', commit=selected_commit)
     _, archive = store.release(result['ontology_id'], result['release_id'], 'actor_a')
     with zipfile.ZipFile(archive) as package:
@@ -87,8 +93,10 @@ def test_mcp_new_preview_publishes_new_content_after_stale_confirmation_is_rejec
     monkeypatch.setattr(hub_packages, 'call', authenticated_call)
     old = package_publish.preview(manager, principal, {'request_id': 'preview_before_edit'})
     assert old['ready']
-    (root / 'ontology/object/object_next.md').write_text('# Synthetic next object\n', encoding='utf-8')
+    (root / 'ontology/object/object_next.md').write_text(
+        VALID_OBJECT_MD.replace('object_demo', 'object_next'), encoding='utf-8')
     commit(root)
+    assert publish_checks.run_and_record(root)['passed']
     started = package_publish.start(manager, principal, {
         'request_id': old['request_id'], 'confirmation_token': old['confirmation_token']})
     rejected = _wait(manager, principal, started['job_id'])

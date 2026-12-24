@@ -67,6 +67,11 @@ def login_wanted(state):
     return bool(state['settings']['publish'])
 
 
+def auto_adopt_wanted(state):
+    """M-12: only true when both the publish switch AND explicit `auto_adopt` opt-in are enabled."""
+    return bool(state['settings']['publish'] and state['settings'].get('auto_adopt'))
+
+
 # 后台不代其执行的用户在页面上看到的原因
 NOT_ACTED_FOR = '后台只代项目所有者执行：项目已归档，或你不是该项目的所有者'
 
@@ -120,9 +125,11 @@ def _action(state, service, package, refresh):
         return None
     if not active(state, service) or grant['package'] != package or grant['seconds'] != seconds:
         return 'register'
-    if service == 'evaluation' and grant.get('login') != login_wanted(state):
-        # 打开时需要转交来的刷新令牌才能让评测服务保存登录；关闭时重新登记即销毁原来的登录
-        if not login_wanted(state) or refresh:
+    if service == 'evaluation' and (
+            grant.get('login') != login_wanted(state)
+            or bool(grant.get('auto_adopt')) != auto_adopt_wanted(state)):
+        # 打开时需要转交来的刷新令牌才能让评测服务保存登录；关闭登录或调整 auto_adopt 时重新登记
+        if not login_wanted(state) or refresh or grant.get('login'):
             return 'register'
     if time.time() - grant['granted_at'] >= seconds * RENEW_SHARE:
         # 评测服务的续期保留委托带着的登录；Hub 用同一登记编号重新登记，只延长有效期
@@ -143,11 +150,16 @@ def _due(state, needed, package, refresh):
 
 
 def _stale(state, service, needed, due):
-    """A registration to revoke: its switch is off; or it still holds the evaluation service's login after the publish
-    switch went off and this visit does not register it again (waiting after a failed registration, no Hub package)."""
+    """A registration to revoke: its switch is off; or it still holds login/auto_adopt after being turned off."""
     if service not in needed:
         return True
-    return bool(state['delegation'][service].get('login')) and not login_wanted(state) and service not in due
+    grant = state['delegation'][service]
+    if service == 'evaluation' and service not in due:
+        if bool(grant.get('login')) and not login_wanted(state):
+            return True
+        if bool(grant.get('auto_adopt')) and not auto_adopt_wanted(state):
+            return True
+    return False
 
 
 def _hub_register(caller, token_id, issuer, sub, seconds):
@@ -196,18 +208,20 @@ def _unresolved(caller, due):
     return {item['service'] for item in pending if item['key'] not in revoked}
 
 
-def _register(service, caller, package, seconds, login, key):
+def _register(service, caller, package, seconds, login, key, auto_adopt=False):
     if service == 'hub':
         # 委托请求里签名的身份必须与登记时的登录一致：取自用户登录的 [iss, sub]
         issuer, sub = json.loads(caller.subject)
         expires_at = _hub_register(caller, key, issuer, sub, seconds)
         return {'token_id': key, 'issuer': issuer, 'sub': sub, 'expires_at': expires_at, 'package': package,
                 'seconds': seconds, 'granted_at': time.time()}
-    value = eval_client.delegate(caller.token, package, seconds, key, caller.refresh if login else '')
+    value = eval_client.delegate(caller.token, package, seconds, key, caller.refresh if login else '',
+                                 auto_adopt=auto_adopt)
     if not isinstance(value, dict) or value.get('delegation') != key or not isinstance(value.get('expires_at'), int):
         raise WorkspaceError('评测服务响应格式错误', 502, 'delegation_invalid_response')
     return {'handle': key, 'expires_at': value['expires_at'], 'package': package,
-            'seconds': seconds, 'granted_at': time.time(), 'login': bool(value.get('login'))}
+            'seconds': seconds, 'granted_at': time.time(), 'login': bool(value.get('login')),
+            'auto_adopt': bool(value.get('auto_adopt', auto_adopt))}
 
 
 def _renew(service, grant, caller, seconds):
@@ -319,7 +333,8 @@ def align(caller):
                 raise WorkspaceError('上次登记的结果还不确定，撤销后再重新登记', 409, 'delegation_unresolved')
             else:
                 granted[service] = _register(service, caller, package, seconds,
-                                             service == 'evaluation' and login_wanted(state), keys[service])
+                                             service == 'evaluation' and login_wanted(state), keys[service],
+                                             auto_adopt=service == 'evaluation' and auto_adopt_wanted(state))
         except WorkspaceError as exc:
             # 旧版本服务没有登记接口时返回 404，原文会被译成“记录不存在”，所以写明是登记这一步失败
             failed[service] = {'message': f'{LABELS[service]}登记失败（{exc}）'[:store.TEXT_LIMIT], 'at': time.time()}
@@ -357,17 +372,24 @@ def align(caller):
                 store.audit(state, caller.username, '后台授权', '评测服务已保存后台评测登录，关闭「自动化确认发布与发起评测」时销毁')
             if previous.get('login') and not grant.get('login'):
                 store.audit(state, caller.username, '后台授权', '已销毁评测服务保存的后台评测登录')
+            if grant.get('auto_adopt') and not previous.get('auto_adopt'):
+                store.audit(state, caller.username, '后台授权', '已授权后台委托自动采纳评测推荐的候选')
+            if previous.get('auto_adopt') and not grant.get('auto_adopt'):
+                store.audit(state, caller.username, '后台授权', '已撤销后台委托的自动采纳授权')
         state['delegation_issues'].update(failed)
         for service in failed:
             grant = state['delegation'].get(service, {})
             # 改了时长却没登记成功：不能继续用旧时长的授权，改短时尤其如此
             if grant.get('seconds') not in (None, seconds):
                 replaced.append((service, state['delegation'].pop(service)))
-            # 关了「自动化确认发布与发起评测」却没能重新登记：旧登记带着评测服务保存的登录，同样不能留
-            elif grant.get('login') and not login_wanted(state):
-                replaced.append((service, state['delegation'].pop(service)))
-                store.audit(state, caller.username, '后台授权',
-                            '评测服务重新登记失败：已停用原登记，并请评测服务删除它保存的后台评测登录')
+            else:
+                # 关了「自动化确认发布与发起评测」或取消「自动采纳」却没能重新登记：旧登记不能继续保留
+                login_disabled = bool(grant.get('login')) and not login_wanted(state)
+                auto_adopt_disabled = bool(grant.get('auto_adopt')) and not auto_adopt_wanted(state)
+                if login_disabled or auto_adopt_disabled:
+                    replaced.append((service, state['delegation'].pop(service)))
+                    store.audit(state, caller.username, '后台授权',
+                                '评测服务重新登记失败：已停用原登记，并请评测服务删除旧范围授权')
     unrevoked = [(service, grant) for service, grant in replaced
                  if not _revoke(service, grant.get(KEYS[service]), caller.token)]
     if unrevoked:
@@ -444,4 +466,5 @@ def summary(state, linked, acted_for=True):
     else:
         login = 'active' if grant.get('login') and active(state, 'evaluation') else 'missing'
     background = bool(needed) and all(services[service]['status'] == 'active' for service in needed) and login != 'missing'
-    return {**services, 'login': login, 'background': background}
+    return {**services, 'login': login, 'auto_adopt': bool(grant.get('auto_adopt') and active(state, 'evaluation')),
+            'background': background}

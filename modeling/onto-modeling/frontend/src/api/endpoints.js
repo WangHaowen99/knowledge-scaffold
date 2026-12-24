@@ -403,7 +403,7 @@ export function createApi(client) {
     evaluationSuggestions: (id, runId) => client.get(`${P(id)}/evaluations/${enc(runId)}/suggestions`), // ES-04
     evaluationAnswer: (id, runId, resultId) => client.get(`${P(id)}/evaluations/${enc(runId)}/answers/${enc(resultId)}`), // ES-05
     regenerateEvaluation: (id, runId) => client.post(`${P(id)}/evaluations/${enc(runId)}/regenerate`, {}), // ES-06
-    reportEvaluationFailure: (id, runId, note) => client.post(`${P(id)}/evaluations/${enc(runId)}/modeling-result`, { note }), // ES-08
+    reportEvaluationFailure: (id, runId, note, items) => client.post(`${P(id)}/evaluations/${enc(runId)}/modeling-result`, items?.length ? { note, items } : { note }), // ES-08
 
     // 3.21b 知识包数据飞轮（develop !630）：评测建议 → 优化 → 发布 → 评测新版本
     flywheel: (id, { reconcile = false } = {}) => client.get(`${P(id)}/flywheel`, { query: { reconcile: reconcile ? 1 : 0 } }), // FW-01
@@ -414,6 +414,7 @@ export function createApi(client) {
     flywheelChanges: (id, runId) => client.get(`${P(id)}/flywheel/runs/${enc(runId)}/changes`), // FW-06
     flywheelAction: (id, runId, action, body) => client.post(`${P(id)}/flywheel/runs/${enc(runId)}/${action}`, body || {}), // FW-07
     flywheelEvaluate: (id, runId, body, refresh) => client.post(`${P(id)}/flywheel/runs/${enc(runId)}/evaluate`, body || {}, { headers: refreshHeader(refresh) }), // FW-08
+    flywheelReleaseBatch: (id, run_ids) => client.post(`${P(id)}/flywheel/release-batch`, { run_ids }), // FW-18
 
     // 3.21 三份契约：服务令牌（X-06，设计稿没画入口，见 gaps F4）
     serviceTokens: () => client.get('/admin/service-tokens'), // X-06

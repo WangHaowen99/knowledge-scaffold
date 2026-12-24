@@ -36,7 +36,9 @@ def test_three_reads_return_under_global_lock(api):
     download = posixpath.join(version, 'package')
     with main.store.lock(), patch.object(main.store, 'recover_all', side_effect=AssertionError('Unexpected recovery')):
         with patch('hub.user_auth.urllib.request.OpenerDirector.open', side_effect=lambda *a, **k: userinfo()):
-            assert client.get(base, headers=headers['consumer']).json() == receipt
+            assert client.get(base, headers=headers['consumer']).json() == {
+                **receipt, 'recommended_release_id': None, 'recommended_override': False,
+            }
             assert client.get(version, headers=headers['consumer']).json() == receipt
             response = client.get(download, headers=headers['consumer'])
             assert response.status_code == 200 and response.content == raw

@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from .package_changes import open_member
-from .package_contract import ChangeSummaryUpdateBody, DelegationBody, GrantBody, Kind, PackageError, PublishBody
+from .package_contract import ChangeSummaryUpdateBody, DelegationBody, GrantBody, Kind, PackageError, PublishBody, QualityEvidenceBody
 from .package_store import PackageStore, public, request_public
 from .package_queries import PackageQueries
 from .mappings import register_routes, runtime_status
@@ -275,10 +275,30 @@ def create_router(get_store, stream_file):
                 handle.close()
                 raise
 
+    @router.post('/api/packages/{ontology_id}/releases/{release_id}/quality-evidence')
+    def write_quality_evidence(ontology_id: str, release_id: str, body: QualityEvidenceBody, request: Request):
+        with operation(request) as (store, actor):
+            require_direct(actor)
+            if actor.service != 'evaluation':
+                raise PackageError('service_forbidden', 'Service capability denied', 403, 'authorization')
+            result = store.write_quality_evidence(
+                ontology_id, release_id, actor.subject, body.model_dump(by_alias=True))
+            return JSONResponse(result, status_code=201)
+
+    @router.get('/api/packages/{ontology_id}/releases/{release_id}/quality-evidence')
+    def read_quality_evidence(ontology_id: str, release_id: str, request: Request,
+                              revision: int | None = Query(None, ge=1)):
+        with operation(request) as (store, actor):
+            if actor.delegation_id and actor.delegation_ontology_id != ontology_id:
+                raise PackageError('delegation_target_mismatch', 'Delegation does not allow this package', 403, 'authorization')
+            return store.read_quality_evidence(ontology_id, release_id, actor.subject, revision)
+
     @router.get('/api/packages/{ontology_id}')
     def summary(ontology_id: str, request: Request):
         with query(request) as (store, actor):
-            return store.summary(ontology_id, actor.subject)
+            result = store.summary(ontology_id, actor.subject)
+            rec_id, rec_override = store.recommended_release(ontology_id)
+            return {**result, 'recommended_release_id': rec_id, 'recommended_override': rec_override}
 
     @router.delete('/api/packages/{ontology_id}')
     def delete(ontology_id: str, request: Request):

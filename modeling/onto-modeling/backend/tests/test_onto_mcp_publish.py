@@ -11,7 +11,7 @@ from app.services import auth, hub_packages
 from app.services.onto_mcp import package_publish, tokens
 from app.services.onto_mcp.errors import McpError
 from app.services.workspace import WorkspaceError
-from tests.publish_fixtures import complete_publish_stages
+from tests.publish_fixtures import VALID_OBJECT_MD, complete_publish_stages
 from tests.test_onto_mcp import env  # noqa: F401  共用合成项目 fixture
 
 PRINCIPAL = {"username": "operator_a", "scopes": ["package.publish"],
@@ -199,6 +199,8 @@ def test_package_publish_preview_checks_the_real_stages(env, monkeypatch):
 
 def test_package_publish_preview_uses_the_real_publish_check(env, monkeypatch):
     manager, meta, root = env
+    for name in ("synthetic_a", "synthetic_b"):
+        (root / "ontology/object" / f"{name}.md").write_text(VALID_OBJECT_MD, encoding="utf-8")
     complete_publish_stages(root)
     principal = {**PRINCIPAL, "project_id": meta["id"], "token_id": "6" * 32}
     monkeypatch.setattr(package_publish.knowledge_hub, "configured", lambda: True)

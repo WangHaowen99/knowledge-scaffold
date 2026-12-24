@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  EVALUATION_HINT, assistantPrompt, fileTarget, hardBlockers, iterationOptions, localReleaseRows,
-  needsSolverAcknowledgement, proceedState, publishedText, releaseRows, releaseSource, stageNote, structurePrompt, structureRows,
-  tableGroups, writebackText,
+  EVALUATION_HINT, assistantPrompt, fileTarget, hardBlockers, hubGateBadge, iterationOptions, localReleaseRows,
+  needsSolverAcknowledgement, proceedState, publishedText, releaseRecommendationBadge, releaseRows, releaseSource,
+  ruleCheckPrompt, stageNote, structurePrompt, structureRows, tableGroups, writebackText,
 } from '../src/pages/publish/publishCheckModel.js';
 
 const clean = {
@@ -131,4 +131,40 @@ test('评测优化后发布的回写提示（develop usePackagePublish）', () =
   assert.deepEqual(writebackText(done), { tone: 'success', text: '已回写评测服务：新版本 0.1.4 处理了 0.1.3 的优化建议' });
   assert.deepEqual(writebackText({ evaluation_writeback: { status: 'pending' } }), { tone: 'warning', text: '新版本的处理结果暂未回写评测服务，打开已发布版本时会自动重试' });
   assert.equal(writebackText({ version: '0.1.4' }), null);
+});
+
+test('M-01 本体规则检查：错误挡发布且不能降级，仅有警告时不挡发布', () => {
+  const ruleErr = {
+    ...bindingOnly,
+    rule_check: { errors: 2, warnings: 1, checker_version: '1.0' },
+    gates: [...bindingOnly.gates, { id: 'rule_check', title: '本体规则检查', status: 'fail', blocking: true, degradable: false }],
+  };
+  assert.equal(hardBlockers(ruleErr), 2);
+  assert.deepEqual(proceedState(ruleErr, true), { label: '发布（需先修复）', disabled: true, title: '', degrade: false });
+
+  const ruleWarn = {
+    ...clean,
+    rule_check: { errors: 0, warnings: 3, checker_version: '1.0' },
+    gates: [...clean.gates, { id: 'rule_check', title: '本体规则检查', status: 'warn', blocking: false, degradable: false }],
+  };
+  assert.equal(hardBlockers(ruleWarn), 0);
+  assert.deepEqual(proceedState(ruleWarn, true), { label: '发布', disabled: false, title: '', degrade: false });
+
+  const prompt = ruleCheckPrompt([{ path: 'ontology/object/order_demo.md', line: 8, message: '悬空引用 [[missing_demo]]' }]);
+  assert.match(prompt, /本体规则检查未通过/);
+  assert.match(prompt, /ontology\/object\/order_demo\.md 第 8 行：悬空引用/);
+  assert.ok(!prompt.endsWith(' '));
+});
+
+test('M-11 已发布版本门禁结论与推荐版本标记', () => {
+  assert.deepEqual(hubGateBadge({ gate: { decision: 'pass', evidence_revision: 2, summary: '全部门禁通过' } }), {
+    label: '门禁通过', tone: 'teal', decision: 'pass', evidenceRevision: 2, summary: '全部门禁通过',
+  });
+  assert.equal(hubGateBadge({ gate: { decision: 'override' } }).label, '人工放行');
+  assert.equal(hubGateBadge({ gate: { decision: 'rejected' } }).tone, 'red');
+  assert.equal(hubGateBadge({}), null);
+
+  assert.deepEqual(releaseRecommendationBadge({ release_id: 'rel_1' }, 'rel_1', false), { recommended: true, override: false });
+  assert.deepEqual(releaseRecommendationBadge({ release_id: 'rel_1' }, 'rel_1', true), { recommended: true, override: true });
+  assert.equal(releaseRecommendationBadge({ release_id: 'rel_2' }, 'rel_1', true), null);
 });

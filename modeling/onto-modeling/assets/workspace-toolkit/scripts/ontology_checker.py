@@ -423,7 +423,20 @@ def load_doc(path: Path, doc_type: str) -> OntologyDoc:
     wiki_links = extract_wiki_links(raw)
     attribute_rows, input_rows, output_rows, action_rows = [], [], [], []
     if doc_type == 'object':
-        attribute_rows = parse_markdown_table(sections.get('对象属性清单', ''))
+        if '对象属性清单' not in sections and '字段' in sections:
+            # 从 Hub 导入的知识包对象文档使用导出后的「# 字段」表（见 line 526）：读取时归一为属性清单口径
+            sections['对象属性清单'] = sections['字段']
+            raw_rows = parse_markdown_table(sections['字段'])
+            col_map = {
+                '字段 key': '英文名称', '中文名': '中文名称', '业务说明': '描述',
+                '必填': '主键', '属性规则': '规则',
+            }
+            attribute_rows = [
+                {col_map.get(k, k): v for k, v in row.items()}
+                for row in raw_rows
+            ]
+        else:
+            attribute_rows = parse_markdown_table(sections.get('对象属性清单', ''))
     elif doc_type == 'operation':
         input_rows = parse_markdown_table(sections.get('输入', ''))
         output_rows = parse_markdown_table(sections.get('输出', ''))
@@ -2293,12 +2306,31 @@ def check_terminology(operation_doc: OntologyDoc, term_map: dict) -> list:
     return issues
 
 
+def _solver_evaluator_scripts(ontology_dir: Path) -> set[str]:
+    """Return script filenames under `ontology/scripts/` referenced as solver evaluators in `ontology/solver/`."""
+    solver_dir = ontology_dir / "solver"
+    if not solver_dir.is_dir() or solver_dir.is_symlink():
+        return set()
+    names: set[str] = set()
+    for yml in solver_dir.rglob("*.yaml"):
+        if yml.is_symlink() or not yml.is_file():
+            continue
+        try:
+            text = yml.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for match in re.findall(r"(?:ontology/)?scripts/([A-Za-z0-9_.-]+\.py)\b", text):
+            names.add(match)
+    return names
+
+
 def check_scripts(ontology_dir: Path) -> list:
-    """Validate executable scripts before a workspace can be published."""
+    """Validate executable scripts before a workspace can be published (skipping solver evaluators)."""
     scripts_dir = ontology_dir / "scripts"
     issues = []
     if not scripts_dir.is_dir():
         return issues
+    solver_evaluators = _solver_evaluator_scripts(ontology_dir)
     for path in sorted(scripts_dir.glob("*.py")):
         if path.name.startswith("_"):
             continue
@@ -2308,6 +2340,17 @@ def check_scripts(ontology_dir: Path) -> list:
             tree = ast.parse(source)
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             issues.append(Issue(str(rel), "错误", "脚本契约", f"Python 脚本无法解析：{exc}", "规则检查"))
+            continue
+        has_solver_context = (
+            (ontology_dir / "solver").is_dir()
+            and "__main__" not in source
+            and any(
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "SOLVER_CONTEXT" for t in node.targets)
+                for node in tree.body
+            )
+        )
+        if path.name in solver_evaluators or has_solver_context:
             continue
         calls = []
         for node in ast.walk(tree):

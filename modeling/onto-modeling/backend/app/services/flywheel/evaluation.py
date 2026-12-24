@@ -73,6 +73,23 @@ def blocker(state, run):
     return ''
 
 
+def comparison_outcome(comp):
+    """Classify comparison conclusion per M-05 stop rules: 'regressed' | 'inconclusive' | 'invalid' | 'ok' | None."""
+    if not isinstance(comp, dict):
+        return None
+    stage = str(comp.get('stage') or '').lower()
+    verdict = comp.get('verdict')
+    if verdict in ('incomparable', 'invalid'):
+        return 'invalid'
+    if stage == 'p0' and int(comp.get('regressed_strong') or 0) > 0:
+        return 'regressed'
+    if stage == 'p1' and verdict == 'regressed':
+        return 'regressed'
+    if verdict == 'inconclusive':
+        return 'inconclusive'
+    return 'ok'
+
+
 def start(caller, run_id, automatic, confirmation=''):
     """``confirmation``: the user confirmed deleting old graph data the evaluation service would not replace unasked,
     with the code of the refusal that showed that data (kept on the run as ``graph_confirmation_code``)."""
@@ -93,11 +110,28 @@ def start(caller, run_id, automatic, confirmation=''):
     else:
         credential, refresh = caller.token, caller.refresh
     attempt = (run.get('evaluation') or {}).get('attempt', 0) + 1
-    target = {'ontology_id': linked.get('ontology_id'), 'release_id': run['published_release_id'],
-              'package_digest': run.get('published_digest', '')}
+    req_id = request_id(pid, run, attempt)
+    ontology_id = linked.get('ontology_id')
+    base_release_id = intake.base_release(run) or ''
+    baseline = {'ontology_id': ontology_id, 'release_id': base_release_id, 'package_digest': ''}
+    candidate = {'ontology_id': ontology_id, 'release_id': run['published_release_id'],
+                 'package_digest': run.get('published_digest', '')}
+    src_run = source_run(state, run)
+    used_comparison = False
     try:
-        value = eval_client.rerun(credential, source_run(state, run), request_id(pid, run, attempt), target, refresh,
-                                  '' if automatic else confirmation)
+        if base_release_id:
+            try:
+                value = eval_client.compare(credential, src_run, baseline, candidate, req_id, purpose='gate',
+                                            refresh=refresh, confirmation='' if automatic else confirmation)
+                used_comparison = True
+            except WorkspaceError as exc:
+                if exc.code != 'eval_not_found':
+                    raise
+                value = eval_client.rerun(credential, src_run, req_id, candidate, refresh,
+                                          '' if automatic else confirmation)
+        else:
+            value = eval_client.rerun(credential, src_run, req_id, candidate, refresh,
+                                      '' if automatic else confirmation)
     except WorkspaceError as exc:
         if exc.code in (MAPPING_CONFIRMATION, 'target_changed', 'mapping_required'):
             hint = {'target_changed': '评测数据源或用途已变化，请到评测平台「配置 → 数据源」核对后重新发起评测。',
@@ -119,11 +153,21 @@ def start(caller, run_id, automatic, confirmation=''):
         run = store.find(state, run_id)
         now = time.time()
         _forget_confirmation(run)
-        run.update(status='evaluating', reason='', error='', human_hold=False, step=1,
-                   evaluation={'status': 'running', 'run_id': value['id'], 'attempt': attempt, 'requested_at': now,
-                               'checked_at': now, 'mode': 'auto' if automatic else 'manual'})
-        store.note(run, '自动发起评测' if automatic else '人工确认评测',
-                   f"使用同一评测集评测 {intake.version_label(run.get('target_version'))}，评测任务 {value['id'][:8]}。", 'active')
+        eval_info = {'status': 'running', 'kind': 'comparison' if used_comparison else 'rerun',
+                     'run_id': (value.get('runs') or {}).get('candidate') or value['id'],
+                     'attempt': attempt, 'requested_at': now,
+                     'checked_at': now, 'mode': 'auto' if automatic else 'manual'}
+        if used_comparison:
+            eval_info['comparison_id'] = value['id']
+        run.update(status='evaluating', reason='', error='', human_hold=False, step=1, evaluation=eval_info)
+        if used_comparison:
+            title = '自动发起对比评测' if automatic else '人工确认对比评测'
+            text = (f"按 {intake.version_label(run.get('base_version') or run.get('version'))} 对比 "
+                    f"{intake.version_label(run.get('target_version'))}，对比任务 {value['id'][:8]}。")
+        else:
+            title = '自动发起评测' if automatic else '人工确认评测'
+            text = f"使用同一评测集评测 {intake.version_label(run.get('target_version'))}，评测任务 {value['id'][:8]}。"
+        store.note(run, title, text, 'active')
         return run
 
 
@@ -152,17 +196,28 @@ def due(run, own_login=True):
 
 
 def status(credential, run):
-    """The evaluation service's status of the run's evaluation; None when it cannot be read now.
+    """The evaluation service's status of the run's evaluation or comparison; None when it cannot be read now.
 
     MISSING when the user's own login cannot find it. A delegation that cannot find it proves nothing (it
     reads one package only), so that waits for the user's next visit."""
+    eval_info = run.get('evaluation') or {}
+    comparison_id = eval_info.get('comparison_id') if eval_info.get('kind') == 'comparison' else None
     try:
-        value = eval_client.call('GET', f"/runs/{run['evaluation']['run_id']}", credential)
+        if comparison_id:
+            value = eval_client.comparison(credential, comparison_id)
+        else:
+            value = eval_client.call('GET', f"/runs/{eval_info['run_id']}", credential)
     except WorkspaceError as exc:
         if exc.code == 'eval_not_found' and not isinstance(credential, Delegated):
             return MISSING
         return None
-    return value.get('status') if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    if comparison_id and value.get('status') == 'ready':
+        res = value.get('result') or {}
+        if comparison_outcome(res) == 'invalid':
+            return 'incomparable'
+    return value.get('status')
 
 
 def settle(run, state_of_run, own_login=True):
@@ -175,6 +230,10 @@ def settle(run, state_of_run, own_login=True):
         run['evaluation']['status'] = MISSING
         store.block(run, 'evaluation_failed', '评测任务已不存在',
                     '评测服务中已找不到这次评测（可能已在评测页面删除），不会再有结果。可确认后重新评测，或跳过评测。')
+    elif state_of_run == 'incomparable':
+        run['evaluation']['status'] = 'incomparable'
+        store.block(run, 'evaluation_failed', '对比评测不可比或无效',
+                    '新旧版本的对比评测不可比或无效，可确认后重新发起对比评测。')
     elif state_of_run in STOPPED:
         run['evaluation']['status'] = state_of_run
         store.block(run, 'evaluation_failed', '评测未完成',
@@ -182,14 +241,40 @@ def settle(run, state_of_run, own_login=True):
 
 
 def finish(run, entry, passed):
-    """The result of the version's evaluation arrived; the run is done, the result goes on as a new run."""
+    """The result of the version's evaluation arrived; apply M-05 comparison stop rules when present."""
     cases = entry['summary']
+    strict = intake.main_score(entry)
+    display_score = strict if strict is not None else intake.strict_rate(entry)
+    comp = entry.get('comparison')
+    outcome = comparison_outcome(comp)
     _forget_confirmation(run)
+    eval_data = {**(run.get('evaluation') or {}), 'status': 'done', 'run_id': entry['run_id'],
+                 'score': display_score, 'strict_score': strict,
+                 'passed_count': cases['pass'], 'total_count': cases['total'],
+                 'passed': passed}
+    if comp is not None:
+        eval_data['comparison'] = comp
+        eval_data['outcome'] = outcome
+    run['evaluation'] = eval_data
+    head = (f"主分 {intake.rate_label(strict)}（通过题数 {cases['pass']} / {cases['total']}）"
+            if strict is not None else f"通过题数 {cases['pass']} / {cases['total']}")
+    if outcome == 'invalid':
+        store.block(run, 'evaluation_failed', '对比评测不可比或无效',
+                    f"{head}；对比结果不可比或无效，可确认后重新发起评测。")
+        return
+    if outcome == 'regressed':
+        run.update(status='blocked', step=4, reason='regressed', human_hold=True)
+        store.note(run, '对比评测判定退化',
+                   f"{head}；新版本相比上一版本存在退化，自动循环已停止。可使用回退功能恢复到上一版本。", 'fail')
+        return
+    if outcome == 'inconclusive':
+        run.update(status='published', step=4, reason='comparison_inconclusive', human_hold=True)
+        store.note(run, '对比评测结论不确定',
+                   f"{head}；新旧版本对比结论不确定，后续轮次将等待人工确认。", 'wait')
+        return
     run.update(status='published', step=4, reason='')
-    run['evaluation'] = {**(run.get('evaluation') or {}), 'status': 'done', 'run_id': entry['run_id'],
-                         'score': intake.strict_rate(entry), 'passed': passed}
     remaining = cases['total'] - cases['pass']
-    store.note(run, '评测完成', f"严格通过率 {intake.rate_label(intake.strict_rate(entry))}，"
+    store.note(run, '评测完成', f"{head}，"
                + ('全部用例通过。' if passed else f"{remaining} 个用例未通过，结果转入下一轮。"))
 
 

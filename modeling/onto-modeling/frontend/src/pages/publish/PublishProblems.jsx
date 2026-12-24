@@ -15,7 +15,7 @@ import { ScopeLockBar } from '../plugin/parts.jsx';
 import { usePopMenu } from '../versions/popMenu.js';
 import {
   FINDING_TITLES, KIND_TEXT, STRUCTURE_TITLES, assistantPrompt, fileTarget, findingSource,
-  gateMark, shortRevision, structurePrompt, structureRows, tableGroups,
+  gateMark, ruleCheckPrompt, shortRevision, structurePrompt, structureRows, tableGroups,
 } from './publishCheckModel.js';
 
 const LOCK_TEXT = {
@@ -288,6 +288,37 @@ function StructureSection({ gate, onAssistant }) {
   );
 }
 
+// 本体规则检查（M-01）：错误挡发布且降级不能绕过；仅警告时提醒但不挡发布
+function RuleCheckSection({ gate, ruleCheck, onAssistant }) {
+  const { pid } = useProject();
+  const findings = gate.findings || [];
+  const errors = findings.filter((f) => f.level === 'error');
+  const warnings = findings.filter((f) => f.level !== 'error');
+  return (
+    <Section
+      gate={gate}
+      foot={errors.length ? <Button size="sm" kind="primary" onClick={() => onAssistant(ruleCheckPrompt(errors))}>交给助手修复</Button> : null}
+    >
+      {findings.length ? (
+        <Folded
+          items={findings}
+          render={(f, i) => (
+            // eslint-disable-next-line react/no-array-index-key
+            <div key={i} className="pb-row row g8">
+              <Chip sm tone={f.level === 'error' ? 'red' : 'amber'}>{f.level === 'error' ? '错误' : '警告'}</Chip>
+              <span className="grow sm">{f.message}</span>
+              {f.path && fileTarget(f.path) ? <span className="pb-link xs" role="button" onClick={() => openTarget(pid, f.path)}>打开</span> : null}
+            </div>
+          )}
+        />
+      ) : null}
+      {!errors.length && warnings.length ? (
+        <div className="pb-row xs muted">仅有 {warnings.length} 条警告（检查器 {ruleCheck?.checker_version || '—'}），不阻止发布。</div>
+      ) : null}
+    </Section>
+  );
+}
+
 // 建模阶段没做完：有待处理报告动作时直达待处理报告，否则去工作台接着做
 function StagesSection({ gate, onGateAction, busy }) {
   const { pid } = useProject();
@@ -354,6 +385,7 @@ export default function PublishProblems({
           return <SolverSection key={g.id} gate={g} solver={check.solver || {}} acknowledged={acknowledged} onAcknowledge={onAcknowledge} onRecheck={onRecheck} />;
         }
         if (g.id === 'package_structure') return <StructureSection key={g.id} gate={g} onAssistant={askAssistant} />;
+        if (g.id === 'rule_check') return <RuleCheckSection key={g.id} gate={g} ruleCheck={check.rule_check || {}} onAssistant={askAssistant} />;
         return <PackSection key={g.id} gate={g} onGateAction={onGateAction} busy={busy} />;
       })}
     </div>

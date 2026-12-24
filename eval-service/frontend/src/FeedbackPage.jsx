@@ -310,6 +310,7 @@ export function FeedbackPackage({ ontologyId, navigate, onChanged }) {
     [delivered, setDelivered] = useState(null),
     [now, setNow] = useState(Date.now() / 1000),
     [fatal, setFatal] = useState(''),
+    [promoteMsg, setPromoteMsg] = useState(''),
     { busy, error, act } = useAction();
   const record = runs?.find((r) => r.id === recordId) || null;
   const setRecord = (value) => {
@@ -382,6 +383,12 @@ export function FeedbackPackage({ ontologyId, navigate, onChanged }) {
       : collecting ? 'collecting' : 'idle',
     totalCases = runs.filter((run) => run.status === 'completed').reduce((sum, run) => sum + (run.case_count || 0), 0),
     totalProposals = runs.reduce((sum, run) => sum + proposalsOf(run).length, 0);
+  const promoteRun = (run) =>
+    act(async () => {
+      const res = await api(`/feedback/runs/${run.id}/promote-candidates?ontology_id=${encodeURIComponent(ontologyId)}`, {});
+      const created = (res?.created || []).length, skipped = res?.skipped_duplicates || 0;
+      setPromoteMsg(`已转入候选题池：新增 ${created} 条${skipped ? `，跳过重复 ${skipped} 条` : ''}（请到「门禁集」审核入能力分区）`);
+    });
   const deliver = () =>
     act(async () => {
       for (const run of pending) await api(`/runs/${run.id}/notifications/retry`, { decision: 'confirm' });
@@ -433,6 +440,7 @@ export function FeedbackPackage({ ontologyId, navigate, onChanged }) {
         <span className="mono-id">{ontologyId}</span> · 累计问题 {totalCases} 条、建议 {totalProposals} 条
       </Heading>
       {error && <Alert tone="red">{error}</Alert>}
+      {promoteMsg && <Alert tone="green">{promoteMsg}</Alert>}
       <Tabs
         label="用户反馈"
         value={tab}
@@ -660,6 +668,15 @@ export function FeedbackPackage({ ontologyId, navigate, onChanged }) {
                             {run.optimization?.carried_into && <Button variant="text" onClick={(e) => { e.stopPropagation(); navigate(`/feedback/${run.optimization.carried_into.run_id}?tab=delivery`); }}>查看承接交付</Button>}
                           </td>
                           <td className="col-actions">
+                            <Button
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                promoteRun(run);
+                              }}
+                            >
+                              转入候选题池
+                            </Button>
                             <Button
                               onClick={(e) => {
                                 e.stopPropagation();

@@ -15,7 +15,8 @@ from app import config
 from app.main import app
 from app.api import deps
 from app.routers import flywheel as flywheel_routes
-from app.services import auth, eval_client, hub_packages, knowledge_hub, package_evaluations, solver_contract
+from app.services import auth, eval_client, hub_packages, knowledge_hub, package_evaluations, publish_checks, solver_contract
+from tests.publish_fixtures import VALID_OBJECT_MD, VALID_OPERATION_MD
 from app.services.agent_sessions import SessionError
 from app.services.delegated import Delegated
 from app.services.flywheel import assistant as assistant_module, checks, grants, intake, optimize, publish, store
@@ -41,7 +42,7 @@ SUGGESTIONS = '\n'.join([
     '| 1 | 1 | A 知识缺失 | 合成依据一 | 合成建议一 | ontology/object/object_a.md |',
     '| 2 | 2、3 | C 数据映射 | 合成依据二 | 合成建议二 | ontology/object/object_a.md |',
     '| 3 | 4 | A 知识缺失 | 合成依据三 | 合成建议三 | ontology/rule/rule_b.md |', ''])
-OBJECT = '# 对象 A\n\n## 对象描述\n\n合成对象，仅用于测试。\n'
+OBJECT = VALID_OBJECT_MD
 
 
 def artifacts(run_id, revision=1, **changes):
@@ -278,13 +279,14 @@ def env(tmp_path, monkeypatch):
     pid = manager.create_project('project_alpha', owner='operator_a')['id']
     root = manager.project_root(pid)
     (root / 'ontology/object/object_a.md').write_text(OBJECT, encoding='utf-8')
-    (root / 'ontology/operation/operation_a.md').write_text('# 操作 A\n\n合成操作。\n', encoding='utf-8')
-    # 发布正式版本要求页面上的必需阶段都有产出：资料分析与质量检查各放一份合成文件
+    (root / 'ontology/operation/operation_a.md').write_text(VALID_OPERATION_MD, encoding='utf-8')
+    # 发布正式版本要求页面上的必需阶段都有产出：资料分析与通过的规则检查（M-01）
     for rel in ('research/report.md', 'reports/validation.md'):
         (root / rel).parent.mkdir(exist_ok=True)
         (root / rel).write_text('# 合成产出\n', encoding='utf-8')
     _git(root, 'add', '-A')
     _git(root, 'commit', '-m', 'synthetic content')
+    publish_checks.run_and_record(root)
     hub_packages.record(manager, pid, SUBJECT, {'ontology_id': PACKAGE, 'release_id': 'release_one',
                                                'package_digest': 'b' * 64, 'version': '0.1.1',
                                                'committed_at': '2026-10-31T00:00:00+00:00'})
@@ -386,7 +388,11 @@ def test_notifications_reach_the_flywheel_without_reconciling(env):
 
 def test_settings_changes_are_recorded_and_validated(env):
     view = settings(env, optimize=True, max_rounds=5)
-    assert view['settings'] == {'optimize': True, 'publish': False, 'max_rounds': 5, 'delegation_days': 30}
+    assert view['settings'] == {
+        'optimize': True, 'publish': False, 'max_rounds': 5, 'delegation_days': 30,
+        'auto_adopt': False, 'release_batch': 'each', 'release_batch_size': 2,
+        'release_batch_hours': 24, 'max_candidates_per_day': 10,
+    }
     assert [item['action'] for item in view['audit']] == ['后台授权', '自动优化规则', '自动化处理优化建议']
     assert view['audit'][2]['description'].startswith('关闭 → 开启') and view['audit'][0]['actor'] == 'operator_a'
     response = env['client'].put(f"/api/v1/projects/{env['pid']}/flywheel/settings", json={'max_rounds': 4})
@@ -808,6 +814,7 @@ def test_publish_with_expected_revision_refuses_drifted_content(env):
     assert caught.value.details == {'target': 'ontology', 'expected': revision,
                                     'actual': hub_packages.content_revision(env['root'])}
     assert not (hub_packages.directory(pid, SUBJECT) / 'requests' / 'request_demo' / 'task.json').exists()
+    publish_checks.run_and_record(env['root'])
     steps = []
     receipt = hub_packages.publish(manager, pid, 'request_demo', 'user-token', SUBJECT,
                                    expected_revision=hub_packages.content_revision(env['root']), progress=steps.append)

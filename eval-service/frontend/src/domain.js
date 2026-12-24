@@ -32,7 +32,20 @@ export const PHASES = [
   ['cases', '问答与判分', '逐条执行并保存结果'],
 ];
 export function caseState(item) {
-  return (item.override || item.judgement)?.verdict || item.status || 'pending';
+  const verdict = (item.override || item.judgement)?.verdict;
+  if (verdict) return verdict;
+  if (item.status === 'settled') {
+    const cat = item.category;
+    if (cat === 'pass' || cat === 'refusal_ok') return 'pass';
+    if (cat === 'partial') return 'partial';
+    if (['fail', 'clarify', 'refusal_bad', 'fabricated', 'exec_pkg'].includes(cat)) return 'fail';
+    if (cat === 'exec_env') return 'execution_error';
+    if (cat === 'judge_error') return 'judge_error';
+    if (item.stability === 'stable_pass') return 'pass';
+    if (item.stability === 'stable_fail' || item.stability === 'unstable') return 'fail';
+    return 'manual';
+  }
+  return item.status || 'pending';
 }
 export function queueMessage(queue, now = Date.now()) {
   const reasons = {capacity: '等待执行名额', workspace: '等待共享工作空间释放', graph: '等待共享图数据范围释放'};
@@ -338,8 +351,11 @@ export function resultCounts(summary) {
     todo: (c.pending || 0) + (c.cancelled || 0),
   };
 }
-// The two numbers shown for a run: the report's score (pass 1, partial 0.5, over valid cases) and the pass rate
-// (passed over all cases; partial, failed, error and manual cases do not pass). Feedback runs have neither.
+// The numbers shown for a run: the main score (passed over valid cases, partial counts 0), the weighted score
+// (pass 1, partial 0.5, over valid cases) and the pass rate (passed over all cases). Feedback runs have none.
+export function mainScoreText(summary) {
+  return summary?.strict_score == null ? '—' : String(summary.strict_score);
+}
 export function scoreText(summary) {
   return summary?.score == null ? '—' : String(summary.score);
 }
@@ -409,6 +425,19 @@ export function parseRoute(hash = '') {
       ...(query.has('ontology_id') && !query.has('from') ? { launch: search } : {}),
       ...(query.get('run_type') === 'solver' ? { runType: 'solver' } : {}) };
   }
+  if (path === '/compare') {
+    const query = new URLSearchParams(search);
+    const candidateReleaseId = query.get('candidate_release_id') || '';
+    return {
+      page: 'compare',
+      sourceRunId: query.get('source_run_id') || '',
+      ...(candidateReleaseId ? { candidateReleaseId } : {}),
+    };
+  }
+  const cmpMatch = /^\/comparisons\/([a-zA-Z0-9_-]+)$/.exec(path);
+  if (cmpMatch) return { page: 'compare', id: cmpMatch[1] };
+  if (path === '/gate-sets') return { page: 'gateSets' };
+  if (path === '/patterns') return { page: 'patterns' };
   if (path === '/eval-sets') return { page: 'sets' };
   if (path === '/solver-sets') return { page: 'solverSets' };
   if (path === '/data-sources') return { page: 'sources' };
@@ -440,7 +469,11 @@ export function parseCases(text) {
   if (!items.length || items.length > 500)
     throw new Error(`评测集需要 1-500 条用例，当前文件有 ${items.length} 条`);
   return items.map((item, i) => {
-    if (typeof item?.question !== 'string' || !item.question.trim())
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      throw new Error(`用例 ${i + 1} 格式无效`);
+    if (Object.prototype.hasOwnProperty.call(item, 'split') && item.split !== undefined && item.split !== null)
+      throw new Error(`用例 ${i + 1} 不允许在导入时指定 split 分区（由系统管理）`);
+    if (typeof item.question !== 'string' || !item.question.trim())
       throw new Error(`用例 ${i + 1} 缺少问题`);
     const reference = item.reference ?? item.groundTruth ?? '';
     if (typeof reference !== 'string' || item.question.length > 10000 || reference.length > 20000)
@@ -448,7 +481,7 @@ export function parseCases(text) {
     const mode = item.execution_mode ?? 'auto';
     if (!['auto', 'business_query', 'reasoning_only'].includes(mode))
       throw new Error(`用例 ${i + 1} 的执行要求无效`);
-    return { question: item.question.trim(), reference, ...(mode !== 'auto' ? { execution_mode: mode } : {}) };
+    return preserveCaseFields({ ...item, question: item.question.trim(), reference, execution_mode: mode });
   });
 }
 // Solver contract validation runs: deterministic assertions on one solver call per case, no Judge.
@@ -870,4 +903,197 @@ export function mappingColumnEdits(draft, input) {
     }
   }
   return edits;
+}
+
+export const EXTENDED_CASE_KEYS = [
+  'case_id', 'case_rev', 'content_digest', 'tags', 'expect', 'critical',
+  'allow_clarification', 'data_revision', 'source', 'parent_case_id', 'assertions',
+];
+
+export function preserveCaseFields(item = {}) {
+  const out = {
+    question: String(item.question || '').trim(),
+    reference: String(item.reference || '').trim(),
+    ...(item.execution_mode && item.execution_mode !== 'auto' ? { execution_mode: item.execution_mode } : {}),
+  };
+  for (const key of EXTENDED_CASE_KEYS) {
+    if (item[key] !== undefined && item[key] !== null) out[key] = item[key];
+  }
+  return out;
+}
+
+export const COMPARISON_CLASS = {
+  stable_pass: ['稳定通过', 'green'],
+  fixed: ['确认修复', 'green'],
+  regressed: ['确认退化', 'red'],
+  still_failing: ['持续未通过', 'neutral'],
+  unstable: ['波动', 'amber'],
+  excluded: ['排除', 'neutral'],
+};
+
+export const COMPARISON_CLASS_ORDER = [
+  'fixed',
+  'regressed',
+  'stable_pass',
+  'still_failing',
+  'unstable',
+  'excluded',
+];
+
+export const COMPARISON_PURPOSE = {
+  explore: '探索对比',
+  gate: '门禁对比',
+  aa: 'A/A 标定',
+  pattern: '模式验证',
+};
+
+export const COMPARISON_STATUS = {
+  queued: ['排队中', 'neutral'],
+  baseline_running: ['基线运行中', 'blue'],
+  candidate_running: ['候选运行中', 'blue'],
+  running: ['运行中', 'blue'],
+  reasking: ['分歧重问中', 'blue'],
+  waiting_auth: ['待授权', 'amber'],
+  interrupted: ['已中断', 'amber'],
+  ready: ['已完成', 'green'],
+  failed: ['失败', 'red'],
+  cancelled: ['已取消', 'neutral'],
+};
+
+export const GATE_SPLIT_LABELS = {
+  holdout: '留出题',
+  regression: '回归题',
+  capability: '能力题',
+  candidate: '候选题',
+};
+
+export const GATE_SPLIT_TONES = {
+  holdout: 'amber',
+  regression: 'blue',
+  capability: 'green',
+  candidate: 'neutral',
+};
+
+export function gateSplitLabel(split) {
+  return GATE_SPLIT_LABELS[split] || split || '—';
+}
+
+export function formatGateSetTitle(gateSet, pkgName = '') {
+  const name = String(gateSet?.name || '').trim();
+  const oid = String(gateSet?.ontology_id || '').trim();
+  const displayPkg = String(pkgName || '').trim();
+  if (displayPkg) {
+    if (!name || name === oid) return `${displayPkg} 门禁评测集`;
+    if (oid && name.includes(oid)) return name.replaceAll(oid, displayPkg);
+  }
+  return name || displayPkg || oid || '门禁评测集';
+}
+
+export function resolvePackageLabel(ontologyId, packages = [], fallbackName = '') {
+  const oid = String(ontologyId || '').trim();
+  if (fallbackName) return fallbackName;
+  const matched = packages.find((p) => p?.ontology_id === oid);
+  return matched?.name || oid || '—';
+}
+
+export function resolveReleaseVersion(refOrId, releases = [], fallbackVersion = '') {
+  if (fallbackVersion) return fallbackVersion;
+  if (refOrId && typeof refOrId === 'object') {
+    if (refOrId.version) return refOrId.version;
+    const rid = String(refOrId.release_id || '').trim();
+    if (!rid) return '—';
+    const matched = releases.find((r) => r?.release_id === rid);
+    return matched?.version || `#${rid.slice(0, 8)}`;
+  }
+  const rid = String(refOrId || '').trim();
+  if (!rid) return '—';
+  const matched = releases.find((r) => r?.release_id === rid);
+  return matched?.version || `#${rid.slice(0, 8)}`;
+}
+
+export const COMPARISON_VERDICT = {
+  non_inferior: ['未退化（可放行）', 'green'],
+  regressed: ['统计退化（拦截）', 'red'],
+  inconclusive: ['结论不确定（需确认）', 'amber'],
+  incomparable: ['不可比（无效）', 'red'],
+  invalid: ['环境异常（无效）', 'red'],
+};
+
+export const FLAG_DESCRIPTIONS = {
+  F1: '稳定题或关键题出现失分，需复核',
+  F2: '护栏指标（工具错误/编造/拒答/开销）超限',
+  F3: '可比性降级（非交替执行、外部连接或未确认消费隔离）',
+  F4: '存在人工改判或未复核的门禁集删除',
+  F5: '判分模型未通过 95% Wilson 下界校准',
+};
+
+export function comparisonHeadline(cmp) {
+  const result = cmp?.result;
+  if (!result) return cmp?.status || '';
+  if (result.verdict && COMPARISON_VERDICT[result.verdict]) {
+    return COMPARISON_VERDICT[result.verdict][0];
+  }
+  return result.note || '单次运行，噪声未标定，仅供参考';
+}
+
+export function eligibleSourceRuns(runs = [], ontologyId = '') {
+  const target = String(ontologyId || '').trim();
+  const seen = new Set();
+  const out = [];
+  for (const run of runs) {
+    if (!run || !run.id || seen.has(run.id)) continue;
+    if ((run.run_type || 'data') !== 'data' || run.origin === 'consumer_feedback') continue;
+    const pkgId = run.base_ref?.ontology_id || run.package_ref?.ontology_id || '';
+    if (target && pkgId && pkgId !== target) continue;
+    if (run.comparison?.id) continue;
+    seen.add(run.id);
+    out.push(run);
+  }
+  return out;
+}
+
+export function sourceRunLabel(run) {
+  if (!run) return '';
+  const version = run.base_ref?.version || run.package_ref?.version || '';
+  const evalSet = run.eval_set_name || '';
+  const ws = run.workspace || '';
+  const mode = run.source?.mode || '';
+  const modeLabel = mode === 'dataset' ? '上传数据' : mode === 'connection' ? '外部连接' : mode === 'none' ? '无数据源' : mode;
+  return [
+    `#${String(run.id).slice(0, 8)}`,
+    version,
+    evalSet,
+    ws ? `空间 ${ws}` : '',
+    modeLabel,
+    STATUS[run.status]?.[0] || run.status || '',
+  ].filter(Boolean).join(' · ');
+}
+
+export function buildComparisonPayload(form, sources = []) {
+  const body = {
+    request_id: `cmp-${Date.now()}`,
+    baseline: { ontology_id: form.ontology_id.trim(), release_id: form.baseline_release_id.trim() },
+    candidate: { ontology_id: form.ontology_id.trim(), release_id: form.candidate_release_id.trim() },
+    purpose: form.purpose,
+  };
+  const sourceRunId = String(form.source_run_id || '').trim();
+  if (sourceRunId) {
+    body.source_run_id = sourceRunId;
+    return body;
+  }
+  const evalSetId = String(form.eval_set_id || '').trim();
+  if (!evalSetId) throw new Error('请选择评测集，或选择一个历史参照轮次');
+  const dataSourceId = String(form.data_source_id || '').trim();
+  const selectedSource = dataSourceId ? sources.find((s) => s.id === dataSourceId) : null;
+  const mode = selectedSource?.mode || 'none';
+  const workspaceId = String(form.workspace_id || '').trim();
+  if ((mode === 'none' || mode === 'connection') && !workspaceId) {
+    throw new Error('未选择参照轮次时，无数据源或外部连接模式必须选择执行工作空间');
+  }
+  body.config = {
+    eval_set_id: evalSetId,
+    ...(dataSourceId ? { data_source_id: dataSourceId } : {}),
+    ...(workspaceId ? { workspace_id: workspaceId } : {}),
+  };
+  return body;
 }

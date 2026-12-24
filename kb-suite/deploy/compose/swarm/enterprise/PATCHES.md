@@ -104,6 +104,7 @@
 | `patches/0020-enterprise-frontend-expert-origin.patch` | 专家 · 保留 | 同名副本难区分 | 卡片和详情标明本地创建或导入、广场安装 | 同名双来源渲染 | 上游区分专家来源 |
 | `patches/0021-enterprise-frontend-expert-delete.patch` | 专家 · 保留 | 本地删除无 HTTP 映射 | 使用独立删除动作路径 | 本地删除实测 | 上游支持删除 |
 | `patches/0022-enterprise-frontend-connector-upload.patch` | 连接器 · 保留 | 浏览器无法提供桌面路径 | 企业用户经个人暂存上传 ZIP | 连接器导入测试 | 上游支持浏览器上传 |
+| `patches/0023-enterprise-frontend-live-tabs.patch` | 工作台 · 保留 | HTTP 多标签常驻订阅耗尽连接 | 前台接管直播，切回补拉，限制任务并发与启动请求等待 | 多标签 HTTP 回归 | 上游支持跨标签订阅治理 |
 
 ## agent-gateway
 

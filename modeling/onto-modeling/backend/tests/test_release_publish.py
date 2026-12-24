@@ -5,6 +5,8 @@
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -12,7 +14,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from app.services import hub_packages
+from app import config
+from app.services import hub_packages, publish_checks
 from app.services import publish as publish_service
 from app.services import solver as solver_service
 from app.main import app
@@ -20,7 +23,7 @@ from app.services import auth
 from app.services.publish.tree import release_tree
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
 from tests.test_publish_binding_gate import object_doc, write_object, write_schema
-from tests.publish_fixtures import complete_publish_stages
+from tests.publish_fixtures import VALID_OPERATION_MD, complete_publish_stages
 from tests.text_versions import write_text_versions
 
 openpyxl = pytest.importorskip("openpyxl")
@@ -48,6 +51,7 @@ def git_paths(root: Path, *args: str) -> str:
 def commit_all(root: Path, message: str = "test: synthetic stage") -> str:
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "--allow-empty", "-m", message)
+    publish_checks.run_and_record(root)
     return _git(root, "rev-parse", "HEAD").strip()
 
 
@@ -71,10 +75,24 @@ def rich_project(manager: WorkspaceManager, name: str = "发布回归") -> tuple
     write_schema(root, {"T_ORDER": ["ORDER_ID", "AMOUNT"]})
     write_object(root, "订单", "T_ORDER", ["ORDER_ID", "AMOUNT"])
     (root / "ontology" / "logic").mkdir(exist_ok=True)
-    (root / "ontology" / "logic" / "创建订单.md").write_text("# 创建订单\n\n生成[[订单]]\n", encoding="utf-8")
-    (root / "ontology" / "rule" / "限购规则.md").write_text("# 限购规则\n\n约束[[订单]]数量\n", encoding="utf-8")
-    (root / "ontology" / "metric" / "客单价.md").write_text("# 客单价\n\n基于[[订单]]金额\n", encoding="utf-8")
+    (root / "ontology" / "logic" / "创建订单.md").write_text(
+        VALID_OPERATION_MD.replace("# 与object的关联\n无", "# 与object的关联\n关联 [[订单]]。"),
+        encoding="utf-8",
+    )
+    (root / "ontology" / "rule" / "限购规则.md").write_text(
+        "# 规则描述\n约束[[订单]]数量。\n\n# 适用对象\n[[订单]]\n\n# 约束表达\n单笔数量不超过上限。\n",
+        encoding="utf-8",
+    )
+    (root / "ontology" / "metric" / "客单价.md").write_text(
+        "# 指标描述\n基于[[订单]]金额统计。\n\n# 计算公式\n总金额 / 订单数。\n\n# 数据来源\n[[订单]]\n",
+        encoding="utf-8",
+    )
     (root / "ontology" / "scripts" / "calc_price.py").write_text(SCRIPT, encoding="utf-8")
+    descriptor_script = config.ASSETS_DIR / "workspace-toolkit" / "scripts" / "script_descriptor.py"
+    subprocess.run(  # NOSONAR(S4721) 固定解释器与仓库描述符脚本，不经 shell
+        [sys.executable, str(descriptor_script), "render", "ontology"],
+        cwd=root, check=True, capture_output=True,
+    )
     complete_publish_stages(root, commit=False)  # 发布前必经的建模阶段（资料分析、质量检查）
     commit_all(root)
     return pid, root
@@ -366,6 +384,7 @@ def test_upload_commits_only_its_own_paths(manager, tmp_path):
     # 多源连接器把它转成文本版（这里直接调转换器）后，发布就能读到：对象绑上它
     write_text_versions(root, commit=True)
     manager.write_file(pid, "ontology/object/客户.md", object_doc("T_CUSTOMER", ["CUSTOMER_ID", "NAME"]))
+    publish_checks.run_and_record(root)
     _publish(manager, pid, tmp_path / "pkg.zip")
     files = package_files(tmp_path / 'pkg.zip')
     path = f'{hub_packages.ontology_id(pid)}/mappings/object-data-mappings.json'

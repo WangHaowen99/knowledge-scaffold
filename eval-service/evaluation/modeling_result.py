@@ -9,6 +9,7 @@ Hub before it is recorded. Recording never starts an evaluation: verifying the n
 import time
 from urllib.parse import quote
 
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .core import Failure
@@ -18,6 +19,23 @@ REPORTABLE = ('notified', 'modeling_failed', 'modeling_done')
 HISTORY = 10
 
 
+DISPOSITION_TO_STATUS = {
+    'applied': 'accepted',
+    'rejected': 'rejected',
+    'deferred': 'proposed',
+    'resolved': 'adopted',
+}
+
+
+class ItemDisposition(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    item_id: str = Field(min_length=1, max_length=64)
+    disposition: Literal['applied', 'rejected', 'deferred', 'resolved']
+    reason: str = Field(default='', max_length=2000)
+    candidate_id: str | None = Field(default=None, max_length=128)
+    change_units: list[str] = Field(default_factory=list, max_length=50)
+
+
 class ModelingResult(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: str = Field(min_length=1, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')
@@ -25,6 +43,7 @@ class ModelingResult(BaseModel):
     outcome: str = Field(pattern=r'^(done|failed|resolved)$')
     release_id: str = Field(default='', max_length=128, pattern=r'^(|[A-Za-z0-9_-]+)$')
     note: str = Field(default='', max_length=2000)
+    items: list[ItemDisposition] | None = Field(default=None, max_length=200)
 
 
 def applies(run):
@@ -63,14 +82,15 @@ def record(store, jobs, packages, owner, run, body, token, actor):
     note = body.note.strip()
     release_id = body.release_id if body.outcome in ('done', 'resolved') else ''
     # A retried request is answered with what it recorded; a different result under the same ID is refused.
+    items_dump = [i.model_dump() for i in body.items] if body.items is not None else None
     for earlier in [current.get('result') or {}, *(current.get('history') or [])]:
         if earlier.get('request_id') == body.request_id:
-            if (earlier.get('outcome'), earlier.get('release_id', ''), earlier.get('note', '')) != (body.outcome, release_id, note):
+            if (earlier.get('outcome'), earlier.get('release_id', ''), earlier.get('note', ''), earlier.get('items')) != (body.outcome, release_id, note, items_dump):
                 raise Failure('request_conflict', '同一请求标识对应不同输入', 409)
             return current
     if current.get('status') not in REPORTABLE:
         raise Failure('invalid_state', '这一轮的优化建议还未交给建模，不能回写处理结果', 409)
-    entry = dict(outcome=body.outcome, note=note, request_id=body.request_id)
+    entry = dict(outcome=body.outcome, note=note, request_id=body.request_id, **({'items': items_dump} if items_dump is not None else {}))
     if body.outcome == 'done':
         if not release_id:
             raise Failure('release_required', '处理完成时需要提供新版本 release_id', 422)
@@ -89,12 +109,37 @@ def record(store, jobs, packages, owner, run, body, token, actor):
         if receipt.get('ontology_id') != package or receipt.get('release_id') != release_id:
             raise Failure('release_not_found', 'Hub 上没有这个知识包版本', 422)
         entry.update(release_id=release_id, version=str(receipt.get('version') or '')[:64])
+    # Validate ownership of every referenced suggestion item before committing state (A.9 security check).
+    package = (run.get('base_ref') or run.get('package_ref') or {}).get('ontology_id', '')
+    meta = jobs.meta(owner, run['id']) or {}
+    allowed_run_ids = {run['id']} | {
+        r['run_id'] for r in ((meta.get('carryover') or {}).get('rounds') or []) if isinstance(r, dict) and r.get('run_id')
+    }
+    for item in items_dump or ():
+        existing_item = store.get_suggestion_item(item['item_id'])
+        unauthorized_item = (
+            not existing_item
+            or existing_item.get('run_id') not in allowed_run_ids
+            or existing_item.get('owner') != owner
+        )
+        wrong_package = bool(package and existing_item and existing_item.get('ontology_id') != package)
+        if unauthorized_item or wrong_package:
+            raise Failure('item_not_found', f"建议条目 {item['item_id']} 不属于当前轮次或无权修改", 403, 'authorization')
+
     now = time.time()
     entry.update(reported_by=actor, reported_at=now)
     history = ([current['result']] if current.get('result') else []) + list(current.get('history') or [])
     value = {**current, 'status': 'modeling_failed' if body.outcome == 'failed' else 'modeling_done', 'updated_at': now,
              'result': entry, 'history': history[:HISTORY]}
     store.put_optimization(owner, run['id'], value)
+    for item in items_dump or ():
+        mapped_status = DISPOSITION_TO_STATUS[item['disposition']]
+        store.update_suggestion_item(
+            item['item_id'],
+            status=mapped_status,
+            disposition=item['disposition'],
+            candidate_id=item.get('candidate_id') or None,
+        )
     return value
 
 

@@ -76,10 +76,11 @@ export function tableGroups(issue, tables) {
 }
 
 const gateBlocking = (check, id) => Boolean((check?.gates || []).find((g) => g.id === id)?.blocking);
-// 降级不能绕过的问题数：求解契约静态检查与结构自检。渲染时才发现的结构问题（关系写法、脚本绑定）只在门禁里，
+// 降级不能绕过的问题数：求解契约静态检查、结构自检与本体规则检查（M-01）。渲染时才发现的结构问题（关系写法、脚本绑定）只在门禁里，
 // 不计入 structure.blocking，也要挡住
 export const hardBlockers = (check) => (check?.solver?.blocking || 0)
-  + Math.max(check?.structure?.blocking || 0, gateBlocking(check, 'package_structure') ? 1 : 0);
+  + Math.max(check?.structure?.blocking || 0, gateBlocking(check, 'package_structure') ? 1 : 0)
+  + Math.max(check?.rule_check?.errors || 0, gateBlocking(check, 'rule_check') ? 1 : 0);
 export const needsSolverAcknowledgement = (check) => Boolean(check?.solver?.requires_validation_after_publish);
 
 // 挡发布的门禁分两类：可降级的（degradable，就是数据绑定）不挡，发布时带 degrade 绕过；
@@ -104,7 +105,7 @@ export function proceedState(check, acknowledged) {
   const hard = hardBlockers(check);
   const awaiting = needsSolverAcknowledgement(check) && !acknowledged;
   const stages = stageNote(check);
-  const otherGates = (check?.gates || []).filter((g) => hardGate(g) && !['solver_contract', 'package_structure', 'modeling_stages'].includes(g.id));
+  const otherGates = (check?.gates || []).filter((g) => hardGate(g) && !['solver_contract', 'package_structure', 'modeling_stages', 'rule_check'].includes(g.id));
   let label = '发布';
   if (blocking || hard) label = '发布（需先修复）';
   else if (awaiting) label = '发布（需先确认）';
@@ -181,6 +182,45 @@ export function structurePrompt(findings) {
     ...(findings || []).map((f) => `- ${f.path ? `${f.path}${f.line ? ` 第 ${f.line} 行` : ''}：` : ''}${f.message}`),
     '修完运行规则检查，确认没有新的结构问题。',
   ].join('\n');
+}
+
+// M-01 交给助手修本体规则检查错误：带上文件与行号，不以空格结尾
+export function ruleCheckPrompt(findings) {
+  return [
+    '发布前的本体规则检查未通过，请逐条修正以下错误：',
+    ...(findings || []).map((f) => `- ${f.path ? `${f.path}${f.line ? ` 第 ${f.line} 行` : ''}：` : ''}${f.message}`),
+    '修完重新运行本体规则检查，确认错误数为 0。',
+  ].join('\n');
+}
+
+// M-11 Hub 质量门禁结论与推荐版本展示（附录 A.10）
+export const HUB_GATE_LABELS = {
+  pass: ['门禁通过', 'teal'],
+  approved: ['人工批准', 'teal'],
+  override: ['人工放行', 'amber'],
+  rejected: ['已驳回', 'red'],
+};
+
+export function hubGateBadge(row) {
+  const gate = row?.gate;
+  if (!gate || !gate.decision) return null;
+  const known = HUB_GATE_LABELS[gate.decision];
+  if (!known) return null;
+  return {
+    label: known[0],
+    tone: known[1],
+    decision: gate.decision,
+    evidenceRevision: gate.evidence_revision || null,
+    summary: gate.summary || '',
+  };
+}
+
+export function releaseRecommendationBadge(row, recommendedReleaseId, recommendedOverride = false) {
+  if (!recommendedReleaseId || !row?.release_id || row.release_id !== recommendedReleaseId) return null;
+  return {
+    recommended: true,
+    override: Boolean(recommendedOverride),
+  };
 }
 
 // 发布哪个版本的下拉：版本号（与顶栏「知识包 vX」同一口径），当前的标出来

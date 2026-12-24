@@ -1,0 +1,357 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+index 0d75110..a0369ab 100644
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -130,6 +130,7 @@ import { commitSessionMode, type SessionModeCommitOutcome } from './features/ses
+ import { canSwitchSessionModeInPlace } from './features/sessionMode/inPlaceModeSwitch';
+ import { isPromptSubmitInFlight, queueActionAfterModeCommit } from './features/sessionMode/modeSwitchGate';
+ import { getWebTransport } from './utils/env';
++import { useLiveTab } from './services/liveTabs';
+ import { resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } from './features/planMode/planModeGate';
+ import { queueOrAddGoalObjectiveMessage } from './features/goalPendingObjectiveBubble';
+ import {
+@@ -1153,10 +1154,12 @@ function AppContent({
+       : state.sessions.find((session) => session.session_id === sessionId)?.cron_id,
+   );
+   const cronLastRunSessionId = useCronStore((s) => s.lastRunSessionId);
++  const liveTab = useLiveTab(isEnterprise() && getWebTransport() === 'http');
+   useEffect(() => {
++    if (!liveTab) return;
+     const ids = [sessionId, ...Object.values(cronLastRunSessionId)];
+     return watchCronExecutionSessions(ids, sessionId, Boolean(activeCronId));
+-  }, [sessionId, cronLastRunSessionId, activeCronId]);
++  }, [sessionId, cronLastRunSessionId, activeCronId, liveTab]);
+ 
+   const {
+     setCurrentSession,
+@@ -1707,6 +1710,7 @@ function AppContent({
+   } = useWebSocket({
+     activeSessionId: sessionId,
+     isActiveSessionVisible: activeNav === 'chat',
++    liveTab,
+     onConnect: () => {
+       console.log('Connected');
+       resetTeamAttachments();
+@@ -1763,10 +1767,24 @@ function AppContent({
+   // The knowledge page can be used independently of the chat connection.
+   const knowledgeReady = isEnterprise() && typeof window !== 'undefined' && 'workswarmEnterpriseKnowledgeRpc' in window;
+   const applicationPluginState = useApplicationPlugins(isConnected || knowledgeReady, clientRequestContextReady);
++  const suspendedLive = useRef(false);
+   useEffect(() => {
+     if (!isConnected) return;
++    if (!liveTab) {
++      suspendedLive.current = true;
++      return;
++    }
++    if (suspendedLive.current) {
++      suspendedLive.current = false;
++      void useCronStore.getState().loadJobs();
++      const current = sessionIdRef.current;
++      if (current && current !== NEW_CONVERSATION_ID) {
++        historyRefreshQueueRef.current.request(current);
++        setHistoryRecoveryRevision((revision) => revision + 1);
++      }
++    }
+     return watchCronRunUpdates(() => useCronStore.getState().clearUnconfirmedRuns());
+-  }, [isConnected]);
++  }, [isConnected, liveTab]);
+   const applicationPlugins = applicationPluginState.plugins;
+   const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins).filter(
+     (plugin) => !isEnterprise() || plugin.plugin_id === 'kb-manager',
+@@ -3277,6 +3295,7 @@ function AppContent({
+   }, [
+     disposeInFlightHistoryHandles,
+     historyRecoveryRevision,
++    isProcessing,
+     isConnected,
+     isLoadingHistory,
+     sessionId,
+diff --git a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+index a2134db..a40ea99 100644
+--- a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+@@ -44,8 +44,8 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
+   };
+ }
+ 
+-async function loadAgentContexts(provider: EnterpriseAuthProvider): Promise<EnterpriseAgentContext[]> {
+-  const listed = await provider.listAgentContexts();
++async function loadAgentContexts(provider: EnterpriseAuthProvider, signal?: AbortSignal): Promise<EnterpriseAgentContext[]> {
++  const listed = await provider.listAgentContexts(signal);
+   const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
+   return rawContexts.map(normalizeContext).filter((item): item is EnterpriseAgentContext => item !== null);
+ }
+@@ -209,7 +209,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
+   const refreshContexts = useCallback(async (signal: AbortSignal) => {
+     if (!provider || !selectedKey || contextSwitching) return;
+     try {
+-      const contexts = await loadAgentContexts(provider);
++      const contexts = await loadAgentContexts(provider, signal);
+       if (signal.aborted) return;
+       const selected = contexts.find(item => agentContextKey(item) === selectedKey);
+       if (!selected) {
+@@ -240,9 +240,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
+     if (!selectedKey) return;
+     let controller: AbortController | undefined;
+     const refresh = () => {
+-      controller?.abort();
++      if (controller) return;
+       controller = new AbortController();
+-      void refreshContexts(controller.signal);
++      void refreshContexts(controller.signal).finally(() => { controller = undefined; });
+     };
+     window.addEventListener('focus', refresh);
+     return () => {
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts b/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
+index ad6c6ce..3de7857 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
++++ b/jiuwenswarm/channels/web/frontend/src/auth/manager/ManagerAuthProvider.ts
+@@ -57,16 +57,28 @@ export const managerAuthProvider: EnterpriseAuthProvider = {
+   async getCurrentUser() {
+     return requestJson<EnterpriseUser>('/idp/v1/auth/me');
+   },
+-  async listAgentContexts() {
+-    const result = await requestJson<ManagerResponse<{
+-      contexts: EnterpriseAgentContext[];
+-      empty_reason?: 'no_grant' | 'no_agent_template' | null;
+-    }>>('/manager-api/v1/user-console/agent-contexts');
+-    if (result.code !== 200) throw new EnterpriseAuthError(result.code, result.message || i18n.t('auth.manager.contextFailed'));
+-    return {
+-      contexts: result.data?.contexts ?? [],
+-      emptyReason: result.data?.empty_reason ?? null,
+-    };
++  async listAgentContexts(signal) {
++    const controller = new AbortController();
++    const abort = () => controller.abort();
++    const timer = setTimeout(abort, 15000);
++    signal?.addEventListener('abort', abort, { once: true });
++    try {
++      if (signal?.aborted) abort();
++      const result = await requestJson<ManagerResponse<{
++        contexts: EnterpriseAgentContext[];
++        empty_reason?: 'no_grant' | 'no_agent_template' | null;
++      }>>('/manager-api/v1/user-console/agent-contexts', { signal: controller.signal });
++      if (result.code !== 200) {
++        throw new EnterpriseAuthError(result.code, result.message || i18n.t('auth.manager.contextFailed'));
++      }
++      return {
++        contexts: result.data?.contexts ?? [],
++        emptyReason: result.data?.empty_reason ?? null,
++      };
++    } finally {
++      clearTimeout(timer);
++      signal?.removeEventListener('abort', abort);
++    }
+   },
+   async setActiveCluster(clusterId: string) {
+     const result = await requestJson<ManagerResponse<{ cluster_id: string }>>(
+diff --git a/jiuwenswarm/channels/web/frontend/src/auth/types.ts b/jiuwenswarm/channels/web/frontend/src/auth/types.ts
+index cad9a7b..3b0be46 100644
+--- a/jiuwenswarm/channels/web/frontend/src/auth/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/auth/types.ts
+@@ -15,7 +15,7 @@ export interface EnterpriseAuthProvider {
+   /** Return false when the User Web itself has already fallen back to /auth. */
+   redirectToLogin(): boolean;
+   getCurrentUser(): Promise<EnterpriseUser>;
+-  listAgentContexts(): Promise<EnterpriseAgentContext[] | AgentContextsResult>;
++  listAgentContexts(signal?: AbortSignal): Promise<EnterpriseAgentContext[] | AgentContextsResult>;
+   /** 写入 Manager 用户面反代 Cookie ``cluster_id``；模拟登录可省略。 */
+   setActiveCluster?(clusterId: string): Promise<void>;
+   logout(): Promise<void>;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/cron/cronSessionLive.ts b/jiuwenswarm/channels/web/frontend/src/features/cron/cronSessionLive.ts
+index 96b5817..6bcf699 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/cron/cronSessionLive.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/cron/cronSessionLive.ts
+@@ -215,6 +215,7 @@ export type WatchCronExecutionOptions = {
+   stopOnReplaySettle?: boolean;
+   /** develop：统一会话未必是 cron_ 前缀，靠 cron_id 元数据放行。 */
+   hasCronMetadata?: boolean;
++  onSettled?: () => void;
+ };
+ 
+ /**
+@@ -332,6 +333,7 @@ export function watchCronExecutionSession(
+           if (settled) {
+             stopped = true;
+             controller.abort();
++            opts.onSettled?.();
+             return;
+           }
+         }
+@@ -363,17 +365,30 @@ export function watchCronExecutionSessions(
+   foregroundHasCronMetadata = false,
+ ): () => void {
+   const unique = [...new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))];
+-  const stoppers = unique.map((id) =>
+-    watchCronExecutionSession(id, {
++  if (getWebTransport() !== 'http') return () => undefined;
++  const pending = unique.filter(id => id !== foregroundSessionId || foregroundHasCronMetadata || isCronExecutionSession(id));
++  const active = new Map<string, () => void>();
++  let disposed = false;
++  const startNext = () => {
++    const id = pending.shift();
++    if (!id || disposed) return;
++    active.set(id, watchCronExecutionSession(id, {
++      onSettled: () => {
++        active.delete(id);
++        startNext();
++      },
+       stopOnSettled: true,
+       // 前台：仅新鲜终态停订；后台：回放终态也可停。
+       stopOnReplaySettle: id !== foregroundSessionId,
+       // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
+       hasCronMetadata:
+         id === foregroundSessionId ? foregroundHasCronMetadata : true,
+-    }),
+-  );
++    }));
++  };
++  const maxConcurrentRuns = 2;
++  for (let slot = 0; slot < maxConcurrentRuns; slot++) startNext();
+   return () => {
+-    for (const stop of stoppers) stop();
++    disposed = true;
++    for (const stop of active.values()) stop();
+   };
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+index 393f213..e4f90ae 100644
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -765,6 +765,7 @@ function applyTeamTaskToolCall(_sessionId: string, _toolCall: ToolCall) {
+ interface UseWebSocketOptions {
+   activeSessionId?: string;
+   isActiveSessionVisible?: boolean;
++  liveTab?: boolean;
+   provider?: string;
+   apiKey?: string;
+   apiBase?: string;
+@@ -1085,6 +1086,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+   const {
+     activeSessionId,
+     isActiveSessionVisible = true,
++    liveTab = true,
+     provider,
+     apiKey,
+     apiBase,
+@@ -1357,7 +1359,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+     const sessionId = activeSessionId ?? '';
+     // 团队过程靠这条直播。普通对话没有常驻 WebSocket，回答结束后的
+     // prompt_suggestion.ready 也只能从这里送到页面。
+-    if (!isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
++    if (!liveTab || !isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
+       httpClient.closeSessionLive();
+       return;
+     }
+@@ -1365,7 +1367,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+     return () => {
+       httpClient.closeSessionLive();
+     };
+-  }, [activeSessionId, isConnected]);
++  }, [activeSessionId, isConnected, liveTab]);
+ 
+   const flushPendingStreamDelta = useCallback((sessionId: string) => {
+     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/liveTabs.ts b/jiuwenswarm/channels/web/frontend/src/services/liveTabs.ts
+new file mode 100644
+index 0000000..752eab9
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/services/liveTabs.ts
+@@ -0,0 +1,62 @@
++import { useEffect, useState } from 'react';
++
++export function trackLiveTab(report: (active: boolean) => void): () => void {
++  let channel: BroadcastChannel | undefined;
++  let active = false;
++  let priority = 0;
++  const publish = (next: boolean) => {
++    active = next;
++    report(next);
++  };
++  const claim = () => {
++    if (document.hidden) return;
++    priority = performance.timeOrigin + performance.now() + Math.random() / 100;
++    publish(true);
++    channel?.postMessage(priority);
++  };
++  const release = () => {
++    if (active) channel?.postMessage('released');
++    publish(false);
++  };
++  const visibility = () => document.hidden ? release() : claim();
++  const connect = () => {
++    if (channel) return;
++    try {
++      channel = new BroadcastChannel('workswarm:live-tab');
++      channel.onmessage = ({ data }) => {
++        if (data === 'released' && !active && document.hasFocus()) claim();
++        if (!active || typeof data !== 'number') return;
++        if (data >= priority) publish(false);
++        else channel?.postMessage(priority);
++      };
++    } catch {
++      channel = undefined;
++    }
++    visibility();
++  };
++  const disconnect = () => {
++    release();
++    channel?.close();
++    channel = undefined;
++  };
++  connect();
++  window.addEventListener('focus', claim);
++  window.addEventListener('pagehide', disconnect);
++  window.addEventListener('pageshow', connect);
++  document.addEventListener('visibilitychange', visibility);
++  return () => {
++    window.removeEventListener('focus', claim);
++    window.removeEventListener('pagehide', disconnect);
++    window.removeEventListener('pageshow', connect);
++    document.removeEventListener('visibilitychange', visibility);
++    disconnect();
++  };
++}
++
++export function useLiveTab(enabled: boolean): boolean {
++  const [active, setActive] = useState(() => !enabled || !document.hidden);
++  useEffect(() => {
++    if (enabled) return trackLiveTab(setActive);
++  }, [enabled]);
++  return !enabled || active;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+index bb54837..ae5f77f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+@@ -1143,13 +1143,15 @@ export class WebHttpClient {
+ 
+   private async openConnection(): Promise<void> {
+     const requestId = this.generateRequestId();
+-    this.connectAbort = new AbortController();
++    const controller = new AbortController();
++    this.connectAbort = controller;
++    const timer = window.setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+     const url = `${getGatewayHttpBase().replace(/\/+$/, '')}/connection/status`;
+     try {
+       const response = await this.authenticatedFetch(url, {
+         method: 'GET',
+         headers: this.identityHeaders(requestId, {}),
+-        signal: this.connectAbort.signal,
++        signal: controller.signal,
+       });
+       const unwrapped = unwrapHttpUnary(await this.readJson(response), response.status);
+       if (!unwrapped.ok) {
+@@ -1176,7 +1178,10 @@ export class WebHttpClient {
+       }
+       throw this.asWebError(error, requestId, true);
+     } finally {
+-      this.connectAbort = null;
+-      this.connectPromise = null;
++      window.clearTimeout(timer);
++      if (this.connectAbort === controller) {
++        this.connectAbort = null;
++        this.connectPromise = null;
++      }
+     }
+   }

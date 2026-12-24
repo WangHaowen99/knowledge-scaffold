@@ -74,6 +74,11 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
 
   const toggle = async (key) => {
     const enabled = !state.settings[key];
+    // M-12：打开「自动化确认发布与发起评测」时弹窗说明授权范围，并单独勾选是否允许自动采纳推荐候选
+    if (key === 'publish' && enabled) {
+      setConfirm({ kind: 'enable-publish', run: null, autoAdopt: Boolean(state.settings.auto_adopt) });
+      return;
+    }
     const wasActive = !!state.active_id;
     const view = await act(() => saveSettings({ [key]: enabled }));
     if (view) notify('info', toggleNotice(view, key, enabled, wasActive));
@@ -84,6 +89,11 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
     const view = await act(() => saveSettings(patch));
     if (!view) return;
     if (patch.delegation_days !== undefined) notify('info', delegationNotice(view, patch.delegation_days));
+    else if (patch.auto_adopt !== undefined) notify('info', patch.auto_adopt ? '已授权后台自动采纳推荐的候选。' : '已关闭并撤销后台自动采纳授权。');
+    else if (patch.release_batch !== undefined) notify('success', `发布批次已改为${patch.release_batch === 'batch' ? '攒批合并发布' : '单候选发布'}。`);
+    else if (patch.release_batch_size !== undefined) notify('success', `批量发布候选数已改为 ${patch.release_batch_size} 个。`);
+    else if (patch.release_batch_hours !== undefined) notify('success', `批量发布等待时长已改为 ${patch.release_batch_hours} 小时。`);
+    else if (patch.max_candidates_per_day !== undefined) notify('success', `每日候选上限已改为${patch.max_candidates_per_day ? ` ${patch.max_candidates_per_day} 个` : '不限'}。`);
     else notify('success', `连续自动处理上限已改为${patch.max_rounds ? ` ${patch.max_rounds} 轮` : '无限次'}。`);
   };
 
@@ -95,6 +105,15 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
 
   const accept = async () => {
     const current = confirm;
+    if (current.kind === 'enable-publish') {
+      const wasActive = !!state.active_id;
+      const view = await act(() => saveSettings({ publish: true, auto_adopt: Boolean(current.autoAdopt) }));
+      if (view) {
+        notify('info', toggleNotice(view, 'publish', true, wasActive));
+        setConfirm(null);
+      }
+      return;
+    }
     const { name, body, notice } = confirmPlan(current);
     const view = await act(() => action(current.run, name, body), name === 'evaluate' ? null : notice);
     if (view && name === 'evaluate') {
@@ -106,7 +125,7 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
     if (!view && current.kind === 'evaluate') return;
     setConfirm(null);
     if (view) setSheet(null);
-    if (view && CHANGES_WORKSPACE.includes(name)) onWorkspaceChanged?.();
+    if (view && (CHANGES_WORKSPACE.includes(name) || ['gate-decision', 'release'].includes(name))) onWorkspaceChanged?.();
   };
 
   const recheck = async (run) => {
@@ -135,6 +154,12 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
       'retry-publish': () => setConfirm({ kind: 'retry', run: target }),
       'confirm-evaluate': () => setConfirm({ kind: 'evaluate', run: target }),
       'skip-evaluation': () => setConfirm({ kind: 'skip-evaluation', run: target }),
+      'adopt-candidate': () => setConfirm({ kind: 'adopt-candidate', run: target, reason: '' }),
+      'reject-candidate': () => setConfirm({ kind: 'reject-candidate', run: target, reason: '' }),
+      'gate-approve': () => setConfirm({ kind: 'gate-approve', run: target, reason: '' }),
+      'gate-reject': () => setConfirm({ kind: 'gate-reject', run: target, reason: '' }),
+      'gate-override': () => setConfirm({ kind: 'gate-override', run: target, reason: '' }),
+      'release-gate': () => setConfirm({ kind: 'release-gate', run: target }),
       reauthorize: () => reauthorize(),
       stop: () => setConfirm({ kind: 'stop', run: target }),
       ignore: () => setConfirm({ kind: 'ignore', run: target }),

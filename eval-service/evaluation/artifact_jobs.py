@@ -13,12 +13,12 @@ import json
 import threading
 import time
 
-from . import artifacts as output, carryover, modeling_result
+from . import artifacts as output, carryover, gate_sets, modeling_export, modeling_result
 from . import solver_validation
 from .core import Failure, canonical
 from .execution import expiry
 from .feedback.report import render as render_feedback
-from .suggestions import failed_cases, passed
+from .suggestions import failed_cases, passed, skipped_comparison_arm
 
 META = 'meta'
 PUBLIC = ('revision', 'status', 'stem', 'generated_at', 'report', 'suggestions', 'suggestions_error', 'suggestions_model',
@@ -53,6 +53,13 @@ class ArtifactJobs:
         self.stopping = threading.Event()
         # Called with (owner, run) once a feedback run's suggestions are written, to hand over runs waiting for them.
         self.drafted_hook = None
+        # The service's comparisons: a candidate run's notification waits for its comparison.
+        self.comparisons = None
+
+    def _put(self, owner, run_id, revision, values, *, solver=False):
+        """Store artifacts of one revision together with modeling's copies of them."""
+        derived = {} if solver else modeling_export.derived(values)
+        self.store.put_artifacts(owner, run_id, revision, {**values, **derived})
 
     @staticmethod
     def drafted(meta):
@@ -111,7 +118,7 @@ class ArtifactJobs:
         if meta:
             meta.update(status='generating', suggestions='generating', suggestions_error=None, progress=None,
                         suggestions_stale=False)
-            self.store.put_artifacts(owner, run_id, meta['revision'], {META: canonical(meta)})
+            self._put(owner, run_id, meta['revision'], {META: canonical(meta)})
         self.schedule(owner, run_id, token, force=True, actor=actor)
         return self.view(owner, run_id)
 
@@ -159,7 +166,7 @@ class ArtifactJobs:
         if text is not None:
             values[carryover.OWN] = text
         values[META] = canonical(meta)
-        self.store.put_artifacts(owner, run['id'], meta['revision'], values)
+        self._put(owner, run['id'], meta['revision'], values)
         carryover.mark(self.store, self, owner, run, plan)
         return meta
 
@@ -170,7 +177,7 @@ class ArtifactJobs:
         meta.update(status='failed', suggestions='failed', suggestions_error=reason, progress=None)
         try:
             run = self.store.get(owner, run_id, 'runs')
-            self.store.put_artifacts(owner, run_id, meta['revision'], {META: canonical(meta)})
+            self._put(owner, run_id, meta['revision'], {META: canonical(meta)})
         except Failure:
             return  # Deleted meanwhile.
         self.announce(owner, run, meta)
@@ -190,21 +197,25 @@ class ArtifactJobs:
         revision = previous.get('revision', 0) + 1
         summary = output.summarize(run)
         # Solver validation has deterministic guidance instead of model-written suggestions.
+        # Internal comparison arms (pattern/gate/aa/explore sub-runs) never generate suggestions or seed suggestion_items:
+        # otherwise verification/gate/AA failures would waste LLM calls and pollute failure_patterns clustering.
         solver = run.get('run_type') == 'solver'
-        cases = [] if solver else failed_cases(run) or output.user_suggestions(run)
+        comparison_arm = bool((run.get('comparison') or {}).get('id')) or run.get('purpose') in ('pattern', 'gate', 'aa')
+        cases = [] if (solver or comparison_arm) else failed_cases(run) or output.user_suggestions(run)
         # A report-only rebuild keeps the file name, so the kept suggestions still name the report they came from.
         keep = not suggestions and previous.get('suggestions') in ('ready', 'failed', 'pending') and bool(previous.get('stem'))
         stem = previous['stem'] if keep else output.new_stem(run_id, now)
         meta = dict(revision=revision, status='generating' if cases else 'ready', stem=stem, generated_at=now, report='ready',
                     suggestions='generating' if cases else 'ready', suggestions_error=None, suggestions_model=None,
                     fingerprint=fingerprint, summary=summary, suggestions_stale=False)
+        export_run = run if solver else gate_sets.redact_holdout_for_export(self.store, run)
         if solver:
             meta['solver_summary'] = solver_validation.summary(run)
             report = solver_validation.render_report(run, stem, now)
         else:
-            render = render_feedback if run.get('origin') == 'consumer_feedback' else output.render_report
-            report = render(run, stem, now)
-        own = {'report.md': report, 'answers.json': output.render_answers(run)}
+            render = render_feedback if export_run.get('origin') == 'consumer_feedback' else output.render_report
+            report = render(export_run, stem, now)
+        own = {'report.md': report, 'answers.json': output.render_answers(export_run)}
         kept = {}
         draft = bool(cases)
         if draft and token is None:
@@ -213,6 +224,9 @@ class ArtifactJobs:
             meta.update(status='ready', suggestions='pending')
         if solver:
             own['suggestions.md'] = output.fit('suggestions.md', solver_validation.render_guidance(run, stem, now))
+        elif comparison_arm:
+            own['suggestions.md'] = skipped_comparison_arm(run, stem, now, summary)
+            kept = {carryover.OWN: own['suggestions.md'], carryover.ITEMS: '[]'}
         elif not cases:
             own['suggestions.md'] = passed(run, stem, now, summary)
             kept = {carryover.OWN: own['suggestions.md'], carryover.ITEMS: '[]'}
@@ -234,7 +248,7 @@ class ArtifactJobs:
         values.update(kept)
         values['context.json'] = output.render_context(self.store, run, stem, revision, summary)
         values[META] = canonical(meta)
-        self.store.put_artifacts(owner, run_id, revision, values)
+        self._put(owner, run_id, revision, values, solver=solver)
         modeling_result.started(self.store, owner, run, now)
         carryover.mark(self.store, self, owner, run, plan, now)
         self.announce(owner, run, meta)
@@ -272,7 +286,7 @@ class ArtifactJobs:
     def draft(self, run_id, owner, token, revision, actor=None):
         """Suggestions for one report revision; discarded when a newer report was written meanwhile."""
         try:
-            run = self.store.get(owner, run_id, 'runs')
+            run = gate_sets.redact_holdout_for_export(self.store, self.store.get(owner, run_id, 'runs'))
         except Failure:
             return
         meta = self.meta(owner, run_id)
@@ -290,16 +304,25 @@ class ArtifactJobs:
             # Shown on the run page while the judge model works, with how long this generation has waited.
             if current():
                 meta['progress'] = {**value, 'started_at': started}
-                self.store.put_artifacts(owner, run_id, revision, {META: canonical(meta)})
+                self._put(owner, run_id, revision, {META: canonical(meta)})
         plan = None
         try:
             login = access(token)
             if not login or 0 < expiry(login) <= time.time() + 5:
                 raise Failure('login_required', LOGIN_EXPIRED, 401, 'suggestions')
             data_tables = output.tables(self.store, run)
+            raw_evidence = self.store.evidence(owner, run_id)
+            safe_evidence = {
+                idx: ev for idx, ev in raw_evidence.items()
+                if not (0 <= idx < len(run['cases']) and (run['cases'][idx].get('holdout') or run['cases'][idx].get('split') == 'holdout'))
+            }
             text, profile, rows = self.suggestions.generate(actor or owner, run, login, meta['stem'], meta['generated_at'],
-                                                            data_tables, self.store.evidence(owner, run_id), progress)
+                                                            data_tables, safe_evidence, progress)
             meta.update(status='ready', suggestions='ready', suggestions_model=profile['model'], progress=None)
+            onto_id = (run.get('base_ref') or run.get('package_ref') or {}).get('ontology_id') or ''
+            comparison_arm = bool((run.get('comparison') or {}).get('id')) or run.get('purpose') in ('pattern', 'gate', 'aa')
+            if onto_id and rows and not comparison_arm:
+                self.store.replace_suggestion_items(run_id, owner, onto_id, rows)
             values = {'suggestions.md': output.fit('suggestions.md', text), carryover.OWN: text,
                       carryover.ITEMS: json.dumps(rows, ensure_ascii=False)}
             if 'carryover' in meta:
@@ -323,7 +346,7 @@ class ArtifactJobs:
             values = {META: canonical(meta)}
         if not current():
             return
-        self.store.put_artifacts(owner, run_id, revision, values)
+        self._put(owner, run_id, revision, values)
         carryover.mark(self.store, self, owner, run, plan)
         if 'carryover' not in meta and run.get('origin') == 'consumer_feedback' and self.carries(owner, run):
             # Confirmed while its suggestions were drafted: hand it over now that they are written.
@@ -333,6 +356,16 @@ class ArtifactJobs:
             self.drafted_hook(owner, run)
 
     def announce(self, owner, run, meta):
+        extra = {}
+        if (run.get('comparison') or {}).get('id'):
+            # A comparison's helper runs are not evaluations of a release; its candidate run is announced
+            # once the comparison has an outcome, with that outcome.
+            if run['comparison'].get('arm') != 'candidate' or self.comparisons is None:
+                return
+            view = self.comparisons.notification(owner, run)
+            if view is None:
+                return
+            extra['comparison'] = view
         state = self.store.optimization(run['id']) if modeling_result.applies(run) else None
         recipient = None
         if run.get('origin') == 'consumer_feedback':
@@ -348,7 +381,7 @@ class ArtifactJobs:
             release_id=base.get('release_id') or ran.get('release_id'), version=base.get('version') or ran.get('version'),
             status=run['status'], created_at=run.get('created_at'), finished_at=run.get('finished_at') or run.get('updated_at'),
             artifacts={key: meta.get(key) for key in PUBLIC}, summary=meta['summary'], origin=run.get('origin') or 'evaluation',
-            optimization=modeling_result.public(state)), recipient)
+            optimization=modeling_result.public(state), **extra), recipient)
 
     def recover(self):
         """A restart abandons suggestions in progress; say so instead of showing them as generating forever."""

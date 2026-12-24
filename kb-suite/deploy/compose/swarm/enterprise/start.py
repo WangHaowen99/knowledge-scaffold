@@ -423,7 +423,7 @@ def run_up(project, services, timeout, *, reconcile=False):
 
 def seed_plugins(app):
     script = ('set -eu; base=/home/app/.jiuwenswarm/profile/application_plugins; '
-              'if [ ! -e "$base/kb-manager" ]; then python /opt/enterprise-migrate-plugins.py; fi; '
+              'python /opt/enterprise-migrate-plugins.py; '
               'python /opt/enterprise-migrate-plugins.py --check-only --source "$base"')
     for service in ('agentserver', 'gateway'):
         run(*app, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', 'sh', service, '-c', script)
@@ -658,6 +658,10 @@ def check_knowledge(app, platform, timeout, backends, knowledge):
         str(port), str(timeout), knowledge["services"]["kb-gateway"]["environment"].get("KBGW_AUTHZ_MODE", "off"),
         *backends,
     )
+
+
+def offline_groups():
+    return PLATFORM + ("desktop-https",), stores_for(("dap",)) + ENGINES + AUTHORIZATION
 
 
 def managed_groups(platform_config=None):

@@ -56,7 +56,7 @@ def test_same_account_three_running_fourth_queued_and_auto_dispatch(environment)
     assert client.post('/evaluation/api/runs', json=duplicate).json()['code'] == 'package_run_active'
     owner = Identity(cfg,deps).verify('synthetic-user-a')
     for _ in range(200):
-        submission = deps.submissions.get(runs[0]['id']+'-0')
+        submission = deps.submissions.get(runs[0]['id']+'-0-t0')
         if submission:
             first_remote['path'] = posixpath.join('/agentic/runs', submission['run_id'])
             break
@@ -161,14 +161,14 @@ def test_cancelling_worker_keeps_slot_until_consumer_settles(environment):
         capacity = client.get('/evaluation/api/task-capacity',headers=other).json()
         assert capacity['running'] == 1 and capacity['queued'] == 1
         assert capacity['mine'] == {'running':0,'queued':1}
-        assert second+'-0' not in deps.submissions
+        assert second+'-0-t0' not in deps.submissions
     finally:
         confirmed.set()
     assert wait(client,first)['status'] == 'cancelled'
     for _ in range(200):
-        if second+'-0' in deps.submissions: break
+        if second+'-0-t0' in deps.submissions: break
         threading.Event().wait(.01)
-    assert second+'-0' in deps.submissions
+    assert second+'-0-t0' in deps.submissions
 
 
 def test_case_capacity_is_shared_and_handed_to_the_next_waiting_round():

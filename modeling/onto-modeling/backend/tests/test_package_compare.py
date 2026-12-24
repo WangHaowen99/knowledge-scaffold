@@ -23,7 +23,7 @@ from app.main import app
 from app.routers.package_compare import PackageCompareBody
 from app.services import auth, package_compare, publish
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
-from tests.publish_fixtures import complete_publish_stages
+from tests.publish_fixtures import VALID_OBJECT_MD, complete_publish_stages
 
 
 def archive(root="", package_id="synthetic", schema_version="0.1", **files):
@@ -1737,12 +1737,20 @@ def _upload(client, base, path: Path, request_id: str) -> dict:
     return uploaded.json()
 
 
+def _synthetic_object_doc(english: str, desc: str) -> str:
+    return (
+        VALID_OBJECT_MD
+        .replace("合成业务对象，仅用于测试。", desc)
+        .replace("object_demo", english)
+    )
+
+
 def test_api_compares_two_hub_releases_and_guards_owner(api):
     manager, project_id, client, hub = api
-    first = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    first = _release(manager, project_id, {"ontology/object/order.md": _synthetic_object_doc("order", "A synthetic order.")})
     second = _release(manager, project_id, {
-        "ontology/object/order.md": "# Order\n\nA synthetic order with status.\n",
-        "ontology/object/item.md": "# Item\n\nA synthetic item.\n",
+        "ontology/object/order.md": _synthetic_object_doc("order", "A synthetic order with status."),
+        "ontology/object/item.md": _synthetic_object_doc("item", "A synthetic item."),
     })
     base = f"/api/v1/projects/{project_id}/package-comparisons"
     hub_releases = client.get(f"/api/v1/projects/{project_id}/hub/releases", headers=OWNER).json()["items"]
@@ -1793,7 +1801,7 @@ def test_api_compares_two_hub_releases_and_guards_owner(api):
 
 def test_api_upload_input_against_release(api, tmp_path):
     manager, project_id, client, _hub = api
-    version = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    version = _release(manager, project_id, {"ontology/object/order.md": _synthetic_object_doc("order", "A synthetic order.")})
     released, _record = publish.release_package(manager, project_id, version)
     edited = _edited_copy(released, tmp_path / "edited.zip", "objects/order.md", "# Order\n\nA synthetic order, edited.\n")
     base = f"/api/v1/projects/{project_id}/package-comparisons"
@@ -1817,7 +1825,7 @@ def test_api_upload_input_against_release(api, tmp_path):
 
 def test_api_cross_package_upload_needs_confirmation(api, tmp_path):
     manager, project_id, client, _hub = api
-    version = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    version = _release(manager, project_id, {"ontology/object/order.md": _synthetic_object_doc("order", "A synthetic order.")})
     # 没走 Hub 的本地导出，manifest id 是项目 ID，和发布包（Hub 包标识）不是同一个知识包
     exported = publish.export_package_zip(manager, project_id, tmp_path / "local.zip", allow_unbound=True)
     base = f"/api/v1/projects/{project_id}/package-comparisons"
