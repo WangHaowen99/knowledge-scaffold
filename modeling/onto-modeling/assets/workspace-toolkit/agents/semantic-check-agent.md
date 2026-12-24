@@ -269,7 +269,7 @@ python3 .claude/scripts/semantic_rules.py candidates --dir {ISSUES_DIR} --check 
 - `ontology/object/` recursively — business object definitions
 - `ontology/operation/` recursively — business operation/process definitions
 
-按 `PART` 读各节开头写的读取范围。
+按 `PART` 读各节开头写的读取范围。先枚举范围内的文档，逐项检查所有适用条目，不能抽样或发现第一处问题就标记整项完成。读不全或核对未完成的检查项不标 done。标有「修复前补查」时独立核对同一版本，按文档逐份反查适用的检查项，重点核对关联两端、同名属性口径、边界条件和异常分支。不要读取初查的问题清单。所有发现都要给出原文依据，不把措辞偏好当成业务问题。
 
 ### 增量模式（有 TARGET_FILES，没有 CHANGE_DIFF_CMD）
 
@@ -284,7 +284,7 @@ python3 .claude/scripts/semantic_rules.py candidates --dir {ISSUES_DIR} --check 
 - 不要 Read 整份文档。对 CHANGE_DIFF 的每处改动，用 `grep -n` 定位、`sed -n` 读取改动行前后约 30 行；核对关联文档时同样只读描述同一条件或口径的那一小节。
 - 只做两件事：(1) 每个已修复的问题是否确实解决；(2) 修改行是否与同一文档或直接关联文档里描述同一条件、边界、口径的表述冲突（典型：逻辑改了边界，规则没有同步）。
 - 不要套用上面三节的检查清单，不要穷举输入组合，不要重新审查整张判定表或改动以外的段落。
-- 只报告 confidence 为 high 或 medium 的问题，最多 3 条，`origin` 一律为 `change`；修复没有生效的，以 category「逻辑缺陷」上报并在 message 里写明对应的 issue 编号。没有问题就不 add，直接 done。
+- 逐条记录全部有依据的 high 或 medium 问题，按文件分批 add，`origin` 一律为 `change`。修复没有生效的，以 category「逻辑缺陷」上报并在 message 里写明对应的 issue 编号。没有问题就不 add，直接 done。
 
 ### 只查改动模式（有 CHANGE_DIFF_CMD、没有 REGRESSION_ISSUES，used after /ontology-update；PART=all）
 

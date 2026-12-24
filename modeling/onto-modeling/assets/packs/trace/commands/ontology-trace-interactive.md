@@ -9,36 +9,25 @@ Trace interactive walkthrough mode. Loaded by `.claude/commands/ontology-trace.m
 
 ## <a id="interactive-walkthrough-mode"></a>Interactive Walkthrough Mode
 
-交互模拟用于 **Operation 语义还不够确定、需要人逐个分支定方向** 的场景。它不替代普通 trace；它先帮助用户构造可复用 testcase / 正常 mock 数据，再回到普通 trace 执行推演。
+交互模拟让用户用业务语言确认**想验证的情况**。助手根据场景和数据整理条件、准备测试数据，用户确认后再按普通 trace 执行推演。分支、字段和子流程由助手分析，避免要求用户逐行选方向或填写字段。
 
-本模式里每次停下来等用户（选入口、选分支、确认场景、决定缺陷怎么处理、确认保存）前，先 `python3 .claude/scripts/state_helper.py acquire trace confirm`；用户回复后 `acquire trace start`。
+本模式里每次停下来等用户（选入口、补充条件、确认场景或决定如何处理缺陷）前，先 `python3 .claude/scripts/state_helper.py acquire trace confirm`，用户回复后 `acquire trace start`。提问直接输出 Markdown，首行从指定标题开始，不加开场白，不用代码围栏包裹整条消息。
 
 ### 适用与触发
 
-显性告知用户：
+已指定场景或逻辑时直接进入 I1，首次提问按 I2/I3 说明目的和回复方式，不重复命令用法。尚未指定入口时，先说明：
 
 ```
-已进入交互模拟模式。
-
-用法：
-- `/ontology-trace 交互`：先列出逻辑，让你选择入口
-- `/ontology-trace 交互 创建订单`：直接模拟指定逻辑
-- 也可以直接描述业务场景，例如：`交互 1 个订单，库存不足，优惠券已过期`
-
-规则：
-- 每个分支点由你选择方向；我不会替你默认选分支
-- 我根据你给的业务特征补具体输入、测试场景和必要的正常测试数据
-- 边界/异常场景写入测试场景的自定义输入，不写入测试数据的边界/异常分区
-
-💡 可选参考：交互模拟默认围绕分支选择展开；若本次 Operation 包含规则引擎、红线拦截、连续阈值、多判定器组合或审计链，可先对照 Operation 范式。
-可参阅 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §三 / §四核对范式；若判定为断言驱动型或混合型，再参阅 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §三 / §八，补充规则覆盖、约束边界、退化逻辑和跳过审计的负面 Case。无需中断当前流程。
+你想验证哪种业务情况？请在下方输入框回复逻辑名称，或描述想测试的情况，例如「创建订单时库存不足」。
+我会准备测试数据，等你确认后模拟执行，核对处理结果是否符合预期。你无需手填字段。
 ```
 
-上述参考提醒按 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §七与 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §十一执行；若用户本会话已表达"不需要 / 知道了 / 已判别 / 已按断言型补充"，本次不再提示。本命令本次执行只触发一次。
+涉及规则引擎、红线拦截、连续阈值、多判定器组合或审计链时，参考 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §三、四、七和 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §三、八、十一。按指引提醒一次，用户已表示不需要时跳过。不要打断当前确认或把参考资料放在操作说明前。
 
 ### I1: Choose Entry
 
-- If the optional target is a operation file path, set `OPERATION_PATH` to it; if it is an operation name and `ontology/operation/{名称}.md` exists, set `OPERATION_PATH` to that file.
+- 页面传入 `scenario` 时优先定位对应逻辑和测试场景，设置 `OPERATION_PATH`，读取该条的名称、输入、预期结论和引用的示例数据。找不到或有歧义时说明并请用户重选，不能改用别的场景。已定位的场景直接进入下方逻辑分析，跳过选入口。
+- Otherwise, if the optional target is an operation file path, set `OPERATION_PATH` to it; if it is an operation name and `ontology/operation/{名称}.md` exists, set `OPERATION_PATH` to that file.
 - If the optional target is a scenario description, keep it as `USER_SCENARIO_HINT` and list candidate operation files from `ontology/operation/` for the user to choose.
 - If no target is provided, list operation files from `ontology/operation/` and ask the user which one to walk through.
 - If no operation files exist, tell user "未找到任何逻辑文档，请先运行 `/ontology-extract-operation`。" Then `python3 .claude/scripts/state_helper.py release trace` and stop.
@@ -61,42 +50,50 @@ If `KNOWLEDGE_BLOCK` equals `（暂无相关业务知识）`, set it to an empty
 
 ### I2: Expand Branch Points
 
-Read `OPERATION_PATH` and its direct sub-operation calls. For the current operation:
-- Extract `# 逻辑描述`, `# 输入`, `# 与object的关联`, decision points, branches, and sub-operation calls.
-- Show each decision point as a compact table:
-  - 判断点 / 步骤
-  - 可选分支
-  - 走该分支需要哪些输入或对象字段
-  - 会进入哪个子流程（如有）
-- Ask the user to choose one branch or provide a business assumption（先切 `confirm`）.
+读取 `OPERATION_PATH` 的逻辑描述、输入、关联对象和调用的子流程。逐步分析条件、分支后果和数据依赖，向用户只展示本次可达的业务情况。遇到终止条件就停在该处，修改上游条件后重新推导受影响的后续步骤。
 
-Never treat "继续" as choosing a default branch. If the next branch is not explicit, ask again with the branch options.
+- 以用户明确描述、场景输入和引用数据为依据，按逻辑推导本次条件。保留明确的异常和边界值。预期结论只用于核对，不得反推或篡改输入来保证通过。仅凭「正常」无法区分多条合理路径时须追问。
+- 条件明确时直接准备 I3 预览，将已确定的条件合并展示、一次确认。用户只改一项时保留其他相容条件，重算受影响的部分。不得默选未定分支。
+- 有缺失或冲突且影响路径时，先切 `confirm`，首行固定为 `### 请补充模拟条件`。先说要验证什么、哪些已确定，再只问当前缺少的业务条件。列出各选项和业务后果，并给一句符合本场景的回复示例。说明「在下方输入框回复即可，测试数据由我准备，无需填写字段」。此时不提供整体确认。收到补充后回到 I2。
+- 仅回复「继续」或尚有未决条件时不能视为确认。等待期间不写入场景或数据，不宣称已执行。
 
 ### I3: Build Scenario And Data
 
-For each user-selected branch:
+先在内存中准备本次场景草案。边界或异常值仅进入场景的自定义输入，不能写入正常示例数据。
 - Convert the user's business assumption into concrete scenario inputs.
 - Use existing `ontology/data-mock/*.md` normal rows when possible.
-- If required object rows are missing, generate only the necessary normal rows in `ontology/data-mock/{对象名称}.md`; follow `.claude/templates/mock-data-template.md` and `.claude/agents/mock-data-agent.md`.
+- If required object rows are missing, draft only the necessary normal rows for `ontology/data-mock/{对象名称}.md`; follow `.claude/templates/mock-data-template.md` and `.claude/agents/mock-data-agent.md`. Write them only after confirmation.
 - Keep cross-object values consistent: if a scenario references one target row, copied same-meaning attributes must reuse that row's values.
 - Non-critical unknown attributes may be blank/`无` only when the object definition allows it. Primary keys, foreign keys, and branch-dependent fields must not be blank.
 - Record the source for each generated value: existing mock row, user assumption, or AI-filled concrete value.
 
-Show the constructed scenario and any mock row changes, then ask（先切 `confirm`）:
+所有可达条件明确后，先切 `confirm`，按下面的 Markdown 格式发一条消息。首行和最后的「查看数据依赖」标题固定，工作台据此显示确认操作并折叠字段。将花括号替换为当前业务内容。表格合并同类条件，其他选项写明后果，不展示技术字段。没有数据依赖时省略最后一节。
 
 ```
-请确认这个模拟场景：
-- 回复 **确认** → 保存场景并继续
-- 回复 **修改 ...** → 调整输入或数据
-- 回复 **换分支** → 回到当前判断点重新选择
-- 回复 **停止** → 汇总已构造内容
+### 请确认模拟条件
+
+本次要验证「{场景名称}」在{业务情况}时能否{预期处理}。
+
+请在下方输入框回复 **按推荐条件模拟**，或只说要改的地方，例如「{本场景的一种具体修改}」。无需逐行选择或填写字段。
+
+| 需要确认的业务情况 | 本次模拟条件 | 其他可选情况 |
+| --- | --- | --- |
+| {业务问题} | {建议采用的情况} | {替代情况及影响} |
+
+{概括将复用、新增或修改的场景和测试数据，同一逻辑还有其他场景时说明会一并复核}。确认后我会准备数据、执行推演并对比预期和实际结果。
+
+#### 查看数据依赖
+
+{按业务情况列出所需输入、对象字段、取值来源、拟新增的正常示例数据及关联子流程，供查阅，无需填写}
 ```
+
+只在上述预览后接受「按推荐条件模拟」或明确的「确认」作为对当前整份方案的同意，进入 I4、I6。用户提出修改、换分支时回到 I2 重新预览，不能把修改当成确认。「停止」只汇总已有内容并释放锁，不保存未确认的草案、不发起推演。
 
 ### I4: Recurse Through Sub-Operation
 
-- If the selected branch calls a sub-operation, enter that sub-operation and repeat I2/I3.
+- 分析条件时一并进入所调用的子流程，按 I2/I3 处理。已在整体预览中确认的条件不重复询问。若出现新的未决条件，回到 I2。
 - Do not skip intermediate operation layers, even if the sub-operation looks simple.
-- When a branch reaches an end/termination point, ask whether to backtrack and cover another branch.
+- 到达终点后按 I6 执行已确认的场景。用户要求覆盖其他分支时再回到 I2。
 
 ### I5: Handle Semantic Defects
 
@@ -120,8 +117,8 @@ Do not directly edit operation files without user confirmation.
 
 ### I6: Save Outputs
 
-After the user stops or all desired branches are covered:
-- Save confirmed scenarios to `ontology/testcase/{OPERATION_NAME}.md` using `.claude/templates/testcase-template.md`.
+After the user confirms the preview:
+- Set `TESTCASE_PATH = ontology/testcase/{OPERATION_NAME}.md`. Save only confirmed changes using `.claude/templates/testcase-template.md`, preserving unrelated scenarios. Reuse unchanged files without rewriting or committing them.
 - Save any confirmed normal mock rows under `ontology/data-mock/`.
 - Write a walkthrough report to `reports/{ts}-walkthrough-{OPERATION_NAME}.md`（`ts` 取 `/ontology-trace` 开场输出）, with:
   - branch coverage checklist
@@ -131,11 +128,12 @@ After the user stops or all desired branches are covered:
   - unresolved assumptions
 - Commit testcase files separately with `git commit -m "trace: {OPERATION_NAME} interactive testcases"` after user confirms.
 - If mock data files changed, commit them separately with `git commit -m "mock: {OPERATION_NAME} walkthrough data"` after user confirms.
+- 对已确认的逻辑按 `.claude/commands/ontology-trace-single.md` Step 5–6 的输入核验、推演、结果核对、索引登记和报告要求执行，复用确认稿，保留同文件其他场景。优先说明本次场景的实际路径、预期与实际结果、是否通过。核验失败时明确说明停在哪一步，不把场景保存成功当作推演通过。
 
 Final prompt（先 `python3 .claude/scripts/state_helper.py release trace`；不列下一步菜单，界面的建议条会给出）:
 
 ```
-交互模拟已完成。
+{本次场景的推演结论和与预期的差异}
 - 测试场景：已保存 {N} 个，下次追踪自动复用
 - 测试数据：{改动了哪些对象的测试数据，或"未改动"}
 - 详细过程见模拟报告

@@ -316,19 +316,21 @@ git commit -m "fix: address rule check issues"
    - 有缺项的部分（子任务出错、超时或漏标）**补派一次**：派发提示同第 3 步，另在 `ISSUES_DIR` 那行后加一行 `ONLY_CHECKS: {status 列出的缺项，顿号分隔}`；`all` 没标完成的原样补派一次。已记的问题保留，不要清空目录；几个部分都要补派时同样在同一条消息里一起派。
    - 补派的都回来后再 `status` 一次；还缺的检查项记为 `UNFINISHED_CHECKS`（按部分列，如「对象类：关联合理性、业务合理性」），不再补派。
 
-5. 合并：
+5. **全量模式在修复前独立补查一次**。B1 开始到 B2 清单写好前，保持本体内容不变。用 `python3 .claude/scripts/semantic_issues.py init --mode full` 创建独立的 `SUPPLEMENT_DIR`，按第 3 步再派一次 operation、object、cross，分别标明「修复前补查」，把 ISSUES_DIR 换成 SUPPLEMENT_DIR。不要传初查结果。按文档反查各项，候选清单不存在时按原文查。用 `status --dir {SUPPLEMENT_DIR} --parts operation,object,cross` 核对完成情况，漏项在报告中标明「补查未完成」和范围，不再加轮。脚本初查结果沿用。增量、只查改动、回归都跳过补查。
+
+6. 合并：
 
    ```bash
    python3 .claude/scripts/semantic_issues.py merge --dir {ISSUES_DIR}
    ```
 
-   输出的 JSON 数组就是本轮语义检查的问题列表（已按文件、置信度、严重程度排好并去重），进入 B2。
+   全量时在这条命令后追加 `--supplement {SUPPLEMENT_DIR}`，合并两个目录的发现。提示语义输入已变或版本无法核对时，不按旧清单修复，说明本次检查的版本已经失效，释放锁并结束。补查未完成但版本一致时保留已有结果，说明缺项。合并成功后进入 B2。
 
 ### B2: Generate semantic check report
 
 Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`（`SCOPE` 沿用 Step 0.5 的取值；`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`）
 
-Parse the JSON array merged in B1 第 5 步. Group issues by `file`. Within each file, sort by **`confidence` first (high → medium → low)**, then severity (错误 → 警告 → 建议). Remove exact duplicates.
+Parse the JSON array merged in B1 第 6 步. Group issues by `file`. Within each file, sort by **`confidence` first (high → medium → low)**, then severity (错误 → 警告 → 建议). 核对同一位置、同一业务条件、同一缺陷的不同表述，合并为一条并保留证据。同一文件的不同字段、分支和条件仍分别列出。结论冲突时标明需确认，不能按其中一个结论自动修改。
 
 Count totals: E = error count, W = warning count, S = suggestion count.
 Also count by confidence: H = high, M = medium, L = low.
@@ -372,8 +374,7 @@ If no issues (N=0): write "（无问题，本体文档通过全部语义检查�
 
 ### B3: 定下这一轮要修的问题
 
-不列编号清单、不用确认卡问「全部 / 高置信 / 跳过」。默认 `B4_SELECTED` = 本轮全部语义问题（只查改动模式下只含 `change` 问题，原有问题只记进报告），
-交给 B4 修；终端只说一句业务话，如「语义检查查出 {N} 个问题，先自动修，要你定的再问你」。
+先写完整清单，向用户一次汇总所有发现和报告位置，按业务对象或操作列出问题、影响和需确认事项，再开始修复。默认 `B4_SELECTED` 为本轮有依据的错误与警告（只查改动模式下仅含 `change`）。纯表述偏好、建议和低置信推断保留在清单，除非用户明确选择，否则不改动业务定义。影响业务结论或证据冲突的交给 B4d 确认。
 `UNFINISHED_CHECKS` 非空时加一句「{UNFINISHED_CHECKS}这几项这次没查」。
 
 用户主动在对话里说时照用户说的做：
@@ -480,7 +481,7 @@ CHANGE_DIFF_CMD: git diff -U3 -- {B4_MODIFIED 的路径，空格分隔}
 
 `CHANGE_DIFF_CMD` 由子任务自己运行，拿到的是未暂存部分（B4 开始前已暂存，即本轮修复的改动）的原文；不要自己运行后把输出抄进派发提示。不传 RELATED_FILES，也不要在派发提示里另加检查范围。子任务回来后 `python3 .claude/scripts/semantic_issues.py merge --dir {本轮 ISSUES_DIR}`，输出的 JSON 数组就是回归结果。
 
-Filter the new results: remove any issue whose `file` + `message` combination was already present in the B1 results. Only issues not previously seen count as regressions introduced by the fixes.
+逐项核对原问题和改动。原问题仍然存在时，撤销其已修复标记，在原编号下写明原因并标记待处理。只换了表述的不要重复列出。只有能定位到本轮改动引入的冲突才记为回归。证据不足时标明需要核对。同步更新报告总数和各状态数量。
 
 回归检查只做这一轮：查出的新问题写进报告留待处理，这一轮不再修、不再复查，也不问用户。
 
@@ -490,20 +491,20 @@ Append them to `reports/{semantic-filename}` under a new section:
 
 ```markdown
 ### 回归检查发现的新问题（{YYYY-MM-DD HH:MM} Asia/Shanghai）
-{next_id}. ❌ [{category}] {message}
-{next_id+1}. ⚠️ [{category}] {message}
+- [ ] {next_id}. ❌ [{category}] {message}
+- [ ] {next_id+1}. ⚠️ [{category}] {message}
 ```
 
-Tell the user "语义修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告，留待处理。"（不列带文件位置的清单），然后进入 B6（这些编号行保持原样，算待处理）。
+按原编号汇总未修复项，另列有差异依据的新增问题和位置。待处理项写为 `- [ ] {编号}. {问题}`，再进入 B6。
 
-**If no regressions:** Tell user "回归检查通过，未发现新问题。" and proceed to B6.
+若没有新增问题，仍须按原编号说明未修复项和未完成的检查范围。仅在核查完成且原问题均已解决时告知用户回归检查通过。随后进入 B6。
 
 ---
 
 ### B6: Update semantic report and commit
 
 Update `reports/{semantic-filename}`:
-- Issue IDs in `B4_FIXED` → replace the numbered prefix with `✅`
+- 经回归确认未修复的编号从 `B4_FIXED` 中移除，保留原编号并标为 `- [ ]`。其余 `B4_FIXED` → replace the numbered prefix with `✅`
 - Issue IDs in `B4_SKIPPED` → replace the numbered prefix with `⏭️`，行尾写原因
 - Issue IDs never selected for processing → keep their original numbered lines unchanged
 
@@ -522,7 +523,7 @@ git commit -m "fix: address semantic check issues"
 
 **BFO 参考提醒（可选）**：按 `.claude/reference/BFO_MODELING_GUIDE.md` §10 评估：
 - 扫描本次 semantic 报告中所有 issue 的 `category`，与 §10.2「校验报告 issue category 关键词」做子串匹配，得到 `matched_categories`（去重，最多取 5 个）。
-- 命中 → 在 "**校验全部完成**" 文案前**单独一行**按 §10.3「校验报告触发形式」输出提示。本命令本次执行只触发一次。
+- 命中 → 在收尾小结前**单独一行**按 §10.3「校验报告触发形式」输出提示。本命令本次执行只触发一次。
 - 未命中 → 不输出。
 
 提交后先 `python3 .claude/scripts/state_helper.py release validate --stamp validate_last_run`，再写收尾小结。
@@ -533,7 +534,7 @@ Tell user:
 "💡 可选参考：现有校验/追踪默认更适合 SOP 流程型；若本次 Operation 包含规则引擎、红线拦截、连续阈值、多判定器组合或审计链，可先对照 Operation 范式。
 可参阅 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §三 / §四核对范式；若判定为断言驱动型或混合型，再参阅 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §六 / §七，人工核对审计链贯通、规则不冲突、写入器前置审计与边界值口径。无需中断当前流程。
 
-**校验全部完成。**{两三句话：修了哪些、跳过和没处理的还剩几条、登记了几个问题等用户回答}"
+{汇总本轮检查范围、发现数、修复数、建议和待处理数，以及报告位置。还有漏查或未通过项时写明具体原因，不宣称全部通过。发布检查由平台另行执行。}"
 
 不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「生成示例数据」「场景模拟」「交互模拟」「整体视图」「扫描脚本候选」「生成脚本」「提取对象」「提取操作」「追加资料分析」「校验」（和界面按钮同名），按下面的分支做；「校验」从本命令 Step 0 重新开始。
 

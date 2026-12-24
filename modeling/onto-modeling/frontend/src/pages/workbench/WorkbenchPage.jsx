@@ -23,8 +23,9 @@ import { AutobuildBar, AutobuildCtx, useAutobuild } from './autobuild.jsx';
 import { useModeSwitch } from './buildMode.jsx';
 import { canInterrupt } from './autobuildModel.js';
 import {
-  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden, suggestionsChanged,
+  barItems, needsRefetch, pickSuggestions, replyNextStep, staleSuggestions, suggestionBarHidden, suggestionsChanged, suggestionsForReply,
 } from './suggestionModel.js';
+import { pendingSimulation } from './simulationModel.js';
 import { ActionsCtx, ContextPanel, QueueCard } from './cards.jsx';
 import { WbCtx } from './parts.jsx';
 import { EarlierHistory, Timeline } from './Timeline.jsx';
@@ -160,7 +161,7 @@ function StateChip({ session, queue }) {
 const MODES = [['L2', 'users', '陪伴建模'], ['L4', 'rocket', '自主构建']];
 // plugin：插件对话（ADR-0087）——模式胶囊显示「插件开发」，没有命令弹层。
 // 全部命令（输入「/」）：每次打开都重取 S-18；斜杠后面接着打字按名字筛，↑↓ 选、回车执行、Esc 关；没有匹配时回车按原文发
-function Composer({ pid, cid, apiRef, st, buildMode, modeLabel, modeBlocked, onMode, onSend, onCommand, onStop, plugin }) {
+function Composer({ pid, cid, apiRef, st, buildMode, modeLabel, modeBlocked, onMode, onSend, onCommand, onStop, plugin, simulation }) {
   const { api, services, config } = useApp();
   const [text, setText] = useState(() => loadDraft(window.sessionStorage, pid, cid));
   // 输入框里的字属于哪条对话：换对话时先存下旧的（先跑的那个 effect），再取这条的
@@ -201,6 +202,7 @@ function Composer({ pid, cid, apiRef, st, buildMode, modeLabel, modeBlocked, onM
   useEffect(() => {
     apiRef.current = {
       addFiles,
+      focus: () => { setPop(null); taRef.current?.focus(); },
       clear: () => { setText(''); taRef.current?.focus(); },
       setText: (t) => { setText(t); if (t === '/' && !plugin) setPop('cmd'); taRef.current?.focus(); },
       // 打断时撤回的话放回来，接在已经敲了的字后面
@@ -281,6 +283,16 @@ function Composer({ pid, cid, apiRef, st, buildMode, modeLabel, modeBlocked, onM
   const mode = sendButtonMode({ canStop: !!onStop, hasContent: !!text.trim() || atts.length > 0, disabled: st.disabled || uploading });
   return (
     <div className="wb-comp" ref={wrapRef} style={{ position: 'relative' }}>
+      {simulation && !text.trim() && (
+        <div className="wb-sug">
+          {simulation.reply ? (
+            <button type="button" className="s p" onClick={() => apiRef.current.setText(simulation.reply)}>
+              {simulation.reply}
+            </button>
+          ) : null}
+          <span className="xs muted">{simulation.reply ? '点击填入，发送后开始模拟。也可以直接说想改哪一项。' : '请回复上方问题，只需描述业务情况，无需填写字段。'}</span>
+        </div>
+      )}
       {atts.length || refs.length ? (
         <div className="wb-atts">
           {refs.map((r) => <span key={r.id} className="g2-att"><Icon name="at" size={14} />{r.name}<Button size="xs" kind="ghost" icon="x" onClick={() => setRefs((x) => x.filter((y) => y.id !== r.id))} /></span>)}
@@ -384,9 +396,10 @@ function SuggestionBar({ sug, quick = [], onAction, onAll, onQuick, lead }) {
       {items.map((s) => {
         const dis = s.disabled;
         return (
-          <span key={s.id} className={cx('s', s.isPrimary && !dis && 'p', dis && 'dis')} title={s.reason || undefined} onClick={() => !dis && onAction(s.action, s.label)}>
+          <button key={s.id} type="button" className={cx('s', s.isPrimary && !dis && 'p', dis && 'dis')}
+            title={s.reason || undefined} disabled={dis} onClick={() => onAction(s.action, s.label)}>
             {s.icon ? <Icon name={s.icon} size={12} /> : null}{s.label}
-          </span>
+          </button>
         );
       })}
       {inline ? quickEls : null}
@@ -755,6 +768,7 @@ export default function WorkbenchPage({ route }) {
         case 'abandon_exec': await api.abandonExec(pid, a.exec_id, { ...flag, conversation_id: cid }); toast('已放弃，已经保存的修改保留', 'undo'); break;
         case 'retry': await api.retryTurn(pid, cid, flag); break;
         case 'focus_question': focusQuestion(a.question_id); break;
+        case 'focus_reply': comp.current.focus?.(); break;
         case 'discard_changeset': await actions.discard(a.changeset_id); break;
         case 'show_changes': rounds.current.get(a.changeset_id)?.(); break;
         case 'start_node': await api.startNode(pid, a.node_id, { slice_id: a.slice_id, origin: { page: 'wb-l2', label: '下一步建议' } }); break;
@@ -838,7 +852,8 @@ export default function WorkbenchPage({ route }) {
   sendRef.current = send;
 
   const sug = pickSuggestions(state.suggestions, suggestions);
-  const sugHidden = suggestionBarHidden(sug, state.session.state);
+  const simulation = plugin || ab.active || inc.hideTimeline ? null : pendingSimulation(state);
+  const sugHidden = !!simulation || suggestionBarHidden(sug, state.session.state);
   // 会话已经停下、手里那份还是「运行中」（推送丢了）：再取一份
   const stuck = needsRefetch(sug, state.session.state);
   useEffect(() => { if (stuck) refetchSuggestions(); }, [stuck, refetchSuggestions]);
@@ -857,6 +872,8 @@ export default function WorkbenchPage({ route }) {
   const researching = !!research && !['confirmed', 'skipped'].includes(research.state);
   const st0 = composerState({ sessionState: state.session.state, archived: meta?.archived, maintenance, autobuildRunning: !!state.session.autobuild || ab.running, researching: !plugin && researching, conversationReady: !!cid && !!state.loaded });
   const st = plugin && !st0.disabled && !st0.delivery && !st0.warn ? { ...st0, placeholder: '描述要做的插件…' } : st0;
+  const nextStep = plugin || ab.active || sugHidden || st.disabled || inc.hideTimeline
+    ? null : replyNextStep(state, sug, flow?.nodes || []);
   const wbCtx = useMemo(() => {
     const entries = {};
     state.order.forEach((k) => {
@@ -925,7 +942,7 @@ export default function WorkbenchPage({ route }) {
                 {conv.loadError ? <div className="note red mt16"><Icon name="alert" /><div className="grow">{errorText(conv.loadError)}</div></div> : null}
                 {inc.hideTimeline ? null : <EarlierHistory older={conv.older} onLoad={onLoadEarlier} rootRef={mainRef} />}
                 {plugin && state.loaded && !hasMessages ? <PluginStart onPick={(t) => comp.current.setText?.(t)} /> : null}
-                {inc.hideTimeline ? null : <Timeline state={state} scope={scope} lead={plugin && hasMessages && !conv.older?.hasMore ? <PluginModeNote /> : null} />}
+                {inc.hideTimeline ? null : <Timeline state={state} scope={scope} nextStep={nextStep} simulation={simulation} lead={plugin && hasMessages && !conv.older?.hasMore ? <PluginModeNote /> : null} />}
                 {state.session.state === 'queued' && state.queue ? <QueueCard queue={state.queue} onCancel={() => api.cancelQueue(pid, cid).catch(fail)} /> : null}
               </div>
             </div>
@@ -939,11 +956,11 @@ export default function WorkbenchPage({ route }) {
                 {/* 插件对话里没有建议条（F17 第 9 条） */}
                 {sugHidden || plugin ? null : (
                   <SuggestionBar
-                    sug={sug} quick={quickActions} onAction={onSuggestion} onQuick={runQuick} onAll={() => comp.current.setText?.('/')}
+                    sug={suggestionsForReply(sug, nextStep)} quick={quickActions} onAction={onSuggestion} onQuick={runQuick} onAll={() => comp.current.setText?.('/')}
                     lead={returnId ? <span className="s" onClick={() => enterPlugin(returnId)}><Icon name="puzzle" size={12} />回到插件开发</span> : null}
                   />
                 )}
-                <Composer pid={pid} cid={cid} apiRef={comp} st={st} buildMode={modeSw.mode} modeLabel={plugin ? '插件开发' : modeSw.label} modeBlocked={modeBlocked} onMode={onMode} onSend={send} onCommand={runCatalog} onStop={canInterrupt(running, ab) ? interrupt : null} plugin={plugin} />
+                <Composer pid={pid} cid={cid} apiRef={comp} st={st} simulation={st.disabled || st.delivery || st.warn ? null : simulation} buildMode={modeSw.mode} modeLabel={plugin ? '插件开发' : modeSw.label} modeBlocked={modeBlocked} onMode={onMode} onSend={send} onCommand={runCatalog} onStop={canInterrupt(running, ab) ? interrupt : null} plugin={plugin} />
               </div>
             </div>
             {fileDrop.active ? <div className="wb-dropmask" aria-hidden="true"><Icon name="upload" size={24} /><b>松开以添加附件</b><span className="xs muted">Markdown、Word、Excel、PDF、Drawio、TXT · 单个不超过 20 MB</span></div> : null}

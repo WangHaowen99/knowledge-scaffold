@@ -338,8 +338,8 @@ def next_step_lines(flow: dict, stage: str) -> list:
 # 核验动作（verify）排第一。`done` 为空的节点判断不了做没做完，第 3、4 级不推（条件节点做没做完由条件说了算）。
 
 SUGGESTIONS_MAX = 3
-# 建议条判定的版本（9 起按五级推荐判，一次只推一个节点，上下文多 produced）：后端只用支持这一版的 flow_state
-SUGGEST_RULES = 9
+# 第 10 版：校验未完成时，场景模拟的中断记录不抢占主流程。
+SUGGEST_RULES = 10
 
 # 条件 → 建议条上的说明（条件节点出现的原因）
 CONDITION_REASONS = {'materials_added': '上传了新资料'}
@@ -608,6 +608,17 @@ def _condition_reason(flow: dict, node: dict) -> str:
     return CONDITION_REASONS.get(condition, '有新情况要处理')
 
 
+def _needs_validation(flow: dict, states: dict) -> bool:
+    """只处理当前流程中校验在前、模拟在后的情形。未启用、跳过和已校验的流程保持原有续跑行为。"""
+    nodes = {node['id']: node for node in flow.get('nodes', [])}
+    validate = nodes.get('core.validate')
+    if not validate or need_kind(validate) != 'required':
+        return False
+    state = (states.get('core.validate') or {}).get('state')
+    return (nodes.get('trace.trace', {}).get('after') == 'core.validate'
+            and state in ('stale', 'ready', 'not_ready', 'blocked'))
+
+
 def _flow_levels(flow: dict, states: dict, context: dict):
     """第 2～4 级：命中就返回 (条目, 要不要说明)；都没命中返回 None。条目为空表示命中了但此刻没有可推的（节点在跑）。"""
     nodes = [node for node in flow.get('nodes') or [] if node.get('id') in states]
@@ -645,6 +656,8 @@ def _flow_levels(flow: dict, states: dict, context: dict):
                 return _node_items(upstream, context, level=3, reason='新增资料需要先完成上游步骤',
                                    state=state_of.get(upstream['id'])), False
             return _node_items(node, context, level=2, reason=_condition_reason(flow, node), state=state), False
+        if node['id'] == 'trace.trace' and _needs_validation(flow, states):
+            continue
         stale_required = kind == 'required' and state == 'stale'
         if stale_required and not confined and not handed_down(node, nodes, state_of):
             return stale_hit(node)
@@ -698,7 +711,7 @@ def suggest(flow: dict, states: dict, context: dict | None = None, check=None) -
     - question：等你回答的问题 {id, kind: question|permission}（旧写法 waiting_decision: True）；
     - blueprint：建模蓝图 {state, where, next, goal_pending}，目标问题没答时给「回答目标问题」；
     - failed：这一轮出错 {reason}；
-    - interrupted：刚被打断的执行 {id, label, mode: resume|rerun, why, saved_files, phase}；
+    - interrupted：刚被打断的执行 {id, node, label, mode: resume|rerun, why, saved_files, phase}；
     - unfinished：这一轮结束了、命令没收尾的执行 {id, label}；
     - changeset：当前的变更集 {id, state}：合入冲突时主推去待处理选保留哪边；
     - awaiting_reply：这条对话里的命令停下来等你在对话里回复（锁在命令声明的等回复阶段）{id, label}：这时不推别的命令
@@ -725,6 +738,10 @@ def suggest(flow: dict, states: dict, context: dict | None = None, check=None) -
                 'note': None}
     if context.get('running'):
         return _shaped('running', [], False)
+    # 仅暂缓续跑建议。原执行记录及用户主动恢复的入口保留。
+    if ((context.get('interrupted') or {}).get('node') == 'trace.trace'
+            and not context.get('confine_active') and _needs_validation(flow, states)):
+        context = {**context, 'interrupted': None}
     for mode, items, explain in _session_rules(context):
         items = [item for item in items if allowed(item['action'])]
         if items:

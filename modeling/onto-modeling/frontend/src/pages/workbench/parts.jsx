@@ -146,16 +146,18 @@ export function hhmm(iso) {
 }
 
 // 有标题的进展组 → 可折叠「工作过程」；没有标题 → 时间线
-export function WxProc({ group }) {
+export function WxProc({ group, waiting }) {
   const [open, setOpen] = useState(null);
   const run = group.state === 'running';
+  const icon = waiting ? 'clock' : ({ failed: 'alert', interrupted: 'pause' }[group.state] || 'check');
+  const description = waiting || group.desc;
   const isOpen = open ?? !group.collapsed;
   return (
     <details className="wx-proc" open={isOpen}>
       <summary onClick={(e) => { e.preventDefault(); setOpen(!isOpen); }}>
-        <span className="ck">{run ? <span className="spin" /> : <Icon name={group.state === 'failed' ? 'alert' : group.state === 'interrupted' ? 'pause' : 'check'} />}</span>
+        <span className="ck">{run ? <span className="spin" /> : <Icon name={icon} />}</span>
         <b>{group.title}</b>
-        {group.desc ? <span className="ds">{group.desc}</span> : null}
+        {description ? <span className={cx('ds', waiting && 'wb-simulation-wait')}>{description}</span> : null}
         <span className="tm">{group.duration_ms ? fmtDuration(group.duration_ms) : ''}</span>
         <Icon name="chevd" size={12} className="cv" />
       </summary>

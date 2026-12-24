@@ -31,7 +31,7 @@ trace 主代理 prompt 与可能的 mock 子代理 prompt 都需 transclude 该�
 - If $ARGUMENTS is empty, `python3 .claude/scripts/state_helper.py acquire trace confirm` 后 ask:
   "要追踪哪个逻辑（如「创建订单」）？或选择：
   - 回复 **全部** → 批量追踪所有逻辑
-  - 回复 **交互** → 进入交互模拟：每个分支由你选方向，我来构造场景和正常测试数据
+  - 回复 **交互** → 描述想验证的业务情况，我来整理模拟条件和测试数据，你确认后再推演
   - 回复 **交互 创建订单** → 对指定逻辑做交互模拟"
   Then `acquire trace start` and parse the user reply the same way:
   - first token `全部` / `all` / `batch` → set `TRACE_MODE=batch`; read `.claude/commands/ontology-trace-batch.md` and follow it.

@@ -68,8 +68,8 @@ def _lock_alive(root: Path, command: str) -> bool:
 
 def _suggest_module(root: Path, state):
     """本项目锁定版本的 flow_state 支持这一版建议条判定（SUGGEST_RULES）就用它，旧 core 版本用镜像版本：
-    规则表、能否执行的检查与说明行（F7）三处要同一份，升级前的项目不能还按旧的判（9 起按推荐五级，一次只推一个节点）。"""
-    if getattr(state, "SUGGEST_RULES", 0) >= 9:
+    规则表、能否执行的检查与说明行（F7）三处要同一份，升级前的项目不能还按旧的判（10 起先检查中断步骤的前置校验）。"""
+    if getattr(state, "SUGGEST_RULES", 0) >= 10:
         return state
     from ..packs import contracts
 
@@ -151,8 +151,7 @@ def _since_last_message(history: list) -> tuple[str | None, str | None]:
 
 
 def _interrupted(project_id: str, exec_id: str | None, root: Path, flow: dict) -> dict | None:
-    """还停在中断的执行 → 第 4 条用的 {id, label, mode, why, saved_files, phase}：能续跑 resume，能力升级或输入
-    改过 rerun（按新版从头做）。已经续跑、放弃、做完的不算。"""
+    """返回中断执行的节点与恢复方式。能力升级或输入改过时按新版从头做。"""
     if not exec_id:
         return None
     from ..session_host import exec_records
@@ -161,7 +160,10 @@ def _interrupted(project_id: str, exec_id: str | None, root: Path, flow: dict) -
     if record is None or record.get("state") != "interrupted" or record.get("run_id"):
         return None
     data = exec_records.view(record, root=root, flow=flow)
-    return {"id": record["id"], "label": data["command_label"], "mode": "resume" if data["resumable"] else "rerun",
+    command = (flow.get("commands") or {}).get(record.get("command_name")) or {}
+    node = exec_records.node_of(record, flow) or command.get("node")
+    return {"id": record["id"], "node": node, "label": data["command_label"],
+            "mode": "resume" if data["resumable"] else "rerun",
             "why": data["not_resumable_reason"], "saved_files": data["saved"]["files"],
             "phase": data["phase"]["label"]}
 
