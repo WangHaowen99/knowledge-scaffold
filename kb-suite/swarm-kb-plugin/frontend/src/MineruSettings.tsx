@@ -201,7 +201,7 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
               setForm({ ...form, enabled });
               if (enabled) void check(form.mode, false);
             }}
-            label="用 MinerU 解析 PDF 和图片"
+            label="用 MinerU 解析 PDF、Word、PPT 和图片"
           />
           <section className="mineru-section">
             <label className="mineru-section-title" htmlFor="mineru-url">
