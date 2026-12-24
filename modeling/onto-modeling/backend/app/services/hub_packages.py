@@ -454,7 +454,8 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             except (OSError, WorkspaceError):
                 return {**saved_receipt, 'local_record_pending': True}
             _record_local_release(manager, pid, saved_receipt, task, folder / 'package.zip')
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
+            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False),
+                                                delegated=delegated)
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
             return {**saved_receipt, 'hub_members': sharing}
@@ -565,7 +566,8 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                 except Exception:
                     logger.warning('Failed to enqueue AI change summary task for %s/%s',
                                    receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
+            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False),
+                                                delegated=delegated)
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
             return {**receipt, 'hub_members': sharing}
@@ -623,7 +625,8 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                                receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
         shutil.rmtree(folder / 'input', ignore_errors=True)
         archive.unlink(missing_ok=True)
-        sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
+        sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False),
+                                            delegated=delegated)
         return {**receipt, 'hub_members': sharing}
 
 

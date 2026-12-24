@@ -39,8 +39,8 @@ CONTRACT = {
     "session.reconnected": {"reason", "changes", "context_kept", "duration_ms"},
     # F3 补充：message.user 带命令名（contract-changes F3 第 1 条）
     "message.user": {"message_id", "text", "attachments", "references", "origin", "delivery", "command"},
-    "message.delta": {"message_id", "kind", "text"},
-    "message.assistant": {"message_id", "text_md", "anchors", "entry_links", "continued"},
+    "message.delta": {"message_id", "kind", "text", "turn_id"},
+    "message.assistant": {"message_id", "text_md", "anchors", "entry_links", "continued", "turn_id"},
     "notice": {"kind", "text", "version_label", "changeset_id", "align"},
     "day.marker": {"label"},
     "progress": {"group_id", "title", "desc", "state", "started_at", "duration_ms", "collapsed", "steps"},

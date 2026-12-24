@@ -17,13 +17,15 @@ import { useTick } from './RunLine.jsx';
 import { AnsweredQuestion, PermissionCard, QuestionCard, WithdrawnQuestion } from './questions.jsx';
 
 // 正文按内容记忆：流式片段到达时只重画在流的那一条，不重新解析前面的 Markdown
-const sameText = (a, b) => a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming && a.item.anchors === b.item.anchors;
+const sameText = (a, b) => a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming
+  && a.item.anchors === b.item.anchors && a.item.save_receipt === b.item.save_receipt;
 const AssistantText = memo(function AssistantText({ item }) {
   const actions = useActions();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(item.text_md.replace(/\[\[|\]\]/g, '').replace(/\[\^\d+\]/g, ''));
+      const receipt = item.save_receipt ? `\n\n平台最终保存结果：${item.save_receipt.text}。` : '';
+      await navigator.clipboard.writeText((item.text_md + receipt).replace(/\[\[|\]\]/g, '').replace(/\[\^\d+\]/g, ''));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -32,6 +34,11 @@ const AssistantText = memo(function AssistantText({ item }) {
   };
   return (
     <div className="wb-msg">
+      {item.save_receipt ? (
+        <div className="sm muted mb8" role="status">
+          平台最终保存结果：{item.save_receipt.text}。以下助手回复生成于平台收尾之前，保存状态以此回执为准；Hub 发布另行确认。
+        </div>
+      ) : null}
       <Md text={item.text_md} anchors={item.anchors} />
       {item.streaming ? <span className="wb-caret" /> : null}
       {!item.streaming ? (

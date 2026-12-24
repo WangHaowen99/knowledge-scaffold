@@ -372,6 +372,11 @@ export default function ReportsPage({ route }) {
       <div className="card-h" style={{ paddingBottom: 12 }}>
         <div>
           <h3 style={{ fontSize: 16 }}>{current.name}</h3>
+          {current.save_receipt ? (
+            <div className="xs muted mt4" role="status">
+              平台保存结果：{current.save_receipt.text}。报告正文描述检查结论，保存状态以平台回执为准；Hub 发布另行确认。
+            </div>
+          ) : null}
         </div>
         <span className="sp" />
         {actions}

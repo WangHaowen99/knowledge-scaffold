@@ -308,6 +308,9 @@ def detail(manager, project_id: str, report_id: str) -> dict:
     where, rel = locate(manager, project_id, report_id)
     text, _truncated = _read(where, rel)
     summary = summary_of(where, rel, manager, project_id)
+    from ..kernel.changesets import receipts
+
+    summary["save_receipt"] = receipts.for_file(manager.project_root(project_id), where, rel)
     if summary["type"] == "research":
         extras = research_view.report_extras(manager, project_id)
         checked = extras["verification"]

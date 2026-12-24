@@ -9,6 +9,7 @@ export function initialConversation() {
     order: [],
     items: {},
     unseenDeliveries: {}, // 插话气泡不在最近一页时，仍记录其去向，等历史回来再对上
+    saveReceipts: {}, // 宿主按轮次登记，历史分页时也能对齐助手正文
     session: { state: 'idle', since: null, turn_started_at: null, reason: null },
     queue: null,
     next: null, // 平台代存的下一条命令（运行中发的命令，这一轮结束后开始）
@@ -41,6 +42,19 @@ function patch(state, key, fn) {
   const cur = state.items[key];
   if (!cur) return state;
   return { ...state, items: { ...state.items, [key]: fn(cur) } };
+}
+
+function applySaveReceipt(state, card) {
+  if (!card.save_receipt || !card.turn_ids?.length) return state;
+  const saveReceipts = { ...state.saveReceipts };
+  card.turn_ids.forEach((id) => { saveReceipts[id] = card.save_receipt; });
+  const items = { ...state.items };
+  Object.entries(items).forEach(([key, item]) => {
+    if (item.kind === 'assistant' && card.turn_ids.includes(item.turn_id)) {
+      items[key] = { ...item, save_receipt: card.save_receipt };
+    }
+  });
+  return { ...state, saveReceipts, items };
 }
 
 // 子任务卡在本页上收到的逐步明细只留最近这么多步（后端每个子任务最多 200 步）
@@ -145,13 +159,17 @@ export function applyEvent(state, env) {
       if (cur && !cur.streaming) return state;
       return upsert({ ...state, thinking: '' }, key, {
         kind: 'assistant', ts: cur?.ts || ts, message_id: d.message_id,
+        turn_id: d.turn_id || cur?.turn_id,
         text_md: `${cur?.text_md || ''}${d.text || ''}`, anchors: cur?.anchors || [], streaming: true,
       });
     }
     case 'message.assistant': {
       const key = `asst:${d.message_id}`;
       const cur = state.items[key];
-      return upsert({ ...state, thinking: '' }, key, { ...at, ...d, ts: cur?.ts || ts, streaming: false, kind: 'assistant' });
+      return upsert({ ...state, thinking: '' }, key, {
+        ...at, ...d, ts: cur?.ts || ts, streaming: false, kind: 'assistant',
+        save_receipt: state.saveReceipts?.[d.turn_id],
+      });
     }
     case 'notice':
       return upsert(state, `notice:${seq ?? ts}:${d.text}`, { ...at, ...d, notice_kind: d.kind, kind: 'notice' });
@@ -194,6 +212,7 @@ export function applyEvent(state, env) {
 
     case 'card':
     case 'card.updated': {
+      if (d.card_type === 'round_changes') state = applySaveReceipt(state, d);
       // 插件草稿卡（F17）的 payload 没写 card_id：按这一轮的变更集算一张
       const key = `card:${d.card_id ?? (d.changeset_id ? `cs:${d.changeset_id}` : seq ?? ts)}`;
       // 一轮一张「这一轮改了什么」卡（F3）：升级前同一个变更集出过两张的，只留最新那张，旧的不再画、更新也不画
@@ -243,11 +262,17 @@ export function prependHistory(state, olderEvents) {
   const fresh = older.order.filter((k) => !Object.prototype.hasOwnProperty.call(state.items, k));
   const items = { ...state.items };
   const unseenDeliveries = { ...older.unseenDeliveries, ...state.unseenDeliveries };
+  const saveReceipts = { ...older.saveReceipts, ...state.saveReceipts };
   fresh.forEach((k) => {
     const item = older.items[k];
     const delivery = item.kind === 'user' && unseenDeliveries[item.message_id];
     items[k] = delivery ? { ...item, delivery_state: delivery } : item;
     if (delivery) delete unseenDeliveries[item.message_id];
+  });
+  Object.entries(items).forEach(([key, item]) => {
+    if (item.kind === 'assistant' && saveReceipts[item.turn_id]) {
+      items[key] = { ...item, save_receipt: saveReceipts[item.turn_id] };
+    }
   });
   const moved = new Set(older.order);
   return {
@@ -256,6 +281,7 @@ export function prependHistory(state, olderEvents) {
     order: [...older.order, ...state.order.filter((k) => !moved.has(k))],
     items,
     unseenDeliveries,
+    saveReceipts,
     prependedKeys: fresh,
     historyGen: (state.historyGen || 0) + 1,
   };

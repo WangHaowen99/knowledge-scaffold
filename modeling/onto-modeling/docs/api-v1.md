@@ -3265,6 +3265,7 @@ ADR-0098：端到端验证在发布后的独立评测里做，onto 不再收回�
 - 响应 `201`：`ReleaseRecord`，另带 `hub: {ontology_id, release_id, package_digest, committed_at}`；Hub 已提交而本地标签没写成时
   为 `{project_id, version, local_record_pending: true, hub}`，后台恢复。
   另带 `hub_members`（同 HB-11 的 `hub_sync`）：项目第一次发布时初始化共享授权的结果，`status=failed` 时页面提示去「知识包共享」重试，发布照常成功。
+  `status=awaiting_user` 表示缺少成员管理所需的登录用户授权，不能用发布委托代替；重试只处理 pending，MCP 查询返回最新共享状态。
   发布后不再回写评测优化的结果，`evaluation_writeback` 随评测优化删除（ADR-0101）。
 - 错误：
   - `gate_blocked`（`details.gates` 列出不通过的项；consumer 导入规则不通过时 `details.reason=package_structure_invalid`）；
@@ -3327,6 +3328,8 @@ ADR-0098。都要统一账号登录（`401 unauthenticated`），Hub 的错误�
 | HB-10 | `GET /api/v1/projects/{id}/hub/delete-preview` | 删除项目前看它的 Hub 包：`{published: false}` 或 `{published: true, ontology_id, name, state?}`（`state` 为 `deleting` / `deleted` 表示上次删到一半或远端已删）；发布状态不明确或关联不一致时 409（develop 的 `hub-delete-preview`） |
 | HB-11 | `GET`、`PUT /api/v1/projects/{id}/hub/sharing` | 知识包共享用户（develop 的成员共享，本分支在知识包这一层，ADR-0098）：响应 `{owner, users: string[], hub_sync: {initialized, pending: {用户名: grant\|revoke}, results: {用户名: {action, status: pending\|synced\|failed, error?}}, status: synced\|failed\|not_published}}`；PUT 请求 `{users: string[]}`（最多 200 个用户名），已发布时按差异排授权 / 撤权并立即同步，失败不回滚名单；删除处理中 409 |
 | HB-12 | `POST /api/v1/projects/{id}/hub/sharing/retry?username=` | 按用户重试授权 / 撤权（develop 的 `members/hub-retry`），不给 `username` 重试全部；响应同 HB-11 |
+
+HB-11 的整体 `status` 和逐用户 `results.status` 另支持 `awaiting_user`（待登录用户授权）。所有者和共享用户均可从页面单独重试；同步完成不重放发布请求。
 
 「导入已发布知识包」弹框使用登录身份访问 `/api/v1/hub/package-metadata/{package_id}/changes` 和指定版本详情（响应含 `summary_text`、`summary_source`、`summary_status`），失败的 AI 摘要可通过 `POST /api/v1/hub/package-metadata/{package_id}/changes/{release_id}/summary/retry` 重试，也可查看文件差异或下载固定版本。`POST /api/v1/hub/query-credentials` 按 `ttl_days` 申请凭证，可选 1、7、30 或 `null`（无限期），默认 1 天。`GET` 同一路径列出本账号的有效凭证，`DELETE /api/v1/hub/query-credentials/{id}` 销毁凭证。每个账号同时最多持有 3 枚有效凭证，超出上限返回 `409 query_credential_exists`。
 
@@ -4690,8 +4693,8 @@ AuditEntry = {at, actor, action, description}
 | 编号 | type | 持久 | 载荷 | 用在哪 |
 |---|---|---|---|---|
 | EC-10 | `message.user` | 是 | `{message_id, text, attachments: AttachmentRef[], references: (EntryRef\|ArtifactRef\|{kind: "anchor", anchor})[], origin: {kind: "page"\|"inbox"\|"studio"\|"report", page, label, task_id}\|null, delivery: "immediate"\|"steer"\|"deferred"\|"queued"}` | 用户气泡；带 `origin` 时显示「来自「场景模拟」页」（第 19 项）；`steer` 是运行中的插话，送达状态看 EC-15 |
-| EC-11 | `message.delta` | 否 | `{message_id, kind: "text"\|"thinking", text}` | 流式输出 |
-| EC-12 | `message.assistant` | 是 | `{message_id, text_md, anchors: [{n: int, anchor}], entry_links: EntryRef[], continued: bool}` | 助手正文。正文里 `[[名称]]` 渲染成去 Studio 的链接，出处角标按 `anchors` 编号悬停看原文。`continued=true` 表示与上一条连续，不重复署名 |
+| EC-11 | `message.delta` | 否 | `{message_id, kind: "text"\|"thinking", text, turn_id: string\|null}` | 流式输出 |
+| EC-12 | `message.assistant` | 是 | `{message_id, text_md, anchors: [{n: int, anchor}], entry_links: EntryRef[], continued: bool, turn_id: string\|null}` | 助手正文。正文里 `[[名称]]` 渲染成去 Studio 的链接，出处角标按 `anchors` 编号悬停看原文。`continued=true` 表示与上一条连续，不重复署名；`turn_id` 关联宿主保存回执，旧记录为 null |
 | EC-13 | `notice` | 是 | `{kind: "merged"\|"discarded"\|"decided"\|"info"\|"warning", text, version_label: string\|null, changeset_id: string\|null, align: "center"\|"left"}` | 系统提示行，如「分段「订单与配送时限」已确认生效 · 版本 v0.12」「步骤 2 选了 A：…」 |
 | EC-14 | `day.marker` | 是 | `{label: string}` | 日期分隔（「今天」） |
 | EC-15 | `message.delivery` | 是 | `{message_id, state: "pending"\|"seen"\|"new_turn"\|"returned", at, waiting_on: {kind: "subagent", title, since}\|null}` | 运行中插话（`delivery="steer"`）送到哪了（F7）：等助手看到 → 已看到 / 这一轮结束后作为下一轮开始 / 打断时撤回。主助手在等子任务时 `waiting_on` 写等哪个，子任务开始、结束时再发一次。历史里每条消息只留最后一个状态 |
@@ -4708,6 +4711,8 @@ AuditEntry = {at, actor, action, description}
 
 内部步骤由执行记录的阶段（㊶）和子代理事件归并成业务话的 `progress`。工具调用原文不进用户可见的事件。
 一轮里的工作过程按时间分段：助手每说一句话（`message.assistant`），之前做完的步骤收成一组（`state=done`、`collapsed=true`），之后的步骤另起一组（`group_id` 带段号），组和正文按发生的先后排列。助手的话一律发 `message.assistant`，不收进组里。派出子任务（Task）不在组里占一步：子任务的 `subagent.updated` 在时间线上单独成卡，排在派出它的那句话后面，派出之后的步骤另起一组。
+
+宿主收尾后，`round_changes` 卡携带 `turn_ids` 与 `save_receipt: {state, changeset_id, commit, version_label, text}`，前端按轮次将最终保存结果附在助手回复旁，历史分页与撤回更新遵循同一规则。报告详情也返回 `save_receipt`，按当前报告文件的 Git 版本核实；未保存或无法确认时不借用最新项目版本。回执只描述项目保存，不代表 Hub 发布或质量验收通过。
 
 #### 确认、决策、问题
 
