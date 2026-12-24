@@ -19,14 +19,17 @@ import { AnsweredQuestion, PermissionCard, QuestionCard, WithdrawnQuestion } fro
 
 // 正文按内容记忆：流式片段到达时只重画在流的那一条，不重新解析前面的 Markdown
 const sameText = (a, b) => a.nextStep?.label === b.nextStep?.label && a.nextStep?.detail === b.nextStep?.detail
-  && a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming && a.item.anchors === b.item.anchors;
+  && a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming
+  && a.item.anchors === b.item.anchors && a.item.save_receipt === b.item.save_receipt;
 const AssistantText = memo(function AssistantText({ item, nextStep }) {
   const [copied, setCopied] = useState(false);
   const prompt = simulationPrompt(item.text_md);
   const copy = async () => {
     try {
       const body = item.text_md.replace(/\[\[|\]\]/g, '').replace(/\[\^\d+\]/g, '');
-      await navigator.clipboard.writeText(nextStep ? `${body}\n\n下一步 · ${nextStep.label}。${nextStep.detail}` : body);
+      const receipt = item.save_receipt ? `\n\n平台最终保存结果：${item.save_receipt.text}。` : '';
+      const guidance = nextStep ? `\n\n下一步 · ${nextStep.label}。${nextStep.detail}` : '';
+      await navigator.clipboard.writeText(body + receipt + guidance);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -35,6 +38,11 @@ const AssistantText = memo(function AssistantText({ item, nextStep }) {
   };
   return (
     <div className="wb-msg">
+      {item.save_receipt ? (
+        <div className="sm muted mb8" role="status">
+          平台最终保存结果：{item.save_receipt.text}。以下助手回复生成于平台收尾之前，保存状态以此回执为准；Hub 发布另行确认。
+        </div>
+      ) : null}
       <Md text={prompt?.body ?? item.text_md} anchors={item.anchors} />
       {prompt?.dependencies && (
         <details className="wb-simulation-data">

@@ -206,9 +206,15 @@ def _pin(pid, receipt, linked):
         package_evaluations.pin_release(pid, linked)
 
 
-def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None, *,
+           expected_input_digest=None):
     # Serialize publication input capture with beginning a dependency update.
     with manager._project_lock(pid):
+        if expected_input_digest is not None:
+            # 首次确认须仍对应主线内容；冻结后恢复任务则使用持久化快照和回执。
+            _, current_digest = transport.source_state(manager, pid, allow_unbound, binding, graph)
+            if current_digest != expected_input_digest:
+                raise WorkspaceError('建模内容发生变化，请重新预览发布', 409, 'publish_preview_stale')
         return _freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
 
 
@@ -514,7 +520,11 @@ def publish_content(manager, pid, source_root, request_id, token, subject, allow
             except (OSError, WorkspaceError):
                 return {**saved_receipt, 'local_record_pending': True}
             _record_local_release(manager, pid, saved_receipt, task, folder / 'package.zip')
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False)) if kind == 'release' else None
+            sharing = None
+            if kind == 'release':
+                sharing = hub_members.after_publish(
+                    manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+                )
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
             extra = {'static_checks': task['static_checks']} if task and task.get('static_checks') else {}
@@ -538,7 +548,10 @@ def publish_content(manager, pid, source_root, request_id, token, subject, allow
             if kind == 'release' and _use_git_freeze and not rule_check_override_reason:
                 publish_stages.ensure(manager, pid)
             if _use_git_freeze:
-                value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, commit or None)
+                value, input_digest = freeze(
+                    manager, pid, folder, allow_unbound, binding, graph, commit or None,
+                    expected_input_digest=expected_input_digest,
+                )
             else:
                 value, input_digest = _freeze_directory(
                     manager, pid, source_root, folder, allow_unbound, binding, graph, commit=commit,
@@ -643,7 +656,11 @@ def publish_content(manager, pid, source_root, request_id, token, subject, allow
                 except Exception:
                     logger.warning('Failed to enqueue AI change summary task for %s/%s',
                                    receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False)) if kind == 'release' else None
+            sharing = None
+            if kind == 'release':
+                sharing = hub_members.after_publish(
+                    manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+                )
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
             extra = {'static_checks': task['static_checks']} if task.get('static_checks') else {}
@@ -706,7 +723,11 @@ def publish_content(manager, pid, source_root, request_id, token, subject, allow
                                receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
         shutil.rmtree(folder / 'input', ignore_errors=True)
         archive.unlink(missing_ok=True)
-        sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False)) if kind == 'release' else None
+        sharing = None
+        if kind == 'release':
+            sharing = hub_members.after_publish(
+                manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+            )
         extra = {'static_checks': task['static_checks']} if task.get('static_checks') else {}
         if sharing is not None or kind == 'release':
             extra['hub_members'] = sharing

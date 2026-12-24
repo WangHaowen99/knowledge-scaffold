@@ -202,8 +202,14 @@ def changeset_hint(project_root: Path) -> str:
 
     main = worktree.main_root(Path(project_root))
     record = store.current(main) if main is not None else None
-    if not record or record.get("state") != "conflict":
+    if main is None:
         return ""
+    if not record or record.get("state") != "conflict":
+        if not worktree.is_copy(Path(project_root)):
+            return ""
+        return ("你的回复先于宿主收尾保存。报告、索引等文件的修改也会形成项目版本；检查不通过不等于未提交。"
+                "正文与报告只描述检查结论和修改内容，不预判本轮已提交或未提交、不写死版本号。"
+                "最终保存状态由平台回执展示；项目版本保存与 Hub 发布分别以各自回执为准。")
     return ("本轮修改存在合入冲突，尚未对用户生效。你读取的助手副本可能已经保存决定，界面提示仍按主线结果显示。"
             "不要把副本中的已保存说成已生效、已清除待处理；说明需要先在待处理中解决冲突，不要覆盖用户修改。")
 

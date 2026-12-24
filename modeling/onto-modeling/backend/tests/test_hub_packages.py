@@ -169,9 +169,42 @@ def test_delegated_retry_returns_saved_receipt_after_local_association_advanced(
         expected_input_digest=hub_packages.transport.load(
             hub_packages.directory(pid, 'scope_a') / 'requests/request_demo/task.json')['payload']['input_digest'],
         expected_base=(None, None))
-    assert restored == result
+    # The immutable publication receipt stays identical; sharing has its own retry state.
+    assert {k: v for k, v in restored.items() if k != 'hub_members'} == {
+        k: v for k, v in result.items() if k != 'hub_members'}
+    assert restored['hub_members']['status'] == 'awaiting_user'
     assert store.packages('actor_a')['total'] == 1
     assert hub_packages.association(pid, 'scope_a')['release_id'] == result['release_id']
+
+
+def test_mcp_first_publish_owner_access_and_retry_use_real_hub_store(setup, monkeypatch):
+    from app.services import hub_members
+
+    manager, pid, store, captured, actual = setup
+    monkeypatch.setattr(auth, 'ISSUER', 'https://example.com')
+    delegation = {'token_id': 'synthetic_delegation', 'issuer': auth.ISSUER, 'sub': 'operator_a'}
+    actor = Identity('actor_a', 'modeling', auth.ISSUER, 'operator_a',
+                     hub_packages.delegation_id(delegation['token_id']), hub_packages.ontology_id(pid))
+    checks = []
+
+    def delegated_call(method, path, token_id, ontology, issuer, sub, **kwargs):
+        if path.startswith('/api/package-delegations/'):
+            checks.append(path)
+            assert method == 'GET'
+            return store.delegation(actor.delegation_id, actor)
+        assert 'authorized-users' not in path  # Publication authority never manages membership.
+        return actual(method, path, actor.subject, **kwargs)
+
+    monkeypatch.setattr(hub_packages, 'delegated_call', delegated_call)
+    receipt = hub_packages.publish(manager, pid, 'request_demo', '', 'scope_a', delegated=delegation)
+    assert receipt['status'] == 'committed' and receipt['hub_members']['status'] == 'synced'
+    assert store.owned(receipt['ontology_id'], actor.subject)
+    assert len(checks) == 1
+    calls_before = len(captured)
+    assert hub_packages.publish(manager, pid, 'request_demo', '', 'scope_a', delegated=delegation) == receipt
+    assert len(captured) == calls_before and len(checks) == 1
+    assert store.listing(receipt['ontology_id'], actor.subject)['total'] == 1
+    assert hub_members.status(pid)['pending'] == {}
 
 
 def test_saved_receipt_rejects_reused_request_id_for_changed_publish_intent(setup):

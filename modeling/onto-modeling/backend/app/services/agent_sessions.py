@@ -2490,6 +2490,7 @@ class SessionManager:
                         "to": head,
                         "card_id": f"rc-{uuid.uuid4().hex[:10]}",
                         "version_label": version_label,
+                        "turn_ids": [session.turn.turn_id] if getattr(session, "turn", None) is not None else [],
                     }
                 )
                 # 改到的插件产物各出一张卡（按包的 card 声明，ADR-0055；登记在 app/wiring.py）
@@ -2506,7 +2507,8 @@ class SessionManager:
         except Exception:
             pass  # 变更卡是增强信息，失败不影响会话
 
-    async def _observe_changeset(self, session: Session, *, running: bool = False, force: bool = False) -> None:
+    async def _observe_changeset(self, session: Session, *, running: bool = False, force: bool = False,
+                                 turn_id: str | None = None) -> None:
         """看一眼副本里的改动（跑的过程中节流，只更新写入范围）；一轮结束时合入成一个版本、出卡（F3）。
 
         force：这一轮出错、被硬杀（引擎已不在，没有别的轮次在跑），不看引擎里还排着几条。"""
@@ -2515,6 +2517,7 @@ class SessionManager:
         from .session_host import exec_records
 
         start_tree = session.round_base_tree
+        turn_id = turn_id or (session.turn.turn_id if session.turn is not None else None)
         try:
             record_exec = exec_records.get(session.project_id, session.exec_id) if session.exec_id else None
             head = await asyncio.to_thread(_git_head, session.cwd)
@@ -2528,6 +2531,14 @@ class SessionManager:
                 conversation_id=session.conversation_id, exec_record=record_exec, checks=False,
                 throttle=running,
             )
+            if record and turn_id:
+                turn_ids = list(record.get("turn_ids") or [])
+                if turn_id not in turn_ids:
+                    turn_ids.append(turn_id)
+                    record = await asyncio.to_thread(
+                        changesets.store.update, deps.workspaces.project_root(session.project_id),
+                        record["id"], turn_ids=turn_ids,
+                    ) or record
             if not running:
                 session.round_base_commit = head
                 session.round_base_tree = (record or {}).get("tree") or ""
@@ -2546,7 +2557,8 @@ class SessionManager:
                 # 插件对话（ADR-0087）：不出通用的「这一轮」卡和产物卡，改到草稿时出一张草稿卡
                 await self._post_plugin_card(session, record, start_tree)
                 return
-            if record.get("cards") and record.get("card_tree") == record.get("tree"):
+            if (record.get("cards") and record.get("card_tree") == record.get("tree")
+                    and record.get("card_turn_ids") == record.get("turn_ids")):
                 return  # 冲突没解决、这一轮又没改东西：卡片不动
             await self._post_round_card(session, record)
             # 改到的插件产物各出一张卡（按包的 card 声明，ADR-0055；登记在 app/wiring.py）：
@@ -2580,7 +2592,7 @@ class SessionManager:
                                           {**record, "conversation_id": record.get("conversation_id")
                                            or session.conversation_id}, new_card=True)
         await asyncio.to_thread(changesets.store.update, deps.workspaces.project_root(session.project_id),
-                                record["id"], card_tree=record.get("tree"))
+                                record["id"], card_tree=record.get("tree"), card_turn_ids=record.get("turn_ids"))
         for conversation_id, item in records:
             if conversation_id == session.conversation_id:
                 session.broadcast(item)
@@ -2600,7 +2612,7 @@ class SessionManager:
         except Exception:  # noqa: BLE001 - 合不进去的留在变更集里（下一次再试），不挡这一轮
             _log.warning("项目 %s 上一轮遗留的修改没合入", session.project_id, exc_info=True)
 
-    def _settle_after_failure(self, session: Session) -> None:
+    def _settle_after_failure(self, session: Session, *, turn_id: str | None = None) -> None:
         """这一轮出错、被硬杀：副本里已有的修改照样合入成一个版本（F3）。"""
         if session.cwd is None or session.run_id:
             return
@@ -2610,7 +2622,8 @@ class SessionManager:
             return
 
         if worktree.is_copy(session.cwd):
-            self._spawn(self._observe_changeset(session, force=True))
+            turn_id = turn_id or (session.turn.turn_id if session.turn is not None else None)
+            self._spawn(self._observe_changeset(session, force=True, turn_id=turn_id))
 
     @staticmethod
     def _mark_failed_repair(session: Session) -> bool:
@@ -2837,7 +2850,6 @@ class SessionManager:
             turn.finish("interrupted" if session.interrupting else "failed" if failed else "done")
             session.broadcast(turn.progress_record())
         session.broadcast({**event, "turn_id": turn.turn_id if turn is not None else f"t-{uuid.uuid4().hex[:10]}"})
-        session.turn = None
         telemetry.record_turn(session.project_id, event, engine_name)
         session.turns_in_flight = max(0, session.turns_in_flight - 1)
         session.open_subagents.clear()
@@ -2846,6 +2858,7 @@ class SessionManager:
             can_settle = await asyncio.to_thread(self._mark_failed_repair, session)
         if can_settle:
             await self._emit_workspace_changes(session)
+        session.turn = None
         session.retries = 0 if not failed else session.retries
         stopping = session.interrupting or session.interrupt_requested
         message_ids = event.get("message_ids")
@@ -2980,6 +2993,7 @@ class SessionManager:
     def _turn_failed(self, session: Session, error_id: str, message: str, reason: str | None = None) -> None:
         """这一轮出错（引擎异常结束、连不上）：工作过程收成出错，执行记为中断并放续跑卡，出错卡带错误编号。"""
         session.last_error_reason = reason
+        turn_id = session.turn.turn_id if session.turn is not None else None
         if session.turn is not None and session.turn.steps:
             session.turn.finish("failed")
             session.broadcast(session.turn.progress_record())
@@ -2987,7 +3001,7 @@ class SessionManager:
         session.open_subagents.clear()
         message = _with_followup_notice(message, len(self._return_steers(session, None)))
         self._pause_next(session.project_id, session.conversation_id)
-        self._settle_after_failure(session)
+        self._settle_after_failure(session, turn_id=turn_id)
         if _is_plugin(session):
             self._spawn(asyncio.to_thread(_restore_claude, session.project_id, lambda: _settled(session)))
         record, card = turns.interrupt_exec(session, "engine_exit", card=not session.run_id)

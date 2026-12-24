@@ -259,7 +259,9 @@ def test_conflicting_reconciliation_distinguishes_saved_draft_from_visible_resul
     assert "对照结果尚未生效" in notices[0]["payload"]["text"]
     assert json.loads(main_report.read_text())["counts"]["pending"] == 1
     store.update(root, record["id"], state="merged")
-    assert not injection.reconciliation_conflict(copy) and injection.changeset_hint(copy) == ""
+    assert not injection.reconciliation_conflict(copy)
+    assert "最终保存状态由平台回执展示" in injection.changeset_hint(copy)
+    assert "尚未对用户生效" not in injection.changeset_hint(copy)
     assert turns.end_turn(session, failed=False) == []
 
 
