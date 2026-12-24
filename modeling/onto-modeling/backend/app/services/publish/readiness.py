@@ -19,7 +19,6 @@ LEFTOVER_PATH = "reports/publish-check.md"
 ROUNDS = 2
 VALIDATE_NODE = "core.validate"
 PROMPT_LIMIT = 20
-LEFTOVER_LIMIT = 100
 
 _log = logging.getLogger(__name__)
 
@@ -51,6 +50,47 @@ def mainline_findings(manager, project_id: str) -> list[dict] | None:
         return findings_at(manager, project_id, commit)
     except Exception:  # noqa: BLE001 - 检查跑不起来不挡建模，记一笔
         _log.warning("项目 %s 的发布就绪检查没跑起来", project_id, exc_info=True)
+        return None
+
+
+def after_repair(manager, project_id: str, commit: str) -> str | None:
+    """发布检查已通过。仅复查脚本和求解变更，文档改动交给一次增量校验。"""
+    from ...kernel.changesets import gates, store, worktree
+    from ..flow import model, state
+
+    root = manager.project_root(project_id)
+    with manager._project_lock(project_id):
+        if not commit or worktree.rev(root) != commit:
+            return None
+        if store.current(root) or worktree.dirty(root):
+            return None
+        flow = model.load_for(root)
+        node = next((item for item in flow["nodes"] if item["id"] == VALIDATE_NODE), None)
+        record = state.load(root)["nodes"].get(VALIDATE_NODE)
+        if not node or not record:
+            return None
+        if record.get("needs_review") or not record.get("rev"):
+            return None
+        if record.get("sig") != state.done_signature(flow, node):
+            return None
+        hits = model.flow_state(root).node_hits(flow, root)
+        status = state.compute(root, flow, hits, persist=False).get(VALIDATE_NODE) or {}
+        if status.get("state") != "stale" or status["flags"].get("needs_review") or state.redefined(root, node, record):
+            return None
+        changed = set(status.get("changed") or [])
+        if changed and changed <= {"script", "solver"}:
+            issues = gates.run(root, worktree.tree_of(root, commit))
+            if not any(item.get("severity") == "错误" for item in issues):
+                state.confirm(root, flow, [VALIDATE_NODE], rev=commit)
+            return None
+        # 脚本和求解已经过发布检查，混合修改仍按文档的变化确定复查范围。
+        kinds = ["object", "operation", "metric", "rule"]
+        if node.get("refresh_scope") != "changed_entries" or state.refresh_entry(node) != "/ontology-validate":
+            return None
+        if changed & set(kinds):
+            scope = state.changed_entries(root, record, kinds)
+            if scope:
+                return f"/ontology-validate {' '.join(scope['names'])} --since {scope['since'][:12]}"
         return None
 
 
@@ -114,9 +154,7 @@ def fix_prompt(findings: list[dict]) -> str:
 
 
 def leftover_text(findings: list[dict]) -> str:
-    rows = [f"- [ ] ❌ [发布检查] {_line(item)}" for item in findings[:LEFTOVER_LIMIT]]
-    if len(findings) > LEFTOVER_LIMIT:
-        rows.append(f"- [ ] ❌ [发布检查] 另有 {len(findings) - LEFTOVER_LIMIT} 个问题，修掉上面的后重新校验会列出")
+    rows = [f"- [ ] ❌ [发布检查] {_line(item)}" for item in findings]
     return "# 发布检查\n\n校验之后按发布规则检查，下面的问题修过还在，会挡住发布。修好后重新校验，这份清单由平台更新。\n\n" \
         + "\n".join(rows) + "\n"
 

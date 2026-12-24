@@ -13,17 +13,20 @@ import {
 } from './parts.jsx';
 import { SubagentCard } from './subagent.jsx';
 import { deliveryNote } from './composerModel.js';
+import { simulationPrompt } from './simulationModel.js';
 import { useTick } from './RunLine.jsx';
 import { AnsweredQuestion, PermissionCard, QuestionCard, WithdrawnQuestion } from './questions.jsx';
 
 // 正文按内容记忆：流式片段到达时只重画在流的那一条，不重新解析前面的 Markdown
-const sameText = (a, b) => a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming && a.item.anchors === b.item.anchors;
-const AssistantText = memo(function AssistantText({ item }) {
-  const actions = useActions();
+const sameText = (a, b) => a.nextStep?.label === b.nextStep?.label && a.nextStep?.detail === b.nextStep?.detail
+  && a.item.text_md === b.item.text_md && a.item.streaming === b.item.streaming && a.item.anchors === b.item.anchors;
+const AssistantText = memo(function AssistantText({ item, nextStep }) {
   const [copied, setCopied] = useState(false);
+  const prompt = simulationPrompt(item.text_md);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(item.text_md.replace(/\[\[|\]\]/g, '').replace(/\[\^\d+\]/g, ''));
+      const body = item.text_md.replace(/\[\[|\]\]/g, '').replace(/\[\^\d+\]/g, '');
+      await navigator.clipboard.writeText(nextStep ? `${body}\n\n下一步 · ${nextStep.label}。${nextStep.detail}` : body);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -32,7 +35,17 @@ const AssistantText = memo(function AssistantText({ item }) {
   };
   return (
     <div className="wb-msg">
-      <Md text={item.text_md} anchors={item.anchors} />
+      <Md text={prompt?.body ?? item.text_md} anchors={item.anchors} />
+      {prompt?.dependencies && (
+        <details className="wb-simulation-data">
+          <summary>查看数据依赖</summary>
+          <Md text={prompt.dependencies} anchors={item.anchors} />
+        </details>
+      )}
+      {nextStep && <div className="wb-next-step">
+        <strong>下一步 · {nextStep.label}</strong>
+        {nextStep.detail && <span>{nextStep.detail}</span>}
+      </div>}
       {item.streaming ? <span className="wb-caret" /> : null}
       {!item.streaming ? (
         <div className="g2-acts wb-msg-acts">
@@ -43,8 +56,9 @@ const AssistantText = memo(function AssistantText({ item }) {
   );
 }, sameText);
 
-function ProgressItem({ item }) {
-  return item.title ? <WxProc group={item} /> : <TimelineGroup group={item} />;
+function ProgressItem({ item, simulation }) {
+  const waiting = simulation && item.key === simulation.progressKey ? simulation.status : null;
+  return item.title ? <WxProc group={item} waiting={waiting} /> : <TimelineGroup group={item} />;
 }
 
 // 气泡下面的送达说明：运行中插的话等了多久、在等什么；等久了给「打断并发送」
@@ -81,8 +95,8 @@ function UserMessage({ item, enter }) {
 
 export function AssistantItem({ it, ctx }) {
   switch (it.kind) {
-    case 'assistant': return <AssistantText item={it} />;
-    case 'progress': return <ProgressItem item={it} />;
+    case 'assistant': return <AssistantText item={it} nextStep={it.key === ctx.nextStep?.key ? ctx.nextStep : null} />;
+    case 'progress': return <ProgressItem item={it} simulation={ctx.simulation} />;
     case 'card': return <CardItem card={it.card} scope={ctx.scope} cardKey={it.key} />;
     case 'permission': return <div data-qid={it.request_id}><PermissionCard item={it} /></div>;
     case 'error': return <ErrorItem item={it} />;
@@ -153,10 +167,11 @@ const NOTICE_ICON = { plugin_installed: 'puzzle' };
 
 // 在做什么、停止按钮在输入框那里（RunLine、Composer），时间线末尾不再放「思考中」和打断。
 // lead：放在时间线最前面（开头的日期之后）的一块，如插件对话的「已切到插件开发」
-export function Timeline({ state, scope, lead }) {
+export function Timeline({ state, scope, lead, nextStep, simulation }) {
   const blocks = timelineBlocks(state);
   const fresh = useFreshKeys(state);
   const running = ['running', 'connecting'].includes(state.session.state);
+  const ctx = { running, scope, nextStep, simulation };
   const lastOpenQ = [...blocks].reverse().find((b) => b.type === 'question');
   const rendered = blocks.map((b) => {
     const enter = (cls) => (fresh(b.key) ? cls : undefined);
@@ -174,11 +189,11 @@ export function Timeline({ state, scope, lead }) {
           <MA key={b.key} time={hhmm(b.ts)} className={blockFresh ? 'mo-up' : undefined}>
             {b.items.map((it, i) => (fresh(it.key) && (i > 0 || !blockFresh) ? (
               <div key={it.key} className={cx('mo-in', POP_KINDS.has(it.kind) ? 'mo-pop' : 'mo-up')}>
-                <AssistantItem it={it} ctx={{ running, scope }} />
+                <AssistantItem it={it} ctx={ctx} />
               </div>
             ) : (
               <Fragment key={it.key}>
-                <AssistantItem it={it} ctx={{ running, scope }} />
+                <AssistantItem it={it} ctx={ctx} />
               </Fragment>
             )))}
           </MA>

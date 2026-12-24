@@ -85,7 +85,10 @@ test('页面命令：只发 S-20，文字就是对话里那句', () => {
   assert.deepEqual(refreshCommand([row('s-03', 'stale')]).command, '/ontology-trace-batch');
   assert.deepEqual(refreshCommand([row('s-03', 'stale')]).args, { keys: ['s-03'] });
   assert.equal(refreshCommand([row('s-03', 'stale')]).label, '补齐过期场景');
-  assert.deepEqual(walkCommand({ key: 's-21', title: '门店申请严于标准，按门店执行' }), { command: '/ontology-trace-interactive', args: { scenario: 's-21' }, text: '交互模拟「门店申请严于标准，按门店执行」', label: '交互模拟' });
+  assert.deepEqual(walkCommand({ key: 's-21', title: '合成场景' }), {
+    command: '/ontology-trace-interactive', args: { scenario: 's-21' }, text: '交互模拟「合成场景」', label: '交互模拟',
+    hint: '确认或修改「合成场景」的模拟条件，无需手填测试数据',
+  });
   assert.equal(mockCommand().text, '按场景补生成示例数据');
   const rows = [row('a', 'pass'), row('b', 'fail')];
   assert.equal(walkTarget(rows, 'a').key, 'a');

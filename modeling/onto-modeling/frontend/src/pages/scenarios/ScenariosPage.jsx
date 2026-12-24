@@ -136,11 +136,12 @@ function Scenarios({ route }) {
       <PageHead
         eyebrow={<PluginEyebrow pack="trace" label="场景模拟" />}
         title="场景模拟"
+        desc="用「交互模拟」验证一种业务情况。在对话中确认或调整模拟条件，助手会准备测试数据并核对结果。"
         actions={(
           <>
             <ExtraActions page="scenarios" tasks={tasks} />
             <SendButton tasks={tasks} {...refresh} icon="refresh" kind="soft" disabled={!stale.length}>补齐过期场景 {stale.length}</SendButton>
-            <SendButton tasks={tasks} command={headWalk?.command} args={headWalk?.args} text={headWalk?.text} label={headWalk?.label} icon="hand" disabled={!headWalk}>交互模拟</SendButton>
+            <SendButton tasks={tasks} {...headWalk} icon="hand" disabled={!headWalk}>交互模拟</SendButton>
             <SendButton tasks={tasks} {...batch} kind="primary" icon="play" disabled={!all.length}>场景模拟</SendButton>
           </>
         )}
@@ -255,7 +256,7 @@ function Row({ row, type, bySlice, lock, tasks, on, hit, onOpen }) {
       <td><span className="muted sm num">{lastRun(f.last_run_at)}</span></td>
       <td>{st === 'fail' ? <span data-pop={failHint(row)}><St k="fail" sm /></span> : <St k={st} sm />}</td>
       <td onClick={(e) => e.stopPropagation()}>
-        <SendButton tasks={tasks} command={walk.command} args={walk.args} text={walk.text} label={walk.label} size="xs" kind="ghost" icon="play" />
+        <SendButton tasks={tasks} {...walk} size="xs" kind="ghost" icon="play" />
       </td>
     </tr>
   );

@@ -1,10 +1,79 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden, suggestionsChanged,
+  barItems, needsRefetch, pickSuggestions, replyNextStep, staleSuggestions, suggestionBarHidden, suggestionsChanged, suggestionsForReply,
 } from '../src/pages/workbench/suggestionModel.js';
 
 const sug = (mode, rev, primary = null) => ({ mode, primary, secondary: [], all_commands: true, note: null, rev });
+
+test('回答末尾跟随当前主建议，变更卡不影响定位，未完成的轮次不显示', () => {
+  const validate = { id: 'refresh:core.validate', label: '校验', action: { type: 'send', command: '/ontology-validate' } };
+  const current = { ...sug('normal', 5, validate), note: '求解契约有变化' };
+  const state = { session: { state: 'idle' }, order: ['old', 'user', 'reply', 'changes'], items: {
+    old: { kind: 'assistant', text_md: '上一轮' }, user: { kind: 'user' },
+    reply: { kind: 'assistant', text_md: '已完成修改' }, changes: { kind: 'card' },
+  } };
+  const trace = [{ id: 'trace.trace', state: 'stale' }];
+  assert.deepEqual(replyNextStep(state, current, trace), {
+    key: 'reply', label: '校验', detail: '求解契约有变化，请先重新校验，通过后再进行场景模拟。',
+  });
+  assert.equal(replyNextStep(state, current, []).detail, '求解契约有变化。');
+  assert.equal(replyNextStep(state, sug('interrupted', 7, validate)), null);
+  assert.equal(replyNextStep({ ...state, session: { state: 'running' } }, current), null);
+  state.items.reply.streaming = true;
+  assert.equal(replyNextStep(state, current), null);
+  state.order = ['old', 'user'];
+  assert.equal(replyNextStep(state, current), null);
+});
+
+test('合成问题卡超时后仍需用户选择，两处都引导回复，失效卡和后续命令不再作为主操作', () => {
+  const validate = { label: '校验', action: { type: 'send', command: '/ontology-validate' } };
+  const current = { ...sug('normal', 5, validate), note: '对象有变化', secondary: [{ label: '场景模拟' }] };
+  const state = { session: { state: 'idle' }, order: ['user', 'card', 'ask', 'changes'], items: {
+    user: { kind: 'user' }, card: { kind: 'question', state: 'withdrawn', withdrawn_reason: '等待回答超时' },
+    ask: { kind: 'assistant', text_md: '有两种处理方式。\n\n你告诉我选哪个方向，我就继续修改并重新检查。' },
+    changes: { kind: 'card' },
+  } };
+  const next = replyNextStep(state, current, [{ id: 'trace.trace', state: 'stale' }]);
+  assert.equal(next.key, 'ask');
+  assert.equal(next.label, '回答问题');
+  assert.match(next.detail, /超时.*输入框/);
+  const bar = barItems(suggestionsForReply(current, next));
+  assert.deepEqual(bar.items.map((entry) => entry.label), ['回答问题']);
+  assert.deepEqual(bar.items[0].action, { type: 'focus_reply' });
+  assert.equal(bar.note, null);
+  state.order.push('answer');
+  state.items.answer = { kind: 'user', text: '选第一种' };
+  assert.equal(replyNextStep(state, current), null);
+  state.order.push('done');
+  state.items.done = { kind: 'assistant', text_md: '已经按第一种方式处理。' };
+  const after = replyNextStep(state, current);
+  assert.equal(after.label, '校验');
+  assert.equal(suggestionsForReply(current, after), current);
+});
+
+test('明确等答复才优先提示回答，普通追问、旧问题、示例、失败和有效决策卡保留原有引导', () => {
+  const current = sug('normal', 8, { label: '校验', action: { type: 'send', command: '/ontology-validate' } });
+  const state = { session: { state: 'idle' }, order: ['last'], items: { last: { kind: 'assistant' } } };
+  for (const text of ['请确认采用哪种方式，我再开始更新。', '等你回复后再继续处理。',
+    '请先确认是否沿用原来的处理方式？', '请明确选第一种还是第二种。', '等待你的选择后再继续。']) {
+    state.items.last.text_md = text;
+    assert.equal(replyNextStep(state, current).action.type, 'focus_reply');
+  }
+  assert.equal(replyNextStep(state, sug('normal', 10)).label, '回答问题');
+  for (const text of ['已完成。如果需要，我也可以继续整理。', '是否需要我再生成一张表？',
+    '已完成。\n\n> 请确认选哪个，我再继续。', '已完成。\n\n```\n请确认选哪个，我再继续。\n```']) {
+    state.items.last.text_md = text;
+    assert.equal(replyNextStep(state, current).label, '校验');
+  }
+  state.items.last.text_md = '请确认采用哪种方式，我再继续。';
+  for (const mode of ['waiting_decision', 'interrupted', 'failed', 'autobuild_controls']) {
+    const special = { ...current, mode };
+    assert.equal(replyNextStep(state, special), null);
+    assert.equal(suggestionsForReply(special, null), special);
+  }
+  assert.equal(suggestionBarHidden(current, 'waiting_user'), true);
+});
 
 test('自主构建结束、确认、清空复核后即使流程节点未变也会重新获取建议', () => {
   assert.equal(suggestionsChanged({ type: 'autobuild.finished' }), true);

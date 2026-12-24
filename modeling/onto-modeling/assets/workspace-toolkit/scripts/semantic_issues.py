@@ -19,12 +19,13 @@
     add --dir D --part P [--check C]    从 stdin 读一条 JSON、JSON 数组或 JSON Lines，校验后追加
     done --dir D --part P [--check C]   标一项做完（没有问题也要标）；PART=all 不带 --check，标整份做完
     status --dir D --parts a,b,c        每部分做完几项、缺哪几项、记了几条
-    merge --dir D [--parts a,b]         输出合并后的 JSON 数组（按 file → 置信度 → 严重程度排，同 file+message 去重）
+    merge --dir D [--parts a,b] [--supplement D2] 合并同版全量补查，按 file → 置信度 → 严重程度排，同 file+message 去重
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -64,7 +65,6 @@ CATEGORIES = (
 )
 ORIGINS = ('change', 'existing')
 MODES = ('full', 'incremental', 'change', 'regression')
-REGRESSION_LIMIT = 3
 # 记录里只给本脚本用的字段，合并时去掉
 _INTERNAL_KEYS = ('part', 'check')
 
@@ -82,6 +82,17 @@ def _emit(text: str) -> None:
 # ---- 运行目录 ----
 
 
+def _input_version() -> str:
+    """只比较语义输入。问题目录和报告写入不能使补查失效。"""
+    digest = hashlib.sha256()
+    for area in ('object', 'operation', 'logic', 'rule', 'metric', 'knowledge'):
+        for path in sorted((Path('ontology') / area).rglob('*.md')):
+            if path.is_file() and not path.is_symlink():
+                digest.update(path.as_posix().encode('utf-8') + b'\0')
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def init(mode: str) -> str:
     base = Path.cwd() / STATE_DIR
     base.mkdir(parents=True, exist_ok=True)
@@ -92,7 +103,10 @@ def init(mode: str) -> str:
             (base / name).mkdir()
         except FileExistsError:
             continue
-        (base / name / RUN_FILE).write_text(json.dumps({'mode': mode}, ensure_ascii=False), encoding='utf-8')
+        metadata = {'mode': mode}
+        if mode == 'full':
+            metadata['input_version'] = _input_version()
+        (base / name / RUN_FILE).write_text(json.dumps(metadata, ensure_ascii=False), encoding='utf-8')
         return f'{STATE_DIR.as_posix()}/{name}'
     raise UsageError('建运行目录失败：重名太多，稍后再试')
 
@@ -297,8 +311,6 @@ def add(run_dir: Path, part: str, raw_check: str | None, text: str) -> str:
             continue
         seen.add(_identity(record))
         fresh.append({**record, 'part': part, **({'check': check} if check else {})})
-    if mode == 'regression' and len(existing) + len(fresh) > REGRESSION_LIMIT:
-        raise UsageError(f'没有记录：回归模式最多记 {REGRESSION_LIMIT} 条，已记 {len(existing)} 条；只留最要紧的')
     with path.open('a', encoding='utf-8') as handle:
         for record in fresh:
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
@@ -338,8 +350,22 @@ _CONFIDENCE_RANK = {name: rank for rank, name in enumerate(CONFIDENCES)}
 _SEVERITY_RANK = {name: rank for rank, name in enumerate(SEVERITIES)}
 
 
-def merge(run_dir: Path, parts: list[str]) -> str:
+def merge(run_dir: Path, parts: list[str], supplement: Path | None = None) -> str:
     files = [run_dir / f'{part}.jsonl' for part in parts] if parts else sorted(run_dir.glob('*.jsonl'))
+    if supplement is not None:
+        if run_dir.resolve() == supplement.resolve():
+            raise UsageError("补查必须使用独立目录")
+        current = _input_version()
+        for directory in (run_dir, supplement):
+            try:
+                metadata = json.loads((directory / RUN_FILE).read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                raise UsageError("无法核对语义检查版本") from exc
+            if not isinstance(metadata, dict) or metadata.get('mode') != 'full':
+                raise UsageError("补查只能合并两次全量检查的结果")
+            if metadata.get('input_version') != current:
+                raise UsageError("语义输入已变，不能合并不同版本的发现或按旧清单修复")
+        files.extend(supplement / f'{part}.jsonl' for part in (parts or CHECKS) if part in CHECKS)
     issues = [
         {key: value for key, value in item.items() if key not in _INTERNAL_KEYS}
         for path in files for item in _read_issues(path)
@@ -374,6 +400,7 @@ def _parser() -> argparse.ArgumentParser:
     merge_parser = commands.add_parser('merge')
     merge_parser.add_argument('--dir', required=True)
     merge_parser.add_argument('--parts', default=None)
+    merge_parser.add_argument('--supplement', help='修复前同一版本的全量语义补查目录')
     return parser
 
 
@@ -387,7 +414,7 @@ def run(args: argparse.Namespace) -> str:
         return mark_done(run_dir, _part(args.part), args.check)
     if args.command == 'status':
         return status(run_dir, _parts_arg(args.parts))
-    return merge(run_dir, _parts_arg(args.parts))
+    return merge(run_dir, _parts_arg(args.parts), _run_dir(args.supplement) if args.supplement else None)
 
 
 def main(argv: list | None = None) -> int:

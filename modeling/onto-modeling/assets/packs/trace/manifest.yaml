@@ -2,7 +2,7 @@
 # 官方包保留原命令名（方案第 6 章第 7 项）。存量产物还在原目录（ontology/testcase、ontology/data-mock），
 # 登记成插件产物供「场景模拟」页读；推演结论由 trace_index.py 写进 ext/trace/index/ 的标准索引。
 name: trace
-version: 0.12.1
+version: 0.12.2
 kind: capability
 category: capability
 label: 场景模拟
@@ -16,7 +16,7 @@ kernel_api: ">=1.0 <2.0"
 page_api: ">=1.0 <2.0"
 engines: [claude, jiuwen]
 depends: {core: ">=0.7"}  # 0.7.0 起命令开场用 state_helper begin（0.6.0 起节点用 need 写法）
-changelog: 推演派发继承本项目资料限制，明确无参数场景写法并在校验回执中记录来源。
+changelog: 交互模拟按场景整理业务条件，支持整体确认或局部修改，只追问影响推演的未决条件。
 contributes:
   commands: [ontology-mock, ontology-trace, ontology-trace-single, ontology-trace-batch, ontology-trace-interactive]
   agents: [trace-agent, mock-data-agent]

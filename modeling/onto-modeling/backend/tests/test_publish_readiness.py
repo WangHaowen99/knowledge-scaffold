@@ -169,11 +169,14 @@ class _Recorder:
 @pytest.fixture()
 def companion(tmp_path, monkeypatch):
     recorder = _Recorder()
+    monkeypatch.setattr(agent_sessions, "_git_head", lambda _root: "a" * 40)
     findings = [{"code": "field_aliases_invalid", "level": "error", "message": "字段 key 重复"}]
     monkeypatch.setattr(readiness, "mainline_findings", lambda _ws, _pid: list(findings))
     monkeypatch.setattr(readiness, "record_leftover",
                         lambda _ws, _pid, found, _actor: recorder.leftovers.append(found))
     monkeypatch.setattr(agent_sessions, "project_owner", lambda _pid: "employee_0001")
+    monkeypatch.setattr(agent_sessions.project_events, "schedule_flow_refresh", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_sessions.Session, "push_suggestions", lambda _s: None)
     monkeypatch.setattr(deps, "workspaces", type("Workspaces", (), {"project_root": lambda _self, _pid: tmp_path})())
     manager = agent_sessions.SessionManager()
 
@@ -224,9 +227,51 @@ def test_companion_does_not_interrupt_when_you_already_moved_on(companion):
 def test_companion_clean_check_removes_the_list(companion, monkeypatch):
     manager, session, recorder, _ = companion
     monkeypatch.setattr(readiness, "mainline_findings", lambda _ws, _pid: [])
+    monkeypatch.setattr(readiness, "after_repair", lambda *_args: None)
     session.readiness_round = 1
     asyncio.run(manager._check_publish_readiness(session))
     assert recorder.sent == [] and recorder.leftovers == [[]] and session.readiness_round == 0
+
+
+def test_publish_report_keeps_all_synthetic_findings():
+    findings = [{"message": f"合成问题 {n}"} for n in range(105)]
+    report = readiness.leftover_text(findings)
+    assert report.count("- [ ]") == len(findings)
+    assert "合成问题 104" in report
+
+
+def test_recheck_only_once_and_stop_on_new_findings(companion, monkeypatch):
+    manager, session, recorder, findings = companion
+    session.readiness_round = 1
+    findings.clear()
+    command = f"/ontology-validate 合成记录 --since {'a' * 12}"
+    monkeypatch.setattr(readiness, "after_repair", lambda *_args: command)
+    asyncio.run(manager._check_publish_readiness(session))
+    assert recorder.sent[0][0] == command and recorder.sent[0][1]["publish_readiness"]
+    findings.append({"code": "field_aliases_invalid"})
+    asyncio.run(manager._check_publish_readiness(session))
+    assert len(recorder.sent) == 1 and recorder.leftovers == [[], findings]
+
+
+@pytest.mark.parametrize("revisions", [("",), ("a" * 40, "b" * 40)])
+def test_unavailable_or_changed_revision_stops_automatic_repair(companion, monkeypatch, revisions):
+    manager, session, recorder, _ = companion
+    heads = iter(revisions)
+    monkeypatch.setattr(agent_sessions, "_git_head", lambda _root: next(heads))
+    asyncio.run(manager._check_publish_readiness(session))
+    assert not recorder.sent and not recorder.leftovers
+
+
+def test_new_user_message_during_check_cancels_old_result(companion, monkeypatch):
+    manager, session, recorder, findings = companion
+
+    def moving_on(*_args):
+        session.submission_version += 1
+        return findings
+
+    monkeypatch.setattr(readiness, "mainline_findings", moving_on)
+    asyncio.run(manager._check_publish_readiness(session))
+    assert not recorder.sent and not recorder.leftovers
 
 
 # ---- 陪伴建模端到端：真实的会话收尾路径（假引擎） ----
@@ -269,14 +314,25 @@ def _run_validate(host, scripts: list, done) -> tuple[list, Path]:
     return list(FakeEngine.sent), root
 
 
-def test_validate_round_hands_publish_problems_to_the_assistant_until_fixed(host):
+def test_validate_round_hands_publish_problems_to_the_assistant_until_fixed(host, monkeypatch):
+    from app import wiring
+    from app.services.flow import state
+
+    # 假引擎的宿主不启动 Web 应用，使用生产合入回调记下校验版本。
+    monkeypatch.setattr(changesets, "_listeners", [wiring._changeset_event])
+    receipt = "reports/20261119-100100-objects-rule.md"
+
     def fixed(root):
         path = root / "ontology/object/记录.md"
-        return path.is_file() and "source_id" in path.read_text(encoding="utf-8")
+        return (root / receipt).is_file() and "source_id" in path.read_text(encoding="utf-8")
     sent, root = _run_validate(host, [_validate_turn(),
-                                      [_write_in_turn("ontology/object/记录.md", FIXED_OBJECT), result()]], fixed)
-    assert sent[0] == "/ontology-validate" and len(sent) == 2
+                                      [_write_in_turn("ontology/object/记录.md", FIXED_OBJECT), result()],
+                                      [lock("validate", "validate"), _write_in_turn(receipt, "# 合成复查通过\n"),
+                                       release("validate"), result()]], fixed)
+    assert sent[0] == "/ontology-validate" and len(sent) == 3
     assert sent[1].startswith("发布检查发现") and "record_id" in sent[1]
+    assert sent[2].startswith("/ontology-validate 记录 --since ")
+    assert state.load(root)["nodes"]["core.validate"]["rev"] == _git(root, "rev-parse", "HEAD").strip()
     assert fixed(root) and not (root / readiness.LEFTOVER_PATH).exists()
 
 

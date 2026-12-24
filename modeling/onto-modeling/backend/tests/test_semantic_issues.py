@@ -76,7 +76,8 @@ def _records(project: Path, run: str, part: str) -> list[dict]:
 def test_init_makes_a_run_directory_with_its_mode(cli, project):
     first, second = _init(cli), _init(cli, "change")
     assert first != second
-    assert json.loads((project / first / "run.json").read_text(encoding="utf-8")) == {"mode": "full"}
+    metadata = json.loads((project / first / "run.json").read_text(encoding="utf-8"))
+    assert metadata["mode"] == "full" and metadata["input_version"]
     assert json.loads((project / second / "run.json").read_text(encoding="utf-8")) == {"mode": "change"}
 
 
@@ -150,17 +151,36 @@ def test_change_mode_requires_origin_and_reports_existing_only_for_errors(cli, p
     assert [record["origin"] for record in _records(project, run, "all")] == ["existing", "change"]
 
 
-def test_regression_mode_keeps_at_most_three_fix_related_issues(cli, project, issues):
+def test_regression_keeps_all_supported_findings_across_batches(cli, project):
     run = _init(cli, "regression")
     code, out = cli("add", "--dir", run, "--part", "all", stdin=_lines(_issue(confidence="low")))
     assert code == 2 and "high 或 medium" in out
     assert cli("add", "--dir", run, "--part", "all", stdin=_lines(_issue(origin="existing")))[0] == 2
-    three = [_issue(message=f"修复后边界仍不一致 {index}") for index in range(issues.REGRESSION_LIMIT)]
-    assert cli("add", "--dir", run, "--part", "all", stdin=_lines(*three))[0] == 0
+    batch = [_issue(message=f"合成边界仍不一致 {index}") for index in range(5)]
+    for items in (batch[:3], batch[2:]):
+        assert cli("add", "--dir", run, "--part", "all", stdin=_lines(*items))[0] == 0
     assert {record["origin"] for record in _records(project, run, "all")} == {"change"}
-    code, out = cli("add", "--dir", run, "--part", "all", stdin=_lines(_issue(message="第四条")))
-    assert code == 2 and "最多记 3 条" in out
-    assert len(_records(project, run, "all")) == issues.REGRESSION_LIMIT
+    assert len(_records(project, run, "all")) == 5
+
+
+def test_full_supplement_keeps_disjoint_findings_and_deduplicates(cli, project):
+    first, second = _init(cli), _init(cli)
+    for run, messages in [(first, ['合成甲', '合成乙']), (second, ['合成乙', '合成丙'])]:
+        assert cli('add', '--dir', run, '--part', 'object', '--check', '描述歧义',
+                   stdin=_lines(*[_issue(message=m) for m in messages]))[0] == 0
+    code, output = cli('merge', '--dir', first, '--supplement', second)
+    assert code == 0 and sorted(x['message'] for x in json.loads(output)) == sorted(['合成甲', '合成乙', '合成丙'])
+    assert cli('merge', '--dir', first, '--supplement', first)[0] == 2
+    assert cli('merge', '--dir', first, '--supplement', _init(cli, 'change'))[0] == 2
+    invalid = _init(cli)
+    (project / invalid / 'run.json').write_text('{}', encoding='utf-8')
+    assert cli('merge', '--dir', first, '--supplement', invalid)[0] == 2
+    path = project / "ontology/object/合成记录.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("合成内容已变化", encoding="utf-8")
+    for revisit in (second, _init(cli)):
+        code, message = cli('merge', '--dir', first, '--supplement', revisit)
+        assert code == 2 and "语义输入已变" in message
 
 
 def test_done_and_status_list_missing_checks(cli, project, issues):
@@ -280,6 +300,7 @@ def test_guards_let_the_recording_commands_through(project, monkeypatch):
         f'{script} done --dir {run} --part operation --check "Data/Operation 内容边界与口径一致"',
         f"{script} status --dir {run} --parts operation,object,cross",
         f"{script} merge --dir {run}",
+        f"{script} merge --dir {run} --supplement {run}",
     ]
     for guard in ("lock", "scope", "toolset", "resource"):
         for command in commands:

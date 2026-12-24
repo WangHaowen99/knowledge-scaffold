@@ -440,6 +440,7 @@ class Session:
     keep_suggestions: bool = False
     # 校验之后平台代发了几轮「发布检查」修复（ADR-0103）；你发了别的消息就归零，不再代发
     readiness_round: int = 0
+    readiness_rechecked: bool = False
     # 自主构建（方案 B13）：这条对话正在跑的运行；运行中不驱逐、不回收，确认卡由策略作答，不出续跑卡
     run_id: str | None = None
     # 状态变了通知会话池（自主构建的运行器按条件等这一轮结束）
@@ -1054,10 +1055,18 @@ class SessionManager:
             if not autobuild_run:
                 # 自主构建的会话不算用户的并发会话（审查 F）：同时运行数由平台限制（SY-17）管
                 await asyncio.to_thread(quota.check_before_turn, project_id, username, "concurrency", self._sessions)
+            expected = (meta or {}).get("readiness_version")
+            if expected is not None:
+                active = self._sessions.get(project_id)
+                if not _bound_to(active, conversation_id) or active.id != meta.get("readiness_session"):
+                    raise SessionError("会话已切换，取消自动复查", 409)
+                if active.submission_version != expected or _submission_open(active):
+                    raise SessionError("会话已继续，取消自动复查", 409)
             session = await self._bind_session(project_id, conversation_id)
             self._bind_model_owner(session, owner, engine_cls.name)
             if not (meta or {}).get("publish_readiness"):
                 session.readiness_round = 0
+                session.readiness_rechecked = False
             # 连续重复提交（双击、连点同一入口）在受理前拦下；代存命令接着开始、自主构建的每一步是平台自己发的，不拦
             guarded = not autobuild_run and not (meta or {}).get("_chain")
             if guarded:
@@ -2856,18 +2865,20 @@ class SessionManager:
         reload = session.reload_pending and session.turns_in_flight == 0 and not engine_continues
         if reload:
             await self._reload_after_turn(session)
-        for record in await asyncio.to_thread(
+        records = await asyncio.to_thread(
             self._after_turn, session, failed,
             handoff_after_research=not (failed or stopping or session.run_id),
-        ):
-            held = session.keep_suggestions or engine_continues or chain
+        )
+        turn_continues = engine_continues or chain or failed
+        check_publish = not (turn_continues or stopping) and self._readiness_due(session, exec_id)
+        held = session.keep_suggestions or engine_continues or chain or check_publish
+        for record in records:
             if record.get("type") == "suggestions" and held:
                 continue
             session.broadcast(record)
         session.keep_suggestions = False
-        turn_continues = engine_continues or chain or failed
-        if not (turn_continues or stopping) and self._readiness_due(session, exec_id):
-            self._spawn(self._check_publish_readiness(session))
+        if check_publish:
+            self._spawn(self._check_publish_readiness(session, session.submission_version))
         if legacy_next is not None:
             await self._steer_turn(session, legacy_next)
         elif chain:
@@ -2890,31 +2901,61 @@ class SessionManager:
         finished = bool(record) and record.get("state") == "done"
         return bool(finished and (readiness.is_validate(record) or record.get("publish_script_repair")))
 
-    async def _check_publish_readiness(self, session: Session) -> None:
-        """校验之后按发布检查再查一遍：会挡发布的问题以「发布检查」的名义交给助手修，最多 ROUNDS 轮；
-        修不掉的记进待处理清单，查干净了删掉清单。你在这期间发了别的消息就不代发。"""
+    async def _check_publish_readiness(self, session: Session, version: int | None = None) -> None:
+        """校验后最多修复 ROUNDS 轮，修复通过再复查一次改动。用户已有新消息时停止代发。"""
         from ..api import deps
         from .publish import readiness
 
         project_id = session.project_id
-        found = await asyncio.to_thread(readiness.mainline_findings, deps.workspaces, project_id)
-        if found is None:
+        version = session.submission_version if version is None else version
+
+        def idle() -> bool:
+            if session.submission_version != version or session.discarded or session.run_id:
+                return False
+            return not session.turns_in_flight and not _submission_open(session)
+
+        if not idle():
             return
+        root = deps.workspaces.project_root(project_id)
         owner = project_owner(project_id)
-        idle = not (session.turns_in_flight or session.sending or session.chaining)
-        if found and session.readiness_round < readiness.ROUNDS and idle:
-            session.readiness_round += 1
-            try:
-                await self.send(project_id, deps.workspaces.project_root(project_id), readiness.fix_prompt(found),
-                                session.conversation_id, username=owner,
-                                meta={"origin": READINESS_ORIGIN, "publish_readiness": True})
+        meta = {"origin": READINESS_ORIGIN, "publish_readiness": True, "readiness_version": version,
+                "readiness_session": session.id}
+        try:
+            commit = await asyncio.to_thread(_git_head, root)
+            if not commit or not idle():
                 return
-            except Exception:  # noqa: BLE001 - 发不出去（配额、引擎不可用）：修不了，记进待处理
-                _log.warning("项目 %s 发布检查的修复消息没发出去", project_id, exc_info=True)
-        if not idle:
-            return  # 你已经接着说别的了：不代发，也不在这时候改主线
-        session.readiness_round = 0
-        await asyncio.to_thread(readiness.record_leftover, deps.workspaces, project_id, found, owner)
+            found = await asyncio.to_thread(readiness.mainline_findings, deps.workspaces, project_id)
+            if found is None or commit != await asyncio.to_thread(_git_head, root) or not idle():
+                return
+            if found and not session.readiness_rechecked and session.readiness_round < readiness.ROUNDS:
+                session.readiness_round += 1
+                try:
+                    await self.send(project_id, root, readiness.fix_prompt(found), session.conversation_id,
+                                    username=owner, meta=meta)
+                    return
+                except Exception:
+                    if not idle():
+                        return
+                    _log.warning("项目 %s 发布检查的修复消息没发出去", project_id, exc_info=True)
+            repaired = session.readiness_round > 0 and not session.readiness_rechecked
+            session.readiness_round = 0
+            updated = await asyncio.to_thread(readiness.record_leftover, deps.workspaces, project_id, found, owner)
+            if repaired and not found and idle():
+                command = await asyncio.to_thread(
+                    readiness.after_repair, deps.workspaces, project_id, updated or commit,
+                )
+                if command and idle():
+                    session.readiness_rechecked = True
+                    await self.send(project_id, root, command, session.conversation_id, username=owner,
+                                    meta={**meta, "command": "validate", "command_label": "复查改动",
+                                          "display_text": "复查发布修复涉及的条目"})
+                    return
+        except Exception:
+            _log.warning("项目 %s 发布修复后的复查未完成", project_id, exc_info=True)
+        finally:
+            if idle():
+                project_events.schedule_flow_refresh(project_id, delay=0)
+                session.push_suggestions()
 
     def _maybe_start_autobuild(self, session: Session) -> None:
         if not session.autobuild_handoff_exec:
