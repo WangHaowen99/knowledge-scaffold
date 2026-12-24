@@ -610,6 +610,10 @@ test('local tasks can select and search a KB when the cloud only owns expert ses
     assert.equal(headers['x-cluster-id'], 'cluster_demo');
     assert.equal(headers.cookie, 'cluster_id=cluster_demo');
     assert.equal(headers['x-bot-id'], 'assistant_a');
+    if (body.method === 'docs.list') {
+      assert.equal(body.params.kb_id, 'demo-a');
+      return { result: { total: 0, items: [] } };
+    }
     assert.deepEqual(body.params.kb_ids, ['demo-a']);
     return { result: { items: [{ kb_id: 'demo-a', content: 'synthetic evidence' }] } };
   }, workspace);
@@ -626,10 +630,9 @@ test('local tasks can select and search a KB when the cloud only owns expert ses
   assert.equal(remote.status, 200);
   proxy.setConfig({ mode: 'enterprise' });
   assert.equal((await context('GET')).status, 403);
-  assert.deepEqual(calls, [
-    [contextPath, 'PUT'], [contextPath, 'GET'], [searchPath, 'search'],
-    [cloudContextPath, 'GET'], [cloudContextPath, 'GET'],
-  ]);
+  assert.deepEqual(calls.slice(0, 2), [[contextPath, 'PUT'], [contextPath, 'GET']]);
+  assert.deepEqual(calls.slice(2, 4).sort(), [[searchPath, 'docs.list'], [searchPath, 'search']]);
+  assert.deepEqual(calls.slice(4), [[cloudContextPath, 'GET'], [cloudContextPath, 'GET']]);
 });
 
 test('enterprise lookups and tool calls follow the selected instance and Agent', async (t) => {
@@ -791,6 +794,7 @@ test('local chat searches the saved cloud selection and keeps unrelated results 
       return { status: 200, body: { kbs: contexts.get(body.session_id) || [] } };
     }
     assert.equal(url, searchPath);
+    if (body.method === 'docs.list') return { result: { total: 0, items: [] } };
     searches.push(body);
     return { result: { items: [
       { kb_id: 'demo-a', folder_path: 'guides/start', title: '示例手册', content: '合成资料甲' },
@@ -804,7 +808,7 @@ test('local chat searches the saved cloud selection and keeps unrelated results 
     metadata: { interaction_context: 'synthetic context' } };
   await select([{ kb_id: 'demo-a', folder: { path: 'guides' } }]);
   assert.equal((await send(turn)).ok, true);
-  assert.deepEqual(searches, [{ method: 'search', params: { kb_ids: ['demo-a'], query: '手册写了什么？', top_k: 8 } }]);
+  assert.deepEqual(searches, [{ method: 'search', params: { kb_ids: ['demo-a'], query: '手册写了什么？', top_k: 32 } }]);
   const first = turns[0].params;
   assert.equal(first.content, turn.content);
   assert.match(first.metadata.interaction_context, /synthetic context/);
@@ -854,7 +858,8 @@ test('a local question waits for the selection to save and a concurrent refresh 
   releaseSearch.resolve();
   assert.equal((await answer).ok, true);
   const data = turns[0].params.metadata.mcp_app_contexts[0].structured_content;
-  assert.deepEqual(data.knowledge_bases, refs);
+  assert.deepEqual(data.knowledge_bases.map(({ kb_id }) => ({ kb_id })), refs);
+  assert.ok(data.knowledge_bases[0].scope);
   assert.deepEqual(data.evidence, { status: 'ok', items: [] });
 });
 
@@ -1008,6 +1013,7 @@ test('enterprise skills and knowledge use the original query without loading oth
     } } };
   }, (url, body) => {
     if (url === contextPath) return { status: 200, body: { kbs: [{ kb_id: 'demo-a' }] } };
+    if (body.method === 'docs.list') return { result: { total: 0, items: [] } };
     queries.push(body.params.query);
     const items = Array.from({ length: 8 }, (_, i) => ({
       kb_id: 'demo-a', title: '合成文档' + i, content: '示例'.repeat(1500),
@@ -1209,4 +1215,207 @@ test('switching instances via jiuwenclaw_id isolates worker and triggers restart
     return once(wsB, 'open', { signal: AbortSignal.timeout(3000) });
   }, /socket hang up|ECONNRESET/);
   assert.deepEqual(failed, ['synthetic fail']);
+});
+
+// A synthetic enterprise exposing only the existing HTTP API, never a cloud MCP endpoint.
+async function knowledgeFixture(t, rpc, selections) {
+  const calls = [];
+  const byId = selections || new Map([[projectTurn.session_id, [{ kb_id: 'demo-a' }]]]);
+  const workspace = { query: '?user_id=operator_a&group_id=workspace_demo&bot_id=assistant_a',
+    headers: { cookie: 'cluster_id=cluster_demo' } };
+  const task = await localProject(t, () => ({ ok: false }), async (url, body, signedIn, headers) => {
+    assert.ok(signedIn);
+    if (url === contextPath) {
+      if (body.method === 'PUT') byId.set(body.session_id, body.body.kbs);
+      return { status: 200, body: { kbs: byId.get(body.session_id) || [] } };
+    }
+    assert.equal(url, searchPath);
+    assert.equal(headers['x-bot-id'], 'assistant_a');
+    assert.equal(headers['x-cluster-id'], 'cluster_demo');
+    calls.push(body);
+    const result = await rpc(body.method, body.params);
+    return result === undefined ? { httpStatus: 503 } : { result };
+  }, workspace);
+  task.proxy.setAuth('synthetic', { user_id: 'operator_a' });
+  const path = require('../src/knowledgeTools.cjs').KNOWLEDGE_TOOLS_PATH;
+  const post = (body, secret = task.proxy.modelSecret) => request(task.port, 'POST', path, JSON.stringify(body),
+    { authorization: 'Bearer ' + secret, 'content-type': 'application/json' });
+  const call = async (name, args) => {
+    const res = await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+    assert.equal(res.status, 200);
+    const reply = JSON.parse(res.text);
+    if (reply.error || reply.result?.isError) return null;
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const ask = async (session_id = projectTurn.session_id) => {
+    const response = await task.send({ ...projectTurn, session_id, content: '知识库中有哪些文档？' });
+    assert.equal(response.ok, true);
+    return task.turns.at(-1).params.metadata?.mcp_app_contexts?.[0]?.structured_content;
+  };
+  return { ...task, byId, calls, post, call, ask };
+}
+
+test('local knowledge tools enumerate and read files with no server MCP and no matching search snippets', async t => {
+  const doc = { id: 'doc-a', kb_id: 'demo-a', file_name: '合成手册.txt', parse_status: 'completed' };
+  const { post, call, ask, calls } = await knowledgeFixture(t, (method, params) => {
+    if (method === 'search') return { items: [] };
+    if (method === 'docs.list') return { total: 21, items: [doc] };
+    if (method === 'docs.get') return doc;
+    if (method === 'docs.chunks') return { total: 2, items: [{ seq: 0, content: '合成正文' }] };
+  });
+  assert.equal((await post({}, 'wrong')).status, 401);
+  const init = await post({ jsonrpc: '2.0', id: 0, method: 'initialize' });
+  assert.ok(JSON.parse(init.text).result.capabilities.tools);
+  assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+  const tools = JSON.parse((await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).text).result.tools;
+  assert.deepEqual(tools.map(tool => tool.name), ['list_selected_documents', 'search_knowledge', 'read_document']);
+  assert.equal(calls.length, 0);
+  const data = await ask();
+  assert.equal(data.documents.total, 21);
+  assert.equal(data.documents.pages[0].items[0].name, doc.file_name);
+  assert.deepEqual(data.evidence.items, []);
+  const { scope } = data.knowledge_bases[0];
+  assert.equal(data.documents.pages[0].scope, scope);
+  const second = await call('list_selected_documents', { scope, offset: 20, limit: 1, query: '手册' });
+  assert.equal(second.total, 21);
+  assert.equal(second.next_offset, null);
+  assert.deepEqual(calls.at(-1).params, { kb_id: 'demo-a', offset: 20, limit: 1, include_summary: false, q: '手册' });
+  const page = await call('read_document', { scope, doc_id: doc.id, limit: 1 });
+  assert.equal(page.items[0].content, '合成正文');
+  assert.equal(page.next_offset, 1);
+  const count = calls.length;
+  for (const bad of [{ scope, limit: 51 }, { scope, offset: -1 }, { scope, kb_id: 'demo-b' }, { scope: 'invalid' }]) {
+    assert.equal(await call('list_selected_documents', bad), null);
+  }
+  assert.equal(await call('read_document', { scope, doc_id: '../invalid' }), null);
+  assert.equal(await call('docs.delete', { scope }), null);
+  assert.equal(calls.length, count);
+});
+
+test('nested folder selections count once, filter search hits and check membership before fetching text', async t => {
+  const refs = ['guide', 'guide/sub', 'guide'].map(path => ({ kb_id: 'demo-a', folder: { path } }));
+  const inside = { id: 'doc-a', kb_id: 'demo-a', folder_path: 'guide/sub', title: '合成文档' };
+  const outside = { ...inside, folder_path: 'guide-other', title: '无关文件' };
+  let moved = false;
+  const { ask, call, calls } = await knowledgeFixture(t, (method, params) => {
+    if (method === 'docs.list') {
+      assert.equal(params.folder, 'guide');
+      assert.equal(params.recursive, true);
+      return { total: 1, items: [moved ? outside : inside] };
+    }
+    if (method === 'search') return { items: [
+      { ...outside, content: '不可用资料' }, { ...inside, content: '合成资料' },
+    ] };
+    if (method === 'docs.get') return moved ? outside : inside;
+  }, new Map([[projectTurn.session_id, refs]]));
+  const data = await ask();
+  assert.equal(data.documents.total, 1);
+  assert.equal(data.knowledge_bases.length, 1);
+  assert.doesNotMatch(JSON.stringify(data), /无关文件|不可用资料/);
+  const { scope } = data.knowledge_bases[0];
+  const result = await call('search_knowledge', { scope, query: '合成' });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].excerpt, '合成资料');
+  moved = true;
+  assert.equal(await call('read_document', { scope, doc_id: 'doc-a' }), null);
+  assert.equal(await call('list_selected_documents', { scope }), null);
+  assert.ok(!calls.some(c => c.method === 'docs.chunks'));
+});
+
+test('tool scopes stay separate across tasks and expire after selection changes and logout', async t => {
+  const selected = new Map([[projectTurn.session_id, [{ kb_id: 'demo-a' }]], ['second', [{ kb_id: 'demo-b' }]]]);
+  const { ask, call, context, calls, proxy } = await knowledgeFixture(t, (method, params) => {
+    if (method === 'search') return { items: [] };
+    if (method === 'docs.list') return { items: [], total: params.kb_id === 'demo-a' ? 3 : 8 };
+  }, selected);
+  const first = (await ask()).knowledge_bases[0].scope;
+  const second = (await ask('second')).knowledge_bases[0].scope;
+  assert.notEqual(first, second);
+  const list = scope => call('list_selected_documents', { scope });
+  assert.equal((await list(first)).total, 3);
+  assert.equal((await list(second)).total, 8);
+  assert.equal(await call('list_selected_documents', { scope: first, session_id: 'second' }), null);
+  await context('PUT', []);
+  assert.equal(await list(first), null);
+  assert.equal((await list(second)).total, 8);
+  selected.set('second', [{ kb_id: 'demo-c' }]);
+  const count = calls.length;
+  assert.equal(await list(second), null);
+  assert.equal(calls.length, count);
+  const third = (await ask('second')).knowledge_bases[0].scope;
+  proxy.clearAuth();
+  assert.equal((await request(proxy.server.address().port, 'POST', '/__sidecar/knowledge-tools', '{}',
+    { authorization: 'Bearer ' + proxy.modelSecret })).status, 401);
+  assert.ok(third);
+});
+
+test('inventory is usable when full text search fails and unknown counts are not reported as zero', async t => {
+  const { ask, call } = await knowledgeFixture(t, method => {
+    if (method === 'docs.list') return { items: [{ id: 'doc-a', kb_id: 'demo-a', title: '合成文件' }] };
+  });
+  const data = await ask();
+  assert.equal(data.evidence.status, 'unavailable');
+  assert.equal(data.documents.total, null);
+  assert.equal(data.documents.pages[0].items[0].name, '合成文件');
+  assert.equal(await call('search_knowledge', { scope: data.knowledge_bases[0].scope, query: '合成' }), null);
+});
+
+test('a delayed document read is discarded if its task changes selection', async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { ask, call, context } = await knowledgeFixture(t, async method => {
+    if (method === 'search') return { items: [] };
+    if (method === 'docs.list') return { total: 1, items: [{ id: 'doc-a', kb_id: 'demo-a' }] };
+    if (method === 'docs.get') return { id: 'doc-a', kb_id: 'demo-a' };
+    if (method === 'docs.chunks') {
+      started.resolve();
+      await release.promise;
+      return { total: 1, items: [{ content: '过期的合成内容' }] };
+    }
+  });
+  const scope = (await ask()).knowledge_bases[0].scope;
+  const pending = call('read_document', { scope, doc_id: 'doc-a' });
+  await started.promise;
+  await context('PUT', [{ kb_id: 'demo-b' }]);
+  release.resolve();
+  assert.equal(await pending, null);
+});
+
+test('combined inventory avoids double counting, and unavailable scopes stay unknown', async t => {
+  const refs = [{ kb_id: 'demo-a', folder: { path: 'first' } }, { kb_id: 'demo-a' },
+    { kb_id: 'demo-b', folder: { path: 'first' } }, { kb_id: 'demo-b', folder: { path: 'second' } }];
+  let offline = false;
+  const { ask, call } = await knowledgeFixture(t, (method, params) => {
+    if (method === 'search') return { items: [] };
+    if (method === 'docs.list') {
+      if (offline && params.folder === 'second') return undefined;
+      return { total: params.kb_id === 'demo-a' ? 10 : 2, items: [
+        { id: 'demo-doc', kb_id: params.kb_id, folder_path: params.folder || '', file_name: '合成资料' },
+      ] };
+    }
+  }, new Map([[projectTurn.session_id, refs]]));
+  const first = await ask();
+  assert.equal(first.knowledge_bases.length, 3);
+  assert.equal(first.documents.total, 14);
+  offline = true;
+  const next = await ask();
+  assert.equal(next.documents.total, null);
+  assert.equal(next.documents.pages[2].status, 'unavailable');
+  assert.equal(await call('list_selected_documents', { scope: first.knowledge_bases[0].scope }), null);
+  assert.equal((await call('list_selected_documents', { scope: next.knowledge_bases[0].scope })).total, 10);
+});
+
+test('a large inventory stays under the model limit and points to its first omitted document', async t => {
+  const { ask, turns } = await knowledgeFixture(t, method => {
+    if (method === 'search') return { items: [] };
+    if (method === 'docs.list') return { total: 20, items: Array.from({ length: 20 }, (_, i) => ({
+      kb_id: 'demo-a', id: 'doc-' + i, file_name: '合成文件'.repeat(65), folder_path: '路径'.repeat(180),
+    })) };
+  });
+  const { documents } = await ask();
+  const page = documents.pages[0];
+  assert.ok(page.items.length > 0 && page.items.length < 20);
+  assert.equal(page.next_offset, page.items.length);
+  assert.equal(documents.total, 20);
+  assert.ok(Buffer.byteLength(JSON.stringify(turns[0].params.metadata.mcp_app_contexts[0])) < 32 * 1024);
 });

@@ -7,7 +7,8 @@ const test = require('node:test');
 const { Data, NtExecutable, NtExecutableResource, Resource } = require('resedit');
 const { nsisTemplatesDir } = require('app-builder-lib/out/targets/nsis/nsisUtil');
 const { build } = require('../package.json');
-const { planParts, installSection } = require('../scripts/build-setup.cjs');
+const { installSection } = require('../scripts/build-setup.cjs');
+const { planParts, unpackInstructions } = require('../scripts/windows-payload.cjs');
 const setWindowsIcon = require('../scripts/windows-icon.cjs');
 
 // Only synthetic installer inputs are written to the disposable directory.
@@ -19,7 +20,7 @@ function fixture(t) {
   return root;
 }
 
-test('setup keeps both launchers together and includes each remaining file once across batches', t => {
+test('Windows packages keep both launchers together and include each remaining file once across batches', t => {
   const root = fixture(t);
   const backend = 'resources/swarm-backend/';
   fs.mkdirSync(path.join(root, backend), { recursive: true });
@@ -35,6 +36,21 @@ test('setup keeps both launchers together and includes each remaining file once 
   assert.deepEqual(first.sort(), launchers.sort());
   assert.ok(rest.length > 1);
   assert.deepEqual(rest.flat().sort(), ['main.exe', ...assets].sort());
+});
+
+test('both launchers check the files in each part before extracting the next one', () => {
+  const parts = [
+    { archive: 'part-0.7z', files: ['resources/swarm-backend/workswarm.exe'] },
+    { archive: 'part-1.7z', files: ['resources/app.asar', 'Desktop Client.exe'] },
+  ];
+  for (const [dir, failure] of [['$INSTDIR', 'failed'], ['\\\\?\\$setupStage', 'stageFailed']]) {
+    const script = unpackInstructions(parts, dir, failure);
+    const split = script.indexOf('!insertmacro unpackPart "part-1.7z" 2 2');
+    assert.ok(split > 0);
+    assert.ok(script.slice(0, split).includes('IfFileExists "' + dir + '\\resources\\swarm-backend\\workswarm.exe"'));
+    assert.ok(script.slice(split).includes('IfFileExists "' + dir + '\\Desktop Client.exe"'));
+    assert.equal(script.split('Goto ' + failure).length - 1, 3);
+  }
 });
 
 test('setup finishes cancellable extraction before uninstall and registers only after publication', () => {

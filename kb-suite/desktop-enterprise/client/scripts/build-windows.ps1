@@ -105,7 +105,7 @@ try {
     $targets = if ($Target -eq 'all') { 'nsis', 'portable' } else { $Target }
     $outputDir = Join-Path $buildDir 'output'
     if ($targets -contains 'nsis') {
-        & node.exe .\scripts\build-setup.cjs $outputDir
+        & node.exe .\scripts\build-setup.cjs $outputDir $Target
     } else {
         $builderArgs = @('--win', 'dir', '--x64', '--publish', 'never')
         if ($Target -ne 'dir') {
@@ -115,7 +115,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "Electron Builder exited with code $LASTEXITCODE." }
     if ($Target -eq 'dir') { return }
-    if ($targets -contains 'portable') {
+    if ($Target -eq 'portable') {
         & node.exe .\scripts\build-portable.cjs $outputDir
         if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed with code $LASTEXITCODE." }
     }
