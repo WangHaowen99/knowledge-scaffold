@@ -158,14 +158,37 @@ def workspace_inputs(manager, pid, commit=None):
                               for p in transport.package_inputs(tree)})
 
 
-def record(manager, pid, subject, receipt, options=None, inputs=None):
-    """``inputs``: inputs_digest of the published documents, so later work can tell what is still unpublished."""
+def candidate_receipt_path(pid, candidate_key):
+    return transport.state_dir() / 'packages' / transport.identifier(pid) / 'candidates' / f'{transport.identifier(candidate_key)}.json'
+
+
+def record(manager, pid, subject, receipt, options=None, inputs=None, candidate_key=''):
+    """Record a committed Hub publication locally.
+
+    Only formal releases (`kind == 'release'`) update `association.json` and pin evaluation optimization;
+    evaluation snapshots (M-06) are stored separately under `candidates/<candidate_key>.json` so they never
+    alter the project's base release association.
+    """
+    manager.project_root(pid)
+    if receipt.get('kind', 'release') != 'release':
+        key = candidate_key or receipt.get('release_id') or uuid.uuid4().hex
+        snapshot_record = {
+            **{k: receipt[k] for k in ('ontology_id', 'release_id', 'package_digest', 'version') if k in receipt},
+            'kind': receipt.get('kind'),
+            'change_type': receipt.get('change_type') or 'modeling_content',
+            'base_release_id': receipt.get('base_release_id'),
+            'committed_at': receipt.get('committed_at', ''),
+            'publisher': scope(subject),
+        }
+        if inputs:
+            snapshot_record['inputs_digest'] = inputs
+        transport.save(candidate_receipt_path(pid, key), snapshot_record)
+        return
     path = directory(pid, subject).parent / 'association.json'
     previous = transport.load(path, {})
     # A replay of an earlier publication must not rewind a newer base reference.
     if previous.get('committed_at', '') > receipt.get('committed_at', ''):
         return
-    manager.project_root(pid)
     value = {k: receipt[k] for k in ('ontology_id', 'release_id', 'package_digest', 'version')}
     value['committed_at'] = receipt.get('committed_at', '')
     # 谁发布了当前版本：评测优化据此判断这个版本是不是优化者本人的处理结果（package_evaluations.pin_release）
@@ -183,9 +206,15 @@ def _pin(pid, receipt, linked):
         package_evaluations.pin_release(pid, linked)
 
 
-def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None, *,
+           expected_input_digest=None):
     # Serialize publication input capture with beginning a dependency update.
     with manager._project_lock(pid):
+        if expected_input_digest is not None:
+            # 首次确认须仍对应主线内容；冻结后恢复任务则使用持久化快照和回执。
+            _, current_digest = transport.source_state(manager, pid, allow_unbound, binding, graph)
+            if current_digest != expected_input_digest:
+                raise WorkspaceError('建模内容发生变化，请重新预览发布', 409, 'publish_preview_stale')
         return _freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
 
 
@@ -409,15 +438,58 @@ def _collect_iteration_commits(manager, pid, target_commit, base_release_id=None
     return collected
 
 
-def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
-            kind="release", binding=None, graph=False, relation_report=None, object_texts=None,
-            delegated=None, expected_input_digest=None, expected_base=None, before_external=None,
-            acknowledged_by='', verified_revision='', commit=None, author='', expected_revision=None, progress=None,
-            summary_mode=None, summary_text=None):
-    """发布一个 Hub 版本。commit 缺省主线最新；relation_report 由发布适配器自己算，这里只为签名兼容保留。
+def _freeze_directory(manager, pid, source_root, folder, allow_unbound, binding=None, graph=False, commit=''):
+    """Freeze package sources from an arbitrary directory (workspace or git worktree, M-06)."""
+    from .publish.layout import DEPENDENCY_SOURCE_PATHS, PACKAGE_SOURCE_DIRS
+    from .publish.tree import is_package_source
 
-    expected_revision：调用方检查过的本体 revision（知识包数据飞轮，ADR-0108）；导出的只读树不是这个 revision 时
-    409 revision_conflict，不发布。progress(step) 在冻结、上传、等待提交时依次收到 'frozen'、'uploading'、'committing'。
+    src_root = Path(source_root)
+    target = folder / 'input'
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True, exist_ok=True)
+    for rel_dir in PACKAGE_SOURCE_DIRS:
+        origin = src_root / rel_dir
+        if origin.is_symlink():
+            raise WorkspaceError('发布输入不允许符号链接', 400, 'release_tree_unsafe')
+        if origin.is_dir():
+            shutil.copytree(origin, target / rel_dir, symlinks=False)
+    for extra_top in ('resource', *DEPENDENCY_SOURCE_PATHS):
+        origin = src_root / extra_top
+        if not origin.exists() or origin.is_symlink():
+            continue
+        if origin.is_file():
+            rel = origin.relative_to(src_root).as_posix()
+            if is_package_source(rel):
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(origin, dest)
+            continue
+        for item in sorted(origin.rglob('*')):
+            if item.is_symlink() or not item.is_file():
+                continue
+            rel = item.relative_to(src_root).as_posix()
+            if is_package_source(rel):
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item, dest)
+    value, source_digest = transport.tree_state(manager, pid, target, allow_unbound, binding, graph)
+    verification = manager.project_root(pid) / '.ontology-state/script-verifications.json'
+    if verification.is_file() and not verification.is_symlink():
+        frozen_verification = target / '.ontology-state/script-verifications.json'
+        frozen_verification.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(verification, frozen_verification)
+    return dict(value, commit=commit), source_digest
+
+
+def publish_content(manager, pid, source_root, request_id, token, subject, allow_unbound=False, *,
+                    kind='evaluation_snapshot', binding=None, graph=False, relation_report=None, object_texts=None,
+                    delegated=None, expected_input_digest=None, expected_base=None, before_external=None,
+                    acknowledged_by='', verified_revision='', commit='', author='', expected_revision=None,
+                    progress=None, summary_mode=None, summary_text=None, rule_check_override_reason='',
+                    candidate_key='', _use_git_freeze=False):
+    """Publish a Hub package or evaluation snapshot from ``source_root`` (or mainline commit when `_use_git_freeze`).
+
+    Used for candidate snapshots, merged release-gate snapshots, bisect subset snapshots, and formal releases (M-06).
     """
     transport.identifier(request_id)
     if not token and not delegated:
@@ -432,7 +504,6 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
     with transport.lock(pid):
         from . import hub_members
 
-        # 删除项目时一并删 Hub 包：删除中或已删除时不再发布（develop !590）
         hub_members.writable(pid)
         manager.project_root(pid)
         folder = directory(pid, subject) / 'requests' / request_id
@@ -444,23 +515,55 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         if saved_receipt:
             validate_publish_intent(task, expected_input_digest, expected_base)
             try:
-                record(manager, pid, subject, saved_receipt, inputs=inputs_digest(task['files']) if task else None)
+                record(manager, pid, subject, saved_receipt, inputs=inputs_digest(task['files']) if task else None,
+                       candidate_key=candidate_key or request_id)
             except (OSError, WorkspaceError):
                 return {**saved_receipt, 'local_record_pending': True}
             _record_local_release(manager, pid, saved_receipt, task, folder / 'package.zip')
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
+            sharing = None
+            if kind == 'release':
+                sharing = hub_members.after_publish(
+                    manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+                )
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
-            return {**saved_receipt, 'hub_members': sharing}
+            extra = {'static_checks': task['static_checks']} if task and task.get('static_checks') else {}
+            if sharing is not None or kind == 'release':
+                extra['hub_members'] = sharing
+            return {**saved_receipt, **extra}
         if not task:
+            from . import publish_checks
             from .publish import stages as publish_stages
             from .solver import service as solver_service
 
-            if kind == 'release':
+            if expected_revision is not None and _use_git_freeze:
+                from .publish.service import resolve_commit
+                from .publish.tree import release_tree
+
+                root = manager.project_root(pid)
+                with release_tree(root, resolve_commit(root, commit or None)) as tree:
+                    actual = content_revision(tree)
+                if actual != expected_revision:
+                    raise revision_conflict(expected_revision, actual)
+            if kind == 'release' and _use_git_freeze and not rule_check_override_reason:
                 publish_stages.ensure(manager, pid)
-            value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
+            if _use_git_freeze:
+                value, input_digest = freeze(
+                    manager, pid, folder, allow_unbound, binding, graph, commit or None,
+                    expected_input_digest=expected_input_digest,
+                )
+            else:
+                value, input_digest = _freeze_directory(
+                    manager, pid, source_root, folder, allow_unbound, binding, graph, commit=commit,
+                )
+            try:
+                static_checks = publish_checks.ensure_frozen_rules(
+                    folder / 'input', override_reason=rule_check_override_reason,
+                )
+            except WorkspaceError:
+                shutil.rmtree(folder / 'input', ignore_errors=True)
+                raise
             if expected_revision is not None:
-                # 提交导出的树就是要发布的内容：检查之后主线又有提交（或检查的改动还没合入主线）时不发布
                 actual = content_revision(folder / 'input')
                 if actual != expected_revision:
                     shutil.rmtree(folder / 'input', ignore_errors=True)
@@ -494,18 +597,15 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                 )
                 if iteration_commits:
                     payload['iteration_commits'] = iteration_commits
-            # 项目第一次发布：Hub 提交后初始化共享授权（所有者加共享用户）
-            task = dict(first_project_publish=not bool(base), name=value['name'],
+            # 项目第一次正式发布：Hub 提交后初始化共享授权（所有者加共享用户）
+            task = dict(first_project_publish=(kind == 'release' and not bool(base)), name=value['name'],
                         independent_mapping=True,
                         allow_unbound=allow_unbound, payload=payload,
                         binding=value['binding'], files=value['files'], graph=graph,
-                        commit=value['commit'], author=author)
+                        commit=value['commit'], author=author, static_checks=static_checks)
             if kind == 'release':
-                # 冻结时的求解契约修订：之后据此提示当前修改是否已发布并验证
                 check = solver_service.solver_check_at(folder / 'input')
                 if check.needs_validation:
-                    # 每个发布入口（网页、MCP）都须确认求解能力尚未验证，或依据已通过求解验证的同一修订免确认；
-                    # 冻结时修订与免确认依据不一致（期间改了契约）也回到发布检查重新确认
                     if not acknowledged_by and check.revision != verified_revision:
                         raise WorkspaceError('求解能力尚未经端到端验证：请在发布检查中确认后再发布，'
                                              '发布后在「已发布版本（知识包评测）」中发起求解验证', 409,
@@ -525,9 +625,6 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             def hub_call(method, path, **kwargs):
                 return call(method, path, token, **kwargs)
         base_path = posixpath.join('/api/package-publish-requests', payload['request_id'])
-        # A commit response may be lost after Hub has made the version durable. Reconcile the
-        # original request before comparing the now-advanced local base; only a committed result
-        # is authoritative enough to bypass the stale-preview guard.
         if before_external:
             before_external()
         try:
@@ -539,7 +636,8 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         if receipt and receipt.get('status') == 'committed':
             transport.save(folder / 'receipt.json', receipt)
             try:
-                record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']))
+                record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']),
+                       candidate_key=candidate_key or request_id)
             except (OSError, WorkspaceError):
                 return {**receipt, 'local_record_pending': True}
             _record_local_release(manager, pid, receipt, task, folder / 'package.zip')
@@ -558,10 +656,17 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                 except Exception:
                     logger.warning('Failed to enqueue AI change summary task for %s/%s',
                                    receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
-            sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
+            sharing = None
+            if kind == 'release':
+                sharing = hub_members.after_publish(
+                    manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+                )
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
-            return {**receipt, 'hub_members': sharing}
+            extra = {'static_checks': task['static_checks']} if task.get('static_checks') else {}
+            if sharing is not None or kind == 'release':
+                extra['hub_members'] = sharing
+            return {**receipt, **extra}
         if expected_base is not None:
             base = association(pid, subject)
             if ((base or {}).get('release_id'), (base or {}).get('package_digest')) != expected_base:
@@ -594,11 +699,13 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             receipt = hub_call('POST', posixpath.join(base_path, 'commit'))
         transport.save(folder / 'receipt.json', receipt)
         try:
-            record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']))
+            record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']),
+                   candidate_key=candidate_key or request_id)
         except (OSError, WorkspaceError):
             return {**receipt, 'local_record_pending': True}
         _record_local_release(manager, pid, receipt, task, archive)
-        _record_solver_release(pid, receipt, task)
+        if kind == 'release':
+            _record_solver_release(pid, receipt, task)
         if kind == 'release' and task['payload'].get('summary_mode') == 'ai' and not receipt.get('existing'):
             from . import hub_summary
             try:
@@ -616,8 +723,32 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                                receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
         shutil.rmtree(folder / 'input', ignore_errors=True)
         archive.unlink(missing_ok=True)
-        sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
-        return {**receipt, 'hub_members': sharing}
+        sharing = None
+        if kind == 'release':
+            sharing = hub_members.after_publish(
+                manager, pid, token, task.get('first_project_publish', False), delegated=delegated,
+            )
+        extra = {'static_checks': task['static_checks']} if task.get('static_checks') else {}
+        if sharing is not None or kind == 'release':
+            extra['hub_members'] = sharing
+        return {**receipt, **extra}
+
+
+def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
+            kind="release", binding=None, graph=False, relation_report=None, object_texts=None,
+            delegated=None, expected_input_digest=None, expected_base=None, before_external=None,
+            acknowledged_by='', verified_revision='', commit=None, author='', expected_revision=None, progress=None,
+            summary_mode=None, summary_text=None, rule_check_override_reason='', candidate_key=''):
+    """发布一个 Hub 版本。commit 缺省主线最新；通过 publish_content 统一执行冻结、检查、上传与提交。"""
+    return publish_content(
+        manager, pid, manager.project_root(pid), request_id, token, subject, allow_unbound,
+        kind=kind, binding=binding, graph=graph, relation_report=relation_report, object_texts=object_texts,
+        delegated=delegated, expected_input_digest=expected_input_digest, expected_base=expected_base,
+        before_external=before_external, acknowledged_by=acknowledged_by, verified_revision=verified_revision,
+        commit=commit or '', author=author, expected_revision=expected_revision, progress=progress,
+        summary_mode=summary_mode, summary_text=summary_text,
+        rule_check_override_reason=rule_check_override_reason, candidate_key=candidate_key, _use_git_freeze=True,
+    )
 
 
 def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=None):
@@ -625,6 +756,15 @@ def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=
     if not base:
         return {'items': [], 'releases': [], 'total': 0}
     value = call('GET', reference_path(base['ontology_id']) + f'?offset={offset}&limit={limit}', token)
+    # 附录 A.10 / M-11：读 Hub 包摘要取 recommended_release_id 与 recommended_override（旧版 Hub 缺此字段时为空）
+    summary_extra = {}
+    try:
+        pkg = call('GET', f"/api/packages/{transport.identifier(base['ontology_id'])}", token)
+        if isinstance(pkg, dict) and 'recommended_release_id' in pkg:
+            summary_extra['recommended_release_id'] = pkg.get('recommended_release_id')
+            summary_extra['recommended_override'] = bool(pkg.get('recommended_override'))
+    except Exception:
+        logger.debug('Failed to fetch recommended release metadata for %s', base.get('ontology_id'), exc_info=True)
     items = value['items']
     if recommendation_catalog is not None and items:
         try:
@@ -633,13 +773,13 @@ def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=
             if exc.code != 'dependency_state_invalid':
                 raise
             # Keep version history and downloads available with recommendation controls disabled.
-            return {**value, 'releases': items}
+            return {**value, **summary_extra, 'releases': items}
         enriched = []
         for row in items:
             state = states[row['release_id']]
             enriched.append({**row, 'recommendation': state['status'], 'reason': state.get('reason', '')})
         items = enriched
-    return {**value, 'items': items, 'releases': items}
+    return {**value, **summary_extra, 'items': items, 'releases': items}
 
 
 def import_package(manager, body, token, subject, username):
@@ -710,6 +850,9 @@ def maintain(manager):
                 current = transport.load(association_path, {})
                 for receipt_path in (user_scope / 'requests').glob('*/receipt.json'):
                     receipt = transport.load(receipt_path)
+                    # M-06：评测快照绝不改写 association.json
+                    if not isinstance(receipt, dict) or receipt.get('kind', 'release') != 'release':
+                        continue
                     # 只补记没写下的新版本：重写当前版本会丢掉发布时记下的内容指纹与发布人
                     if (receipt['release_id'] != current.get('release_id')
                             and receipt['committed_at'] >= current.get('committed_at', '')):

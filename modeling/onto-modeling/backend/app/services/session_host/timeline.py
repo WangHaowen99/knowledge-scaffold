@@ -383,7 +383,7 @@ def ingest(turn: Turn, event: dict) -> list[tuple[dict, bool]]:
     if kind == "stream_delta":
         if turn.stream_message_id is None:
             turn.stream_message_id = f"a-{uuid.uuid4().hex[:10]}"
-        return [({**event, "message_id": turn.stream_message_id}, True)]
+        return [({**event, "message_id": turn.stream_message_id, "turn_id": turn.turn_id}, True)]
     if kind == "assistant_message":
         return _assistant(turn, event)
     if kind == "tool_results":
@@ -561,6 +561,7 @@ def _assistant(turn: Turn, event: dict) -> list[tuple[dict, bool]]:
         record["blocks"] = text_blocks
         if has_text:
             record["message_id"] = turn.stream_message_id or f"a-{uuid.uuid4().hex[:10]}"
+            record["turn_id"] = turn.turn_id
             record["continued"] = turn.had_text
             turn.stream_message_id = None
             turn.had_text = True
@@ -718,7 +719,7 @@ _CHANGE = {"added": "add", "modified": "mod", "deleted": "del"}
 
 
 def round_changes_card(record: dict) -> dict:
-    from ...kernel.changesets import service as changesets
+    from ...kernel.changesets import receipts, service as changesets
     from .. import workspace_labels
 
     items = []
@@ -747,6 +748,9 @@ def round_changes_card(record: dict) -> dict:
         "next_version_label": version_label,
         "state": "merged",
         "merged_version_label": version_label,
+        "save_receipt": receipts.of_record({"state": "merged", "id": record.get("changeset_id"),
+                                            "merged": {"commit": record.get("to"), "version_label": version_label}}),
+        "turn_ids": record.get("turn_ids") or [],
         "remaining_failures": 0,
         "from": record.get("from"),
         "to": record.get("to"),
@@ -800,7 +804,7 @@ def payload(record: dict) -> tuple[str | None, dict | None]:
         }
     if kind == "stream_delta":
         return "message.delta", {"message_id": record.get("message_id") or "", "kind": record.get("kind") or "text",
-                                 "text": record.get("text") or ""}
+                                 "text": record.get("text") or "", "turn_id": record.get("turn_id")}
     if kind == "assistant_message":
         # narration：旧版把工具调用之间的短话收进了工作过程，那一步已经在组里
         if record.get("subagent") or record.get("parent_tool_use_id") or record.get("narration"):
@@ -813,6 +817,7 @@ def payload(record: dict) -> tuple[str | None, dict | None]:
         return "message.assistant", {
             "message_id": record.get("message_id") or f"a-{external_id(record) or 0}", "text_md": text,
             "anchors": anchors, "entry_links": [], "continued": bool(record.get("continued")),
+            "turn_id": record.get("turn_id"),
         }
     if kind == "tool_activity":
         return "tool.activity", {"tool_use_id": record.get("tool_use_id"), "visibility": "internal",

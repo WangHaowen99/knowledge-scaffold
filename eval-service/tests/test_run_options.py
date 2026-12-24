@@ -108,6 +108,7 @@ def test_snapshot_tracks_only_effective_selected_parameters(environment):
         assert result['status'] == 'completed', result
         snapshot = result['model']
         assert snapshot == result['summary']['model']
+        assert result['summary']['inputs']['fingerprint']['model_profile_digest'] == snapshot['revision']
         assert 'profiles' not in snapshot
         assert snapshot['parameters']['temperature'] == temperature
         assert snapshot['parameters']['max_tokens'] == limit
@@ -120,12 +121,17 @@ def test_snapshot_tracks_only_effective_selected_parameters(environment):
     assert client.get(f'/evaluation/api/runs/{original}').json()['model'] == snapshots[0]
 
 
+@pytest.mark.parametrize('with_profile_digest', [False, True])
 @pytest.mark.parametrize('changed', [False, True])
-def test_legacy_judge_resume_preserves_original_model_and_answer(environment, monkeypatch, changed):
+def test_legacy_judge_resume_preserves_original_model_and_answer(
+    environment, monkeypatch, changed, with_profile_digest,
+):
     client, app, deps, _cfg = environment
     deps.judge_fail = True
     original = {'default_profile_id': 'global:synthetic', 'profiles': deps.profiles}
     legacy = dict(id=original['default_profile_id'], revision=digest(original), profiles=original)
+    if with_profile_digest:
+        legacy['profile_digest'] = digest(deps.profiles[0])
     with monkeypatch.context() as patch:
         patch.setattr(app.state.engine.consumer, 'profile', lambda *_args: legacy)
         response = start(client, preparation(client), eval_set(client, 1, 'Legacy answer'), 'legacy_answer')
@@ -133,6 +139,8 @@ def test_legacy_judge_resume_preserves_original_model_and_answer(environment, mo
         assert wait(client, rid)['status'] == 'interrupted'
     assert len(deps.submissions) == 1
     deps.judge_fail = False
+    if with_profile_digest:
+        deps.profiles.append(dict(PERSONAL_MODEL))
     if changed:
         deps.profiles[0]['model'] = 'synthetic-changed'
     assert client.post(f'/evaluation/api/runs/{rid}/resume', json={}).is_success
@@ -141,7 +149,7 @@ def test_legacy_judge_resume_preserves_original_model_and_answer(environment, mo
         assert result['status'] == 'interrupted' and result['error']['code'] == 'configuration_changed'
     else:
         assert result['status'] == 'completed', result
-    assert result['model'] == {'id': legacy['id'], 'revision': legacy['revision']}
+    assert result['model'] == {key: value for key, value in legacy.items() if key != 'profiles'}
     assert len(deps.submissions) == 1
 
 

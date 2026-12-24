@@ -33,7 +33,7 @@ from pathlib import Path
 from ...services import workspace_labels
 from ...services.workspace.errors import WorkspaceError
 from ...services.workspace.gitops import _git, _run_git
-from . import entity_diff, gates, repair, store, worktree
+from . import entity_diff, gates, receipts, repair, store, worktree
 
 _log = logging.getLogger(__name__)
 
@@ -554,6 +554,8 @@ def round_card(manager, project_id: str, record: dict, card_id: str) -> dict:
                    for kind in GROUP_ORDER if kind in groups],
         "state": card_state,
         "merged_version_label": merged.get("version_label"),
+        "save_receipt": receipts.of_record(record),
+        "turn_ids": record.get("turn_ids") or [],
         "reverted_version_label": reverted.get("version_label"),
         "inbox_item_id": f"changeset_conflict:{record['id']}" if card_state == "conflict" else None,
         "from": record.get("base"),

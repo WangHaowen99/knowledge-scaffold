@@ -4,6 +4,7 @@ export const SHARING_NOTE = '共享用户将获得 Hub 全部版本读写、授�
 export const SHARING_EMPTY = '尚未共享给其他用户';
 export const SAVE_FAILED_WARNING = '共享用户已更新，Hub 授权同步失败；移除的用户可能仍可访问知识包';
 export const PUBLISH_FAILED_WARNING = '知识包已发布，共享用户授权同步失败，请在知识包共享中重试';
+export const PUBLISH_AWAITING_WARNING = '知识包已发布，共享授权待登录用户处理，请在知识包共享中重试授权';
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -33,4 +34,6 @@ export const pendingRevokes = (hubSync, users) => Object.entries(hubSync?.pendin
   .filter(([name, action]) => action === 'revoke' && !(users || []).includes(name))
   .map(([name]) => name);
 
-export const syncFailed = (hubSync) => hubSync?.status === 'failed';
+export const syncFailed = (hubSync) => ['failed', 'awaiting_user'].includes(hubSync?.status);
+export const publishSharingWarning = (hubSync) => (hubSync?.status === 'awaiting_user'
+  ? PUBLISH_AWAITING_WARNING : hubSync?.status === 'failed' ? PUBLISH_FAILED_WARNING : '');

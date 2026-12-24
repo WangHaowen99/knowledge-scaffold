@@ -42,6 +42,16 @@ relation：duplicate（同一个问题，换了说法）、more_specific（新�
 匹配时 cluster 填对应编号，否则为空字符串。用 submit_match 提交。'''
 
 
+DETERMINISTIC_FIELDS = ('operation_key', 'status', 'error_code', 'ontology_version', 'package_revision')
+
+
+def deterministic_summary(value):
+    """The part of a deterministic-execution envelope the feedback report and suggestions need."""
+    if not isinstance(value, dict) or not value.get('operation_key'):
+        return None
+    return {key: value.get(key) for key in DETERMINISTIC_FIELDS if value.get(key) is not None}
+
+
 class Paused(Exception):
     """A model step cannot run now; the signal waits for the next pass."""
 
@@ -205,6 +215,7 @@ class Pipeline:
                 return
             if replaced:
                 self.withdraw(replaced, now)
+            self.withdraw_derived(row, now)
             if vote['vote'] == 'none':
                 self.signals.mark(row['signal_id'], now, processing_status='withdrawn')
                 return
@@ -229,7 +240,9 @@ class Pipeline:
                 derived['reference'] = vote['expected_answer']
         question = qa.get('question', '')
         if qa.get('conversation_context'):
-            question = self.assistant.rewrite(question, qa['conversation_context'])
+            # Every signal about one consumer run keeps one question, so a differing rewrite cannot split them.
+            question = (self.signals.rewritten_question(row['run_key'])
+                        or self.assistant.rewrite(question, qa['conversation_context']))
         derived['question'] = question
         mark = fingerprint(question)
         cluster_id = self.qa_cluster(ontology, version, mark, question, positive=level == 'positive', now=now)
@@ -250,6 +263,13 @@ class Pipeline:
         self.signals.mark(signal_id, now, processing_status='superseded')
         if row and row['cluster_id']:
             self.refresh(row['cluster_id'], now)
+
+    def withdraw_derived(self, row, now):
+        """A newer vote replaces what the user's earlier votes on this run produced besides the vote itself."""
+        for item in self.signals.vote_derived(row['run_key'], row['actor_key'], row['received']):
+            self.signals.mark(item['signal_id'], now, processing_status='superseded')
+            if item['cluster_id']:
+                self.refresh(item['cluster_id'], now)
 
     def qa_cluster(self, ontology, version, mark, question, positive, now):
         found = self.signals.by_fingerprint(ontology, version, 'qa', mark)
@@ -303,6 +323,23 @@ class Pipeline:
         self.signals.update_cluster(cluster_id, body, level=level, status=status, status_reason=reason, distinct_users=users,
                                     downvotes=down, upvotes=up, error_count=errors, suggestion_count=suggestions,
                                     has_expected_answer=int(expected), priority_score=priority, latest_signal=latest)
+        if status == 'included' and not negative:
+            self.leave_run(cluster)
+
+    def leave_run(self, cluster):
+        """A cluster left without negative feedback leaves its collecting run; a run left empty is removed.
+
+        A sealed run stays as it was: its report is already what the owner reviews."""
+        owner = run_owner(cluster['ontology_id'])
+        run = self.store.get(owner, cluster['run_id'], 'runs')
+        if run['status'] != 'collecting':
+            return
+        remaining = [cid for cid in run['feedback']['clusters'] if cid != cluster['cluster_id']]
+        if remaining:
+            self.store.save(owner, run['id'], dict(run, feedback=dict(run['feedback'], clusters=remaining)))
+        else:
+            self.store.delete(owner, run['id'])
+        self.signals.update_cluster(cluster['cluster_id'], status='open', status_reason=None, run_id=None)
 
     def triage(self, cluster, negative, recent):
         if not negative:
@@ -427,12 +464,18 @@ class Pipeline:
         failures = [{'tool_name': item.get('tool') or '未知工具',
                      'error': ' '.join(part for part in (item.get('error_code'), item.get('message')) if part)}
                     for item in evidence.get('tool_failures') or []][:20]
+        deterministic = deterministic_summary(evidence.get('deterministic'))
+        if deterministic and deterministic['status'] == 'failed':
+            # A directly executed operation that failed reads like a failed tool call in the report.
+            failures = [{'tool_name': f"确定性执行 {deterministic['operation_key']}",
+                         'error': deterministic.get('error_code') or 'failed'}, *failures][:20]
         events = [event for event in evidence.get('tool_events') or [] if isinstance(event, dict)]
         case = {'id': str(index), 'question': derived.get('question') or qa.get('question', ''), 'reference': reference,
                 'answer': qa.get('answer', ''), 'status': 'settled',
                 'judgement': {'verdict': verdict, 'reason': reason[:4000], 'source': 'consumer_feedback'},
                 'trace': {'status': 'complete' if evidence else 'unavailable', 'tool_calls': evidence.get('tool_event_total') or len(events),
-                          'tool_failures': failures, **({} if evidence else {'error': '反馈未附带工具调用证据'})},
+                          'tool_failures': failures, **({'deterministic': deterministic} if deterministic else {}),
+                          **({} if evidence else {'error': '反馈未附带工具调用证据'})},
                 'feedback_meta': {'original_question': qa.get('question', '') if derived.get('question') != qa.get('question') else '',
                                   'kind': kind, 'users': cluster['distinct_users'], 'latest': cluster['latest_signal'],
                                   'cluster_id': cluster['cluster_id'], 'mostly_upvoted': bool(cluster['body'].get('mostly_upvoted'))}}
@@ -456,11 +499,14 @@ class Pipeline:
             by_type[key] = by_type.get(key, 0) + 1
             if row['level'] in ('L1', 'L2', 'L3'):
                 users.add(row['actor_key'])
-            if row['vote'] == 'down':
+            # A vote's error_qa and suggestion repeat its reason: only the vote itself counts it.
+            if row['signal_type'] == 'turn_feedback' and row['vote'] == 'down':
                 signal = self.signals.body(row) or {}
                 category = (signal.get('feedback') or {}).get('reason_category') or 'other'
                 reasons[category] = reasons.get(category, 0) + 1
-        return {'signals': len(members), 'users': len(users), 'by_type': by_type, 'reasons': reasons}
+        # A user vote's error_qa repeats the vote, so one vote counts as one piece of feedback.
+        signals = sum(1 for row in members if row['detected_by'] != 'user_vote')
+        return {'signals': signals, 'users': len(users), 'by_type': by_type, 'reasons': reasons}
 
     def excluded(self, run):
         """Feedback on the run's package version that is not given to modeling, by reason."""

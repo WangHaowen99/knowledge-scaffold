@@ -63,7 +63,7 @@ class Delegations:
             raise Failure('identity_mismatch', '刷新令牌与当前登录不是同一账号', 401, 'authorization')
         return value
 
-    def register(self, owner, ontology_id, seconds, handle, refresh=''):
+    def register(self, owner, ontology_id, seconds, handle, refresh='', auto_adopt=False):
         """Modeling chooses the handle and keeps it before asking, so a registration whose answer got lost can
         still be revoked. Only its digest is stored; it is useless without the modeling service credential.
         A handle already registered is refused."""
@@ -71,8 +71,9 @@ class Delegations:
             raise Failure('delegation_conflict', '委托句柄已登记过，请重新登记', 409, 'authorization')
         login = self._mint(refresh, owner)['refresh_token'] if refresh else None
         expires_at = int(time.time()) + seconds
-        self.store.put_delegation(_key(handle), owner, ontology_id, expires_at, login)
-        return {'delegation': handle, 'expires_at': expires_at, 'login': login is not None}
+        self.store.put_delegation(_key(handle), owner, ontology_id, expires_at, login, auto_adopt=bool(auto_adopt))
+        return {'delegation': handle, 'expires_at': expires_at, 'login': login is not None,
+                'auto_adopt': bool(auto_adopt)}
 
     def extend(self, request, owner, seconds):
         """The user is back: their delegation runs for the chosen period again, its login is kept."""
@@ -83,7 +84,8 @@ class Delegations:
         expires_at = int(time.time()) + seconds
         self.store.extend_delegation(grant['key'], expires_at)
         return {'delegation': request.headers.get(HEADER), 'expires_at': expires_at,
-                'login': self.store.delegation_login(grant['key']) is not None}
+                'login': self.store.delegation_login(grant['key']) is not None,
+                'auto_adopt': bool(grant.get('auto_adopt'))}
 
     def revoke(self, request):
         """Idempotent: a delegation that is gone is destroyed, with its login."""
@@ -102,6 +104,14 @@ class Delegations:
         grant = self.store.delegation(_key(handle))
         if not grant or grant['expires'] <= time.time():
             raise Failure('delegation_invalid', '委托已失效', 401, 'authorization')
+        grant['auto_adopt'] = bool(grant.get('auto_adopt'))
+        return grant
+
+    def for_package(self, owner, ontology_id):
+        """A valid delegation with a stored login for (owner, ontology_id), for service-initiated runs."""
+        grant = self.store.delegation_for_package(owner, ontology_id)
+        if grant:
+            grant['auto_adopt'] = bool(grant.get('auto_adopt'))
         return grant
 
     def login(self, grant):

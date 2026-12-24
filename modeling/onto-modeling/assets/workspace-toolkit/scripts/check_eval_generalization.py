@@ -35,7 +35,8 @@ EXAM_MARKERS = ('标准答案', '评测用例', '评测问题', '判分', '用�
 CONTEXTUAL_EXAM_MARKERS = ('得分', '考点', '评分标准')
 EXAM_CONTEXT_WORDS = ('评测', '用例', '判分', '标准答案', '考核', '本题', '该题', '这道题')
 
-CASE_FIELD_PATTERN = re.compile(r'^\s*-\s*\*\*(问题|标准答案)\*\*[：:]\s*(.+)$')
+CASE_FIELD_PATTERN = re.compile(r'^\s*-\s*\*\*(问题|标准答案)\*\*[：:]\s*(.*)$')
+NUMBER_TOKEN_PATTERN = re.compile(r'(?<!\d)\d{4,}(?!\d)')
 
 # 知识包打包范围（与 ontology_checker.PACKAGED_SUBDIRS 一致）。
 PACKAGED_SUBDIRS = ('object', 'operation', 'logic', 'rule', 'metric')
@@ -49,9 +50,10 @@ def normalize(text: str) -> str:
     return text
 
 
-def read_cases(workspace: Path, report: Path | None) -> list[str]:
-    """收集评测用例语料：优先指定报告，否则取最新 eval 报告。"""
-    texts: list[str] = []
+def read_case_entries(workspace: Path, report: Path | None) -> tuple[list[str], list[str]]:
+    """收集评测用例语料：(全部问题与标准答案, 仅标准答案)。支持同行及后续引用块（>）写法（M-03）。"""
+    all_texts: list[str] = []
+    answer_texts: list[str] = []
 
     report_path = report
     if report_path is None:
@@ -62,20 +64,81 @@ def read_cases(workspace: Path, report: Path | None) -> list[str]:
         )
         report_path = candidates[0] if candidates else None
 
-    if report_path and report_path.is_file():
-        for line in report_path.read_text(encoding='utf-8').splitlines():
-            m = CASE_FIELD_PATTERN.match(line)
-            if m:
-                texts.append(m.group(2).strip())
+    if not report_path or not report_path.is_file():
+        return all_texts, answer_texts
 
-    return texts
+    lines = report_path.read_text(encoding='utf-8').splitlines()
+    idx = 0
+    while idx < len(lines):
+        m = CASE_FIELD_PATTERN.match(lines[idx])
+        if not m:
+            idx += 1
+            continue
+        field_name = m.group(1)
+        parts: list[str] = []
+        inline = m.group(2).strip()
+        if inline:
+            parts.append(inline)
+        idx += 1
+        while idx < len(lines):
+            nxt = lines[idx]
+            stripped = nxt.strip()
+            if stripped.startswith('>'):
+                parts.append(stripped.lstrip('>').strip())
+                idx += 1
+                continue
+            if not stripped and parts:
+                # 引用块间空行：若下一行仍是引用块则继续合并
+                if idx + 1 < len(lines) and lines[idx + 1].strip().startswith('>'):
+                    idx += 1
+                    continue
+                break
+            if not stripped and not parts:
+                idx += 1
+                continue
+            break
+        value = '\n'.join(p for p in parts if p).strip()
+        if value:
+            all_texts.append(value)
+            if field_name == '标准答案':
+                answer_texts.append(value)
+
+    return all_texts, answer_texts
+
+
+def read_cases(workspace: Path, report: Path | None) -> list[str]:
+    """收集评测用例语料：优先指定报告，否则取最新 eval 报告。"""
+    all_texts, _ = read_case_entries(workspace, report)
+    return all_texts
+
+
+def added_text(workspace: Path, doc: Path, base: str | None) -> str:
+    """文档本次新增的行文本；无 git 差异时退回全文。"""
+    rel = str(doc.relative_to(workspace))
+    cmd = ['git', '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--unified=0']
+    if base:
+        cmd.append(base)
+    cmd += ['--', rel]
+    try:
+        out = subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
+            cmd, cwd=workspace, text=True, capture_output=True, check=True,
+        ).stdout
+    except Exception:
+        return doc.read_text(encoding='utf-8')
+    added_lines = [
+        line[1:] for line in out.splitlines()
+        if line.startswith('+') and not line.startswith('+++')
+    ]
+    if added_lines:
+        return '\n'.join(added_lines)
+    return doc.read_text(encoding='utf-8')
 
 
 def changed_docs(workspace: Path, base: str | None) -> list[Path]:
     """git 视角的本体文档改动；base 为 None 时取工作区全部未入库改动。"""
     def git(*args: str) -> list[str]:
         try:
-            out = subprocess.run(
+            out = subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
                 # quotepath=false：中文路径不被转义成 "\345\272\224..." 形式
                 ['git', '-c', 'core.quotepath=false', *args],
                 cwd=workspace, text=True, capture_output=True, check=True,
@@ -140,9 +203,20 @@ def exam_wording_hits(raw: str) -> list[str]:
     return hits
 
 
-def check(workspace: Path, docs: list[Path], cases: list[str], threshold: int) -> list[dict]:
+def check(
+    workspace: Path,
+    docs: list[Path],
+    cases: list[str],
+    threshold: int,
+    answer_cases: list[str] | None = None,
+    base: str | None = None,
+) -> list[dict]:
     findings: list[dict] = []
     norm_cases = [(c, normalize(c)) for c in cases]
+    answer_numbers: set[str] = set()
+    for ans in (answer_cases or ()):
+        answer_numbers.update(NUMBER_TOKEN_PATTERN.findall(ans))
+
     for doc in docs:
         rel = str(doc.relative_to(workspace))
         raw = doc.read_text(encoding='utf-8')
@@ -174,6 +248,20 @@ def check(workspace: Path, docs: list[Path], cases: list[str], threshold: int) -
                     f'知识文档只描述业务本身，不引用评测语境。'
                 ),
             })
+
+        if answer_numbers:
+            added = added_text(workspace, doc, base)
+            matched = sorted(set(NUMBER_TOKEN_PATTERN.findall(added)) & answer_numbers)
+            if matched:
+                findings.append({
+                    'severity': '警告',
+                    'file': rel,
+                    'category': '数值雷同',
+                    'message': (
+                        f'新增内容中出现与失分题标准答案相同的 4 位以上数字（{"、".join(matched[:5])}）——'
+                        f'请确认是否为普适业务常量，切勿把用例答案数字写入知识文档。'
+                    ),
+                })
     return findings
 
 
@@ -198,7 +286,7 @@ def main() -> int:
         docs = changed_docs(workspace, args.base)
 
     report = Path(args.report).resolve() if args.report else None
-    cases = read_cases(workspace, report)
+    cases, answer_cases = read_case_entries(workspace, report)
 
     if not cases:
         msg = '未找到评测用例语料（无 reports/eval-*.md），跳过校验。'
@@ -209,7 +297,8 @@ def main() -> int:
         print(json.dumps({'skipped': msg}, ensure_ascii=False) if args.json else f'✅ {msg}')
         return 0
 
-    findings = check(workspace, docs, cases, args.threshold)
+    findings = check(workspace, docs, cases, args.threshold, answer_cases=answer_cases, base=args.base)
+    hard_errors = [item for item in findings if item.get('severity', '错误') == '错误']
 
     if args.json:
         print(json.dumps(findings, ensure_ascii=False))
@@ -218,10 +307,11 @@ def main() -> int:
         if not findings:
             print(f'✅ 泛化性校验通过（{scope}，无原文雷同与应试措辞）')
         else:
-            print(f'❌ 泛化性校验发现 {len(findings)} 个问题（{scope}）：')
+            prefix = '❌' if hard_errors else '⚠️ '
+            print(f'{prefix} 泛化性校验发现 {len(findings)} 个问题（{scope}）：')
             for f in findings:
                 print(f'  - [{f["category"]}] {f["file"]}：{f["message"]}')
-    return 1 if findings else 0
+    return 1 if hard_errors else 0
 
 
 if __name__ == '__main__':

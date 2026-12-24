@@ -10,8 +10,13 @@ import time
 from .. import hub_packages, knowledge_hub as transport
 from ..workspace import WorkspaceError
 
-# 连续自动处理上限（轮）；0 表示无限次：一直处理到评测集全部通过
+# 连续自动处理上限（轮）；0 表示无限次：一直处理到评测集全部通过（过渡路径 M-05）
 ROUND_LIMITS = (1, 3, 5, 0)
+# 每日候选生成上限（M-07）；0 表示不限
+DAILY_CANDIDATE_LIMITS = (5, 10, 20, 0)
+# 发布批次策略（M-07）
+RELEASE_BATCH_MODES = ('each', 'batch')
+RELEASE_BATCH_SIZES = (2, 3, 4)
 # 后台授权时长（天）；0 表示无限制
 DELEGATION_DAYS = (1, 3, 7, 30, 0)
 MAX_RUNS = 300
@@ -24,25 +29,30 @@ VIEW_AUDIT = 50
 PAGE_LIMIT = 50
 TEXT_LIMIT = 300
 
-ACTIVE = ('optimizing', 'publishing', 'evaluating')
-PENDING = ('waiting_optimize', 'waiting_publish', 'waiting_evaluation', 'blocked')
+ACTIVE = ('optimizing', 'checking', 'candidate_publishing', 'publishing', 'evaluating', 'merging', 'releasing')
+REMOTE_ACTIVE = ('candidate_verifying', 'release_gating', 'bisecting')
+PENDING = ('waiting_optimize', 'waiting_publish', 'waiting_evaluation', 'awaiting_adoption',
+           'waiting_release', 'release_hold', 'blocked')
 # 运行记录的状态筛选，与弹窗里「全部状态」下拉框的分组一致；None 表示不筛选
 RUN_FILTERS = {
     'all': None,
-    'waiting': ('waiting_optimize', 'waiting_publish', 'waiting_evaluation'),
-    'running': ACTIVE,
-    'success': ('published', 'restored', 'passed'),
-    'blocked': ('blocked', 'interrupted'),
+    'waiting': ('waiting_optimize', 'waiting_publish', 'waiting_evaluation', 'awaiting_adoption',
+                'waiting_release', 'release_hold'),
+    'running': (*ACTIVE, *REMOTE_ACTIVE),
+    'success': ('published', 'restored', 'passed', 'adopted', 'released'),
+    'blocked': ('blocked', 'interrupted', 'not_adopted', 'returned', 'failed'),
     'rolledback': ('rolledback',),
 }
 # 列表与卡片需要的字段；执行过程、检查明细只在详情里返回
 SUMMARY_FIELDS = (
     'id', 'kind', 'source_id', 'status', 'reason', 'note', 'error', 'mode', 'publish_mode', 'human_hold',
     'publish_hold', 'mapping_hold', 'step', 'eval_run_id', 'release_id', 'version', 'revision', 'score', 'after_score',
-    'suggestions', 'suggestions_error', 'received_at', 'started_at', 'published_at', 'target_version',
+    'strict_score', 'after_strict_score', 'weighted_score', 'strict_score_basis', 'categories', 'comparison',
+    'after_cases', 'suggestions', 'suggestions_error', 'received_at', 'started_at', 'published_at', 'target_version',
     'published_release_id', 'snapshot', 'restored_iteration', 'local_record_pending', 'changed', 'check_groups',
     'content_version', 'evaluation', 'trigger', 'cases', 'graph_confirmation', 'graph_confirmation_code', 'origin',
-    'base_release_id', 'base_version',
+    'base_release_id', 'base_version', 'pattern_id', 'pattern', 'candidate', 'release_gate', 'pack_revision',
+    'adopted_at', 'release_run_id',
 )
 
 
@@ -56,13 +66,35 @@ def _lock_key(pid, subject):
 
 def empty():
     # baseline：首次同步只把当前版本的评测建成运行，更早的评测视为历史
-    return {'settings': {'optimize': False, 'publish': False, 'max_rounds': 3, 'delegation_days': 30}, 'auto_rounds': 0,
-            'baseline': False, 'seen': {}, 'next': 1, 'runs': [], 'audit': [],
-            'identity': None, 'delegation': {}, 'delegation_issues': {},
-            # 撤销未获对方确认的委托：句柄只用于重试撤销（grants.retry_revocations），不再用于任何调用
-            'revoking': [],
-            # 最近与评测服务对账的结果：连续失败次数与最近一次对账时间
-            'reconcile': {'failures': 0, 'at': None}}
+    return {
+        'settings': {
+            'optimize': False,
+            'publish': False,
+            'max_rounds': 3,
+            'delegation_days': 30,
+            'auto_adopt': False,
+            'release_batch': 'each',
+            'release_batch_size': 2,
+            'release_batch_hours': 24,
+            'max_candidates_per_day': 10,
+        },
+        'auto_rounds': 0,
+        'daily_candidates': {'day': '', 'count': 0},
+        'mode': 'comparison',
+        'patterns': [],
+        'baseline': False,
+        'seen': {},
+        'next': 1,
+        'runs': [],
+        'audit': [],
+        'identity': None,
+        'delegation': {},
+        'delegation_issues': {},
+        # 撤销未获对方确认的委托：句柄只用于重试撤销（grants.retry_revocations），不再用于任何调用
+        'revoking': [],
+        # 最近与评测服务对账的结果：连续失败次数与最近一次对账时间
+        'reconcile': {'failures': 0, 'at': None},
+    }
 
 
 def _complete(value):
@@ -87,7 +119,7 @@ def all_states():
 
 
 # 这些运行正在改动工作区，或冻结其内容发布：期间别人的飞轮不能开始优化、发布、重新检查或回退
-WORKSPACE_BUSY = ('optimizing', 'publishing')
+WORKSPACE_BUSY = ('optimizing', 'checking', 'candidate_publishing', 'publishing', 'merging', 'releasing')
 # 自动步骤遇到这个错误码只等下一轮，不转为人工确认（service._attempt）
 OTHERS_WORKING_CODE = 'flywheel_others_working'
 # 助手正忙时开始优化：自动步骤同样只等下一轮
@@ -148,6 +180,31 @@ def rounds_exhausted(state):
 
 def rounds_label(limit):
     return f'{limit} 轮' if limit else '无限次'
+
+
+def _today():
+    return time.strftime('%Y-%m-%d', time.localtime())
+
+
+def daily_candidates_count(state):
+    daily = state.get('daily_candidates') or {}
+    return int(daily.get('count') or 0) if daily.get('day') == _today() else 0
+
+
+def daily_candidates_exhausted(state):
+    limit = int(state['settings'].get('max_candidates_per_day', 10) or 0)
+    return bool(limit) and daily_candidates_count(state) >= limit
+
+
+def increment_daily_candidates(state):
+    today = _today()
+    count = daily_candidates_count(state) + 1
+    state['daily_candidates'] = {'day': today, 'count': count}
+    return count
+
+
+def daily_candidates_label(limit):
+    return f'每天最多 {limit} 个' if limit else '不限'
 
 
 def new_run(state, **fields):

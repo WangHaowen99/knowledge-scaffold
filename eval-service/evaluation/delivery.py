@@ -2,6 +2,7 @@
 import json
 
 from . import artifacts, carryover, modeling_result
+from .suggestions import NOT_FOR_MODELING
 from .core import Failure
 
 
@@ -14,7 +15,7 @@ def summary(store, jobs, owner, run):
     own = {'cases': counts.get('total', len(run.get('cases') or [])),
            'failed': counts.get('fail', 0) + counts.get('partial', 0),
            'errors': counts.get('error', 0), 'manual': counts.get('manual', 0),
-           'items': sum(row.get('category') != 'E' for row in rows) if rows is not None else None}
+           'items': sum(row.get('category') not in NOT_FOR_MODELING for row in rows) if rows is not None else None}
     history = {'cases': sum(r.get('cases', 0) for r in rounds), 'items': sum(r.get('items', 0) for r in rounds),
                'rounds': len(rounds), 'omitted': len(carried.get('slid_out') or [])}
     ready = jobs.drafted(meta)

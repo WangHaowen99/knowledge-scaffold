@@ -124,9 +124,10 @@ def check_view(project_id: str, commit: str | None = None) -> dict:
         "package_name": meta.get("package_name") or project_id,
         "format": data["format"],
         "solver_revision": (data.get("solver") or {}).get("revision", ""),
-        # develop 发布检查的同名字段：求解契约静态检查、consumer 导入规则的结构自检、必经的建模阶段
+        # develop 发布检查的同名字段：求解契约静态检查、consumer 导入规则的结构自检、规则检查、必经的建模阶段
         "solver": _solver_view(data.get("solver") or {"enabled": False}),
         "structure": data["structure"],
+        "rule_check": _rule_check_view(data.get("rule_check")),
         "stages": data["stages"],
         "gates": gates,
         "blocking_count": len(blocking),
@@ -148,6 +149,19 @@ def check_view(project_id: str, commit: str | None = None) -> dict:
                          "unbound_count": last.get("unbound_count") or 0, "version": last.get("version")} if last else None,
         "checked_at": deps.iso(data["checked_at"]),
         "duration_ms": data["duration_ms"],
+    }
+
+
+def _rule_check_view(rule_check: dict | None) -> dict | None:
+    if not isinstance(rule_check, dict):
+        return None
+    return {
+        "passed": bool(rule_check.get("passed")),
+        "static_checks": dict(rule_check.get("static_checks") or {}),
+        "errors": list(rule_check.get("errors") or [])[:30],
+        "warnings": list(rule_check.get("warnings") or [])[:30],
+        "total_errors": len(rule_check.get("errors") or []),
+        "total_warnings": len(rule_check.get("warnings") or []),
     }
 
 
@@ -230,8 +244,8 @@ def _mark_verified(project_id: str, request: Request, view: dict) -> dict:
 
 
 # 发布过程中由 Hub 或本地记录报出、要原样回给调用方的错误（不是门禁问题）
-PASS_THROUGH = ("invalid_commit", "modeling_stages_incomplete", "hub_package_deleting", "hub_unavailable", "hub_error",
-                "version_conflict", "package_deleted", "not_found",
+PASS_THROUGH = ("invalid_commit", "modeling_stages_incomplete", "ontology_check_failed", "hub_package_deleting",
+                "hub_unavailable", "hub_error", "version_conflict", "package_deleted", "not_found",
                 "publish_preview_stale", "solver_validation_acknowledgement_required", "unauthenticated")
 
 
@@ -266,10 +280,23 @@ async def create_release(project_id: str, request: Request):
     summary_mode = raw_summary_mode
     if summary_mode is None and summary_text:
         summary_mode = "manual"
+    override_reason = ""
+    raw_override = str(body.get("rule_check_override_reason") or "").strip()
+    if raw_override:
+        if not ownership.is_admin(getattr(request.state, "user", None)):
+            raise ApiError("forbidden", "仅管理员可放行规则检查错误", 403)
+        override_reason = raw_override[:300]
     # 建模没做完（四个必经阶段）先回 409，与 develop 同码同文案
-    publish.stages.ensure(deps.workspaces, project_id)
+    if not override_reason:
+        publish.stages.ensure(deps.workspaces, project_id)
     check = check_view(project_id, commit)
-    failing = [gate for gate in check["gates"] if gate["blocking"]]
+    failing = []
+    for gate in check["gates"]:
+        if not gate["blocking"]:
+            continue
+        if override_reason and gate["id"] in ("rule_check", "modeling_stages"):
+            continue
+        failing.append(gate)
     if failing:
         telemetry.count("onto_check_failures_total", check="publish_gate")
         raise ApiError("gate_blocked", "门禁链有未通过项，不能发布", 422, {"gates": failing})
@@ -285,13 +312,17 @@ async def create_release(project_id: str, request: Request):
             token=token, subject=subject, request_id=request_id,
             acknowledged_by=username if acknowledged else "", verified_revision=verified,
             summary_mode=summary_mode, summary_text=summary_text if summary_mode == "manual" else None,
+            rule_check_override_reason=override_reason,
         )
     except WorkspaceError as exc:
         if exc.code in PASS_THROUGH or exc.status in (401, 403, 404, 503):
             raise
         # 门禁之后才发现的问题（consumer 导入规则、渲染失败；与门禁同口径，正常不会走到这里）
         raise ApiError("gate_blocked", str(exc), 422, {"gates": [], "reason": exc.code}) from exc
-    audit.log(deps.actor(request), "POST", request.url.path, {"publish.release": record["version"], "commit": record.get("commit")})
+    audit_extra = {"publish.release": record["version"], "commit": record.get("commit")}
+    if override_reason:
+        audit_extra["rule_check_override_reason"] = override_reason
+    audit.log(deps.actor(request), "POST", request.url.path, audit_extra)
     try:
         view = record_view(project_id, find_release(project_id, record["version"]), root)
     except ApiError:

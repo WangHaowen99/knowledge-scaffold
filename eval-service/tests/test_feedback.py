@@ -428,6 +428,41 @@ def test_a_json_schema_validator_and_the_service_agree_on_signals():
             FeedbackSignalV1.model_validate(item)
 
 
+DETERMINISTIC = {'operation_key': 'operation_demo', 'status': 'failed', 'error_code': 'handler_failed',
+                 'ontology_id': PACKAGE, 'ontology_version': '0.1.1', 'package_revision': 'sha256:synthetic',
+                 'handler_execution_count': 1, 'elapsed_ms': 12}
+
+
+def test_deterministic_execution_evidence_is_part_of_the_contract():
+    from pydantic import ValidationError
+    from evaluation.feedback.models import FeedbackSignalV1
+    evidence = {'evidence_level': 'summary', 'deterministic': DETERMINISTIC}
+    parsed = FeedbackSignalV1.model_validate(signal(evidence=evidence))
+    assert parsed.evidence.deterministic.operation_key == 'operation_demo'
+    assert parsed.evidence.deterministic.status == 'failed'
+    with pytest.raises(ValidationError):
+        FeedbackSignalV1.model_validate(signal(evidence={'deterministic': dict(DETERMINISTIC, status='unknown')}))
+    with pytest.raises(ValidationError):
+        FeedbackSignalV1.model_validate(signal(evidence={'deterministic': {'status': 'completed'}}))
+
+
+def test_a_failed_deterministic_execution_reads_like_a_failed_tool(flywheel):
+    env = flywheel
+    evidence = {'evidence_level': 'summary', 'deterministic': DETERMINISTIC}
+    signals = [signal(feedback={'reason_category': 'wrong_answer'}, evidence=evidence),
+               signal(run='run_2', question='Synthetic question two', feedback={'comment': 'Synthetic wrong'}),
+               signal(run='run_3', question='Synthetic question three', feedback={'comment': 'Synthetic wrong'})]
+    assert all(r['status'] == 'accepted' for r in push(env, signals).json()['results'])
+    run = sealed(env)
+    report = env.client.get(f"/evaluation/api/runs/{run['id']}/artifacts/report.md").text
+    assert '`确定性执行 operation_demo`' in report and 'handler_failed' in report
+    cases = env.app.state.store.get(run_owner(PACKAGE), run['id'])['cases']
+    case = next(item for item in cases if item['question'] == 'Synthetic question one')
+    assert case['trace']['deterministic'] == {'operation_key': 'operation_demo', 'status': 'failed',
+                                              'error_code': 'handler_failed', 'ontology_version': '0.1.1',
+                                              'package_revision': 'sha256:synthetic'}
+
+
 def test_feedback_run_content_is_encrypted_at_rest(flywheel):
     env = flywheel
     push(env, [signal(feedback={'comment': 'Synthetic private comment'}), signal(run='run_2', question='Synthetic two', feedback={'comment': 'x'}),
@@ -578,3 +613,125 @@ def test_an_owner_s_correction_drafts_the_suggestions_again(flywheel):
     assert again['artifacts']['suggestions_stale'] is False
     payload = [item for item in env.asked if item[0] == 'submit_suggestions'][-1][2]
     assert [case['number'] for case in payload['cases']] == [1, 3]
+
+
+def _vote_group(seq, answer='Synthetic old answer', content='Synthetic old suggestion'):
+    """One vote as consumer sends it: the vote, its erroneous answer and its suggestion, in one request."""
+    details = {'vote': 'down', 'reason_category': 'wrong_answer', 'expected_answer': answer}
+    return [signal(seq=seq, feedback=details),
+            signal('error_qa', seq=seq, detected_by='user_vote', feedback=details),
+            signal('user_suggestion', seq=seq, content=content, feedback=details,
+                   package={'ontology_id': PACKAGE, 'version': '0.1.1'})]
+
+
+def _states(env):
+    rows = env.app.state.store.db.execute('SELECT signal_type,signal_seq,processing_status FROM feedback_signals ORDER BY rowid')
+    return [tuple(row) for row in rows]
+
+
+def _generate(env):
+    rid = feedback_runs(env)[0]['id']
+    assert env.client.post(f'/evaluation/api/runs/{rid}/artifacts/regenerate', json={}).status_code == 200
+    until(lambda: (env.client.get(f'/evaluation/api/runs/{rid}').json().get('artifacts') or {}).get('suggestions') in ('ready', 'failed'),
+          'suggestions were not generated')
+    return rid
+
+
+def test_signals_of_one_vote_stay_together(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    env.app.state.feedback.process()
+    assert {state for *_, state in _states(env)} == {'clustered'}
+    assert len(feedback_runs(env)) == 1
+
+
+def test_cancelling_a_vote_withdraws_what_it_produced_and_an_empty_run(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    env.app.state.feedback.process()
+    push(env, [signal(seq=2, vote='none')])
+    env.app.state.feedback.process()
+    assert _states(env) == [('turn_feedback', 1, 'superseded'), ('error_qa', 1, 'superseded'),
+                            ('user_suggestion', 1, 'superseded'), ('turn_feedback', 2, 'withdrawn')]
+    assert feedback_runs(env) == []
+    statuses = env.app.state.store.db.execute('SELECT status,run_id FROM feedback_clusters').fetchall()
+    assert {tuple(row) for row in statuses} == {('open', None)}
+
+
+def test_a_newer_vote_without_an_expected_answer_drops_the_old_one(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    env.app.state.feedback.process()
+    push(env, [signal(seq=2, feedback={'reason_category': 'wrong_process'})])
+    env.app.state.feedback.process()
+    row = env.app.state.store.db.execute("SELECT level,has_expected_answer FROM feedback_clusters WHERE cluster_kind='qa'").fetchone()
+    assert tuple(row) == ('L2', 0)
+    _generate(env)
+    assert [item[2]['cases'][0]['reference'] for item in env.asked if item[0] == 'submit_suggestions'] == ['']
+
+
+def test_a_suggestion_from_its_own_button_outlives_a_cancelled_vote(flywheel):
+    env = flywheel
+    push(env, [signal(seq=1, feedback={'reason_category': 'wrong_answer'}),
+               signal('user_suggestion', seq=0, content='Synthetic button suggestion')])
+    env.app.state.feedback.process()
+    push(env, [signal(seq=2, vote='none')])
+    env.app.state.feedback.process()
+    assert ('user_suggestion', 0, 'clustered') in _states(env)
+    assert len(feedback_runs(env)) == 1
+
+
+def test_another_users_feedback_keeps_the_cluster_in_its_run(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    other = signal(run='run_other', user='synthetic-user-b', feedback={'reason_category': 'wrong_answer'})
+    assert push(env, [other], token='synthetic-user-b').status_code == 202
+    env.app.state.feedback.process()
+    push(env, [signal(seq=2, vote='none')])
+    env.app.state.feedback.process()
+    row = env.app.state.store.db.execute("SELECT status,distinct_users FROM feedback_clusters WHERE cluster_kind='qa'").fetchone()
+    assert tuple(row) == ('included', 1)
+    assert len(feedback_runs(env)) == 1
+
+
+def test_a_sealed_run_stays_as_it_was_when_a_vote_is_cancelled(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    env.app.state.feedback.process()
+    rid = _generate(env)
+    before = env.client.get(f'/evaluation/api/runs/{rid}/artifacts/report.md').text
+    push(env, [signal(seq=2, vote='none')])
+    env.app.state.feedback.process()
+    assert env.client.get(f'/evaluation/api/runs/{rid}').json()['status'] == 'completed'
+    assert env.client.get(f'/evaluation/api/runs/{rid}/artifacts/report.md').text == before
+
+
+def test_one_vote_counts_once_in_the_report(flywheel):
+    env = flywheel
+    push(env, _vote_group(1))
+    env.app.state.feedback.process()
+    report = env.client.get(f"/evaluation/api/runs/{_generate(env)}/artifacts/report.md").text
+    assert '- 反馈：2 条，来自 1 位用户；问题簇 2 个' in report
+    assert '- 错误问答 1（用户投票 1）；用户建议 1' in report
+    assert '- 👎 原因：答案错误 1' in report
+
+
+def test_signals_of_one_consumer_run_share_one_rewritten_question(flywheel):
+    env = flywheel
+    original, calls = env.deps.json, []
+
+    def rewriting(method, base, path, **kwargs):
+        response = original(method, base, path, **kwargs)
+        if path == '/chat/completions' and kwargs['json']['tool_choice']['function']['name'] == 'submit_question':
+            calls.append(1)
+            call = response['choices'][0]['message']['tool_calls'][0]['function']
+            call['arguments'] = json.dumps({'question': f'Synthetic rewrite {len(calls)}'})
+        return response
+
+    env.deps.json = rewriting
+    context = {'question': 'Synthetic follow up', 'answer': 'Synthetic answer', 'conversation_context': ['Synthetic earlier question']}
+    details = {'vote': 'down', 'reason_category': 'wrong_answer'}
+    push(env, [signal(seq=1, feedback=details, qa=context), signal('error_qa', detected_by='user_vote', feedback=details, qa=context)])
+    env.app.state.feedback.process()
+    assert len(calls) == 1
+    assert env.app.state.store.db.execute('SELECT count(*) FROM feedback_clusters').fetchone()[0] == 1

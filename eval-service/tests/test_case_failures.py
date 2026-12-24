@@ -213,7 +213,7 @@ def test_failed_session_preparation_is_retried_in_a_new_session(environment, mon
     result = wait(client, record['id'])
     assert result['status'] == 'completed', result
     rid = record['id']
-    assert submitted == [(f'{rid}-0', f'eval-{rid}-0'), (f'{rid}-0-1', f'eval-{rid}-0-1'), (f'{rid}-0-2', f'eval-{rid}-0-2')]
+    assert submitted == [(f'{rid}-0-t0', f'eval-{rid}-0-t0'), (f'{rid}-0-t0-a1', f'eval-{rid}-0-t0-a1'), (f'{rid}-0-t0-a2', f'eval-{rid}-0-t0-a2')]
     assert delays == [1, 2]
     assert all(body['supports_user_interaction'] is False and body['arguments'] == {
         'selected_ontology_id': 'knowledge_package_demo', 'selected_ontology_version': '0.1.1'

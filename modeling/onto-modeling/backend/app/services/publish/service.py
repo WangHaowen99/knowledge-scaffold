@@ -110,6 +110,7 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
     solver, deterministic = parts["solver"], parts["deterministic"]
     script_findings, structure = parts["script_findings"], parts["structure"]
     pack_gates, tree_error = parts["pack_gates"], parts["tree_error"]
+    rule_check = parts.get("rule_check")
     issues = [dict(item, blocking=False) for item in binding["issues"]]
     issue_messages = {item["message"] for item in issues}
     warnings = [w for w in binding["warnings"] if w not in issue_messages]
@@ -126,6 +127,7 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
     gate_list = gates.gate_chain(
         issues, solver, script_findings + structure["findings"], tree_error,
         packs=pack_gates, stages=stages, deterministic=deterministic, objects=objects,
+        rule_check=rule_check,
     )
     _attach_missing_data(root, gate_list)
     _attach_scenario_results(manager, root, commit, gate_list)
@@ -146,6 +148,8 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
         "deterministic": deterministic,
         # consumer 导入规则的结构自检单列：不计入数据绑定的 blocking，进「知识包结构」门禁
         "structure": structure,
+        # 本体规则检查（M-01）汇总与明细
+        "rule_check": rule_check,
         # 发布前必须完成的建模阶段（与 develop 同规则）
         "stages": stages,
         "gates": gate_list,
@@ -199,9 +203,12 @@ def content_checks(manager, project_id: str, root: Path, treeish: str) -> dict:
         "table_resources": [], "solver": {"enabled": False}, "deterministic": {"enabled": False},
         "script_findings": [],
         "structure": {"blocking": 0, "findings": [], "truncated": False, "skipped": None},
+        "rule_check": None,
         "pack_gates": [], "tree_error": None,
     }
     try:
+        from .. import publish_checks
+
         with release_tree(root, treeish) as tree:
             parts["binding"] = package_mapping.resolve_object_tables(
                 tree, tables=package_mapping.read_source_tables(tree))
@@ -224,6 +231,11 @@ def content_checks(manager, project_id: str, root: Path, treeish: str) -> dict:
             parts["structure"] = _structure_check(
                 manager, project_id, tree, solver, deterministic, bool(parts["script_findings"]),
             )
+            parts["rule_check"] = publish_checks.check_rules(tree)
+            # 当检查的树内容修订与工作区一致时，写回最近一次规则检查记录供 validate 阶段判定（M-01）
+            tree_rev = publish_checks.current_content_revision(tree)
+            if tree_rev and tree_rev == publish_checks.current_content_revision(root):
+                publish_checks.save_record(root, tree_rev, parts["rule_check"])
         parts["pack_gates"] = _pack_gates(manager, root, treeish)
         from ..dependencies.integration import publish_gate
 
@@ -322,6 +334,7 @@ def publish_package(
     delegated: dict | None = None,
     summary_mode: str | None = None,
     summary_text: str | None = None,
+    rule_check_override_reason: str = "",
 ) -> dict:
     """用户发布知识包：按提交（缺省主线最新）冻结只读树，经 Hub 分配版本号、上传、提交，返回发布记录。
 
@@ -339,6 +352,7 @@ def publish_package(
         commit=commit, author=author, acknowledged_by=acknowledged_by,
         verified_revision=verified_revision, delegated=delegated,
         summary_mode=summary_mode, summary_text=summary_text,
+        rule_check_override_reason=rule_check_override_reason,
     )
     record = _release_record(manager, project_id, receipt)
     if receipt.get("hub_members"):

@@ -83,7 +83,11 @@ function SharingModal({ projectId, onClose, onChanged }) {
     <Modal open onClose={onClose} icon="users" title="知识包共享" w={560}
       foot={<><span className="sp" /><Button onClick={onClose}>取消</Button><Button kind="primary" disabled={saving || !!retrying} onClick={save}>保存</Button></>}>
       <Note>{SHARING_NOTE}</Note>
-      <div className="mt12 sm muted">所有者：{state.owner || '—'}</div>
+      {state.hub_sync?.status === 'awaiting_user' ? <Note>发布已成功；共享授权尚未完成，请使用下方重试入口。</Note> : null}
+      <div className="mt12 sm muted row g8">
+        <span>所有者：{state.owner || '—'}</span>
+        <SyncTools sync={userSync(state.hub_sync, state.owner)} user={state.owner} retrying={retrying} onRetry={retry} />
+      </div>
       {!users.length ? <div className="sm muted mt12">{SHARING_EMPTY}</div> : null}
       <div className="col mt8" style={{ gap: 6 }}>
         {users.map((user) => (
@@ -126,7 +130,9 @@ export default function KnowledgeSharing({ projectId, refreshKey }) {
     <>
       <Button size="sm" kind="ghost" icon="users" onClick={() => setOpen(true)}>
         {state ? `共享给 ${(state.users || []).length} 人` : '共享'}
-        {failed ? <span style={{ color: 'var(--red)' }}> · 授权同步失败</span> : null}
+        {failed ? <span style={{ color: 'var(--red)' }}>
+          {state?.hub_sync?.status === 'awaiting_user' ? ' · 待用户授权' : ' · 授权同步失败'}
+        </span> : null}
       </Button>
       {open ? <SharingModal projectId={projectId} onClose={() => setOpen(false)} onChanged={setState} /> : null}
     </>

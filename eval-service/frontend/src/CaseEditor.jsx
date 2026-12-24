@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { api } from './api.js';
-import { parseCases } from './domain.js';
+import { parseCases, preserveCaseFields } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Field, Heading, Modal, useAction } from './ui.jsx';
 
 export function CaseEditor({
@@ -44,11 +44,7 @@ export function CaseEditor({
       throw new Error('请填写名称并保留 1-500 条用例');
     const payload = {
       name,
-      cases: form.cases.map(({ question, reference, execution_mode }) => ({
-        question: question.trim(),
-        reference: reference || '',
-        ...(execution_mode && execution_mode !== 'auto' ? { execution_mode } : {}),
-      })),
+      cases: form.cases.map((item) => preserveCaseFields(item)),
       ...(!asNew && form.id ? { revision: form.revision } : {}),
     };
     const saved = await api(

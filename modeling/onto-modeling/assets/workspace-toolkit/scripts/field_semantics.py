@@ -91,6 +91,21 @@ def parse_declared_type(cell) -> tuple[str, str]:
     return (canonical, '') if canonical else ('', 'unknown')
 
 
+def source_column_type(raw_type) -> str:
+    """数据库列类型的保守归一化；数组、自定义类型等未知类型不按样本文本猜测。"""
+    text = re.sub(r'\([^()]*\)', '', str(raw_type or '').strip().lower())
+    text = re.sub(r'\s+(?:unsigned|zerofill)\b', '', text)
+    text = ' '.join(text.split())
+    aliases = {
+        'int2': '整数', 'int4': '整数', 'int8': '整数',
+        'serial': '整数', 'bigserial': '整数', 'smallserial': '整数',
+        'float4': '小数', 'float8': '小数', 'double precision': '小数',
+        'character varying': '字符串', 'character': '字符串',
+        'timestamp without time zone': '日期', 'timestamp with time zone': '日期',
+    }
+    return aliases.get(text, _ALIAS_INDEX.get(text, ''))
+
+
 # ---------------------------------------------------------------------------
 # 单元格取值分类与列画像（只留计数，不留原值）
 # ---------------------------------------------------------------------------
@@ -426,6 +441,23 @@ def _assess_date(kinds, rule, evidence):
     return '一致', evidence
 
 
+def _assess_masked(canonical, column, rule, identity):
+    source_type = column.get('source_type', '')
+    evidence = '样本已脱敏，不作为原始取值证据'
+    if not source_type:
+        return '未验证', evidence + '；缺少可识别的源列类型，需补充类型证据'
+    evidence += f'；源列类型为{source_type}'
+    if canonical == source_type or (canonical in {'小数', '数字'} and source_type in NUMERIC_TYPES):
+        return '一致', evidence + '，仅核对类型声明，未验证原始取值'
+    if canonical == '整数' and source_type == '小数':
+        return '冲突', evidence + '，不能据脱敏样本将可含小数的列判为整数'
+    if canonical == '字符串' and (identity or TEXT_KEEP_MARKER in rule):
+        return '一致', evidence + '；标识或已说明的文本保留口径不变，未验证原始取值'
+    if canonical in {'枚举', '对象引用'}:
+        return '未验证', evidence + '；枚举取值或关联仍需单独核验'
+    return '待确认', evidence + f'，与声明的{canonical}不同，需确认业务类型或转换依据'
+
+
 def assess_type(type_cell, rule: str, identity: bool, column: dict | None) -> tuple[str, str, str]:
     """(规范类型, 结论, 依据)。结论：一致 / 待确认 / 冲突 / 非法类型 / 未验证。
 
@@ -442,6 +474,9 @@ def assess_type(type_cell, rule: str, identity: bool, column: dict | None) -> tu
         return '', '待确认', f'类型「{raw[:30]}」不在类型词表里，改为 {TYPE_HINT} 之一'
     if column is None:
         return canonical, '未验证', ''
+    if column.get('masked'):
+        verdict, reason = _assess_masked(canonical, column, rule or '', identity)
+        return canonical, verdict, reason
     if not column.get('filled'):
         return canonical, '未验证', f'整列为空（{column.get("empty", 0)} 行），取值无从核对，有数据后再验收'
     kinds = dict(column.get('kinds') or {})
@@ -464,6 +499,8 @@ def identity_mixing(column: dict | None, rule: str = '') -> str:
     """标识列里数字与文本混用、前导零与无前导零并存、同值异形：归一化口径需要业务确认。"""
     if not column or not column.get('filled') or MIXED_ID_MARKER in (rule or ''):
         return ''
+    if column.get('masked'):
+        return ''  # 脱敏哈希或区间的形态不能证明原始标识混用。
     kinds = column.get('kinds') or {}
     findings = []
     numeric = kinds.get('integer', 0) + kinds.get('decimal', 0)

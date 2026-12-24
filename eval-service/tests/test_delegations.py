@@ -9,7 +9,7 @@ import pytest
 from evaluation.core import Failure
 from evaluation.delegations import Delegations
 from test_evaluation import preparation
-from test_run_artifacts import service, settled, start
+from test_run_artifacts import service, settled, start, until
 
 PACKAGE = 'knowledge_package_demo'
 CREDENTIAL = 'synthetic-notification-credential'
@@ -213,6 +213,29 @@ def test_a_delegation_with_a_login_starts_an_evaluation_while_the_user_is_away(l
     assert run['eval_set_id'] == source['eval_set_id'] and run['concurrency'] == source['concurrency']
     # 同一请求重复发起不会建第二个评测
     assert rerun(client, rid, delegated(response.json()['delegation'])).json()['id'] == run['id']
+
+
+def test_a_delegation_with_a_login_compares_two_releases_while_the_user_is_away(logins):
+    client, app, _, rid, _ = logins
+    handle = register_login(client).json()['delegation']
+    body = {'request_id': 'compare_delegated', 'source_run_id': rid,
+            'baseline': {'ontology_id': PACKAGE, 'release_id': 'release_demo'},
+            'candidate': {'ontology_id': PACKAGE, 'release_id': 'release_next'}}
+    response = client.post(f'{API}/comparisons', headers=delegated(handle), json=body)
+    assert response.status_code == 202, response.text
+    cid = response.json()['id']
+    assert response.json()['delegated'] is True
+
+    def done():
+        record = client.get(f'{API}/comparisons/{cid}', headers=delegated(handle)).json()
+        return record if record['status'] in ('ready', 'failed', 'cancelled') else None
+    record = until(done, 'comparison did not finish')
+    assert record['status'] == 'ready' and set(record['runs']) == {'baseline', 'candidate'}
+    # 委托只覆盖它的知识包；取消与恢复要用户本人登录
+    other = dict(body, request_id='compare_other', baseline={'ontology_id': 'knowledge_package_other', 'release_id': 'release_demo'},
+                 candidate={'ontology_id': 'knowledge_package_other', 'release_id': 'release_next'})
+    assert client.post(f'{API}/comparisons', headers=delegated(handle), json=other).status_code == 404
+    assert client.post(f'{API}/comparisons/{cid}/cancel', headers=delegated(handle)).status_code == 401
 
 
 def test_the_stored_login_is_a_new_encrypted_token(logins):

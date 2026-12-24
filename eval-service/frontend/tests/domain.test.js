@@ -39,6 +39,7 @@ import {
   handledText,
   feedbackStatus,
   resultCounts,
+  mainScoreText,
   scoreText,
   passRate,
   sourceWorkspace,
@@ -329,6 +330,12 @@ test('human override wins and interrupted configuration changes cannot resume', 
     'pass',
   );
   assert.equal(caseState({ status: 'manual' }), 'manual');
+  assert.equal(caseState({ status: 'settled', category: 'clarify', stability: 'stable_fail' }), 'fail');
+  assert.equal(caseState({ status: 'settled', category: 'pass', stability: 'stable_pass' }), 'pass');
+  assert.equal(caseState({ status: 'settled', category: 'exec_env' }), 'execution_error');
+  assert.equal(caseState({ status: 'settled', category: 'judge_error' }), 'judge_error');
+  assert.equal(caseState({ status: 'settled', category: 'manual' }), 'manual');
+  assert.equal(caseState({ status: 'settled', stability: 'unstable' }), 'fail');
   assert.equal(canResume({ status: 'interrupted', error: { code: 'configuration_changed' } }), false);
   assert.equal(canResume({ status: 'waiting_auth' }), true);
   assert.equal(canResume({ status: 'interrupted', error: { code: 'graph_scope_changed' } }), false);
@@ -508,8 +515,10 @@ test('a run shows its score and pass rate, and its cases by verdict', () => {
   assert.deepEqual(resultCounts(summary), { pass: 8, partial: 1, fail: 2, error: 1, manual: 1, todo: 1 });
   assert.equal(scoreText(summary), '77');
   assert.equal(passRate(summary), '67%');
+  assert.equal(mainScoreText({ ...summary, strict_score: 73 }), '73');
   // Feedback runs and runs without any case have neither number.
   assert.equal(scoreText({ score: null }), '—');
+  assert.equal(mainScoreText({ strict_score: null }), '—');
   assert.equal(passRate({ strict_pass_rate: null }), '—');
   assert.deepEqual(resultCounts(undefined), { pass: 0, partial: 0, fail: 0, error: 0, manual: 0, todo: 0 });
 });
