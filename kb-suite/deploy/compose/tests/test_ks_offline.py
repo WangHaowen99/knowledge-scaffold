@@ -208,7 +208,7 @@ def test_offline_desktop_configuration_persists_and_rejects_port_drift(tmp_path,
     with patch.dict(os.environ, {'KBS_SECRETS_DIR': str(state), 'KBS_PUBLIC_HOST': 'workswarm.example.org',
                                  'IDENTITY_DESKTOP_SERVER_ORIGIN': origin, 'ENT_WEB_PORT': '18199',
                                  'ENT_WEB_BIND': '127.0.0.1', 'ENTERPRISE_TLS_MODE': 'auto'}, clear=True):
-        with patch.object(sys, 'path', sys.path.copy()):
+        with patch.object(sys, 'path', [str(pack.ENTERPRISE), *sys.path]):
             configure = runpy.run_path(str(script))['configure']
         monkeypatch.setitem(configure.__globals__, 'images', lambda: None)
         configure()
@@ -811,5 +811,261 @@ def test_pack_export_logs_heartbeat_while_waiting_for_first_byte(tmp_path, monke
         pack.LOG.removeHandler(handler)
     joined = '\n'.join(records)
     assert 'Waiting for Docker daemon to prepare image layers' in joined
+
+
+def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id):
+    api = pack.start
+    old_manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='local')
+    new_manifest = json.loads(json.dumps(old_manifest))
+    new_manifest['platform']['gateway'] = new_gateway_id
+    bundle = tmp_path / 'bundle'
+    bundle.mkdir()
+    (bundle / 'images.json').write_text(json.dumps(new_manifest), encoding='utf-8')
+    new_spec = tmp_path / 'new-da-spec.json'
+    new_spec.write_text('{"version": "v2"}\n', encoding='utf-8')
+    monkeypatch.setenv('KBS_OFFLINE_BUNDLE', str(bundle))
+    monkeypatch.setenv('KBS_AUTH_MODE', 'local')
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', 'dap,weknora')
+    monkeypatch.setenv('KBS_PRIVATE_SKILLHUB', 'on')
+    monkeypatch.setenv('KBS_ENTERPRISE_PROJECT', 'demo-ent')
+    monkeypatch.setenv('KBS_PROJECT', 'demo-kb')
+    monkeypatch.setattr(api, 'DA_SPEC', new_spec)
+    root = tmp_path / 'settings/enterprise/releases'
+    (root / 'v1').mkdir(parents=True)
+    (root / 'v1/knowledge-service.json').write_text('{"version": "v1"}\n', encoding='utf-8')
+    for marker in ('prepared', 'projects.json', 'manager.ready', 'dap.ready',
+                   'weknora.ready', 'authz.ready', 'access.ready'):
+        (root.parent / marker).write_text('1\n', encoding='utf-8')
+    groups = api.managed_groups()
+    fake_configs = [
+        {'name': 'demo-ent', 'volumes': {}, 'services': {n: {'image': 'synthetic'} for n in groups[0]}},
+        {'name': 'demo-kb', 'volumes': {}, 'services': {n: {'image': 'synthetic'} for n in groups[1]}},
+    ]
+    old_ids = {name: old_manifest['platform'][name] for group in groups for name in group}
+    config_sigs = {}
+    for project in fake_configs:
+        for name in project['services']:
+            config_sigs[name] = api.releases.signature(project['services'][name], project.get('configs'))
+    current = {
+        'version': 'v1', 'projects': ['demo-ent', 'demo-kb'], 'volumes': {}, 'ids': old_ids,
+        'images': dict.fromkeys(old_ids, 'synthetic'), 'config': config_sigs,
+        'skillhub_port': 9002,
+    }
+    api.releases.save(root / 'history.json', {'current': current})
+    all_ids = set(old_manifest['platform'].values()) | set(new_manifest['platform'].values()) | set(
+        new_manifest['hub'].values()
+    )
+    return api, root, current, new_manifest, new_spec, all_ids, fake_configs
+
+
+def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path, monkeypatch):
+    new_gateway_id = 'sha256:' + 'f' * 64
+    api, root, current, _manifest, new_spec, all_ids, fake_configs = _setup_offline_upgrade_fixture(
+        tmp_path, monkeypatch, new_gateway_id=new_gateway_id,
+    )
+    monkeypatch.delenv('KBS_OFFLINE_UPGRADE', raising=False)
+
+    def fake_image_ids(_docker, names):
+        return {name: name for name in names if name in all_ids}
+
+    with patch.object(api, 'docker_path', return_value='docker'), \
+            patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
+            patch.object(api.releases, 'image_ids', side_effect=fake_image_ids), \
+            patch.object(api.releases, 'pin'), \
+            patch.object(api.releases, 'inventory', return_value={}), \
+            patch.object(api.first_install, 'prepare'), \
+            patch.object(api.first_install, 'verify_installation'), \
+            patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
+            patch.object(api.skillhub, 'connect', return_value=['app']), \
+            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'check_networks'), \
+            patch.object(api, 'check_authorization'):
+        with pytest.raises(ValueError, match='install.sh --upgrade'):
+            api.releases.execute(api, tmp_path / 'settings', root, 'up')
+
+    monkeypatch.setenv('KBS_OFFLINE_UPGRADE', '1')
+    running = {name: (image, 'running') for name, image in current['ids'].items()}
+    switched = {}
+
+    def fake_switch(_api, _root, old, new, targets):
+        switched['old'] = old
+        switched['new'] = new
+        switched['targets'] = set(targets)
+        api.releases.save(_root / 'history.json', {'current': new, 'previous': old})
+
+    with patch.object(api, 'docker_path', return_value='docker'), \
+            patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
+            patch.object(api.releases, 'image_ids', side_effect=fake_image_ids), \
+            patch.object(api.releases, 'pin'), \
+            patch.object(api.releases, 'inventory', return_value=running), \
+            patch.object(api.releases, 'snapshot') as snapshot_mock, \
+            patch.object(api.releases, 'switch', side_effect=fake_switch), \
+            patch.object(api.first_install, 'prepare'), \
+            patch.object(api.first_install, 'verify_installation'), \
+            patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
+            patch.object(api.skillhub, 'connect', return_value=['app']), \
+            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'check_networks'), \
+            patch.object(api, 'check_authorization'):
+        api.releases.execute(api, tmp_path / 'settings', root, 'up')
+
+    assert switched.get('old', {}).get('version') == 'v1'
+    assert switched.get('new', {}).get('ids', {}).get('gateway') == new_gateway_id
+    assert switched.get('targets') == {'gateway'}
+    assert snapshot_mock.call_args.args[4] == new_spec
+
+
+def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_path, monkeypatch):
+    new_gateway_id = 'sha256:' + 'e' * 64
+    api, root, current, _manifest, _new_spec, all_ids, fake_configs = _setup_offline_upgrade_fixture(
+        tmp_path, monkeypatch, new_gateway_id=new_gateway_id,
+    )
+    monkeypatch.setenv('KBS_OFFLINE_UPGRADE', '1')
+    running = {name: (image, 'running') for name, image in current['ids'].items()}
+    activated = []
+
+    def fake_activate(_api, _root, release, targets):
+        activated.append((release['version'], set(targets)))
+        if release['version'] != 'v1':
+            raise ValueError('simulated health failure')
+
+    def fake_image_ids(_docker, names):
+        return {name: name for name in names if name in all_ids}
+
+    with patch.object(api, 'docker_path', return_value='docker'), \
+            patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
+            patch.object(api.releases, 'image_ids', side_effect=fake_image_ids), \
+            patch.object(api.releases, 'pin'), \
+            patch.object(api.releases, 'inventory', return_value=running), \
+            patch.object(api.releases, 'snapshot'), \
+            patch.object(api.releases, 'activate', side_effect=fake_activate), \
+            patch.object(api.first_install, 'prepare'), \
+            patch.object(api.first_install, 'verify_installation'), \
+            patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
+            patch.object(api.skillhub, 'connect', return_value=['app']), \
+            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'check_networks'), \
+            patch.object(api, 'check_authorization'):
+        with pytest.raises(ValueError, match='previous release restored and verified'):
+            api.releases.execute(api, tmp_path / 'settings', root, 'up')
+
+    assert len(activated) == 2
+    assert activated[0][0] != 'v1' and activated[0][1] == {'gateway'}
+    assert activated[1] == ('v1', {'gateway'})
+    assert api.releases.load(root / 'history.json')['current']['version'] == 'v1'
+    assert not (root / 'pending.json').exists()
+
+
+def _make_fake_offline_bundle(tmp_path, name, *, marker_text, fail_up=False, fail_verify=False):
+    out_dir = tmp_path / name
+    out_dir.mkdir()
+    stage = tmp_path / f'{name}-stage'
+    (stage / 'kb-suite/deploy/ks-offline').mkdir(parents=True)
+    (stage / 'kb-suite/deploy/compose').mkdir(parents=True)
+    (stage / 'version.txt').write_text(marker_text + '\n', encoding='utf-8')
+    (stage / 'images.json').write_text('{}', encoding='utf-8')
+    (stage / 'kb-suite/deploy/ks-offline/verify.py').write_text(
+        'import os, sys\n'
+        'arg = sys.argv[1] if len(sys.argv) > 1 else ""\n'
+        'log = os.environ.get("TEST_EVENT_LOG")\n'
+        'if log:\n'
+        '    open(log, "a", encoding="utf-8").write(f"verify:{arg}:{open(\'version.txt\').read().strip()}\\n")\n'
+        f'if arg == "--services" and {fail_verify!r}:\n'
+        '    sys.exit("simulated verify failure")\n',
+        encoding='utf-8',
+    )
+    exit_line = 'exit 1' if fail_up else 'exit 0'
+    (stage / 'kb-suite/deploy/compose/kbsuite.sh').write_text(
+        f'#!/usr/bin/env bash\n'
+        f'set -euo pipefail\n'
+        f'ver=$(cat version.txt)\n'
+        f'printf "kbsuite:%s:upgrade=%s\\n" "$ver" "${{KBS_OFFLINE_UPGRADE:-0}}" >> "$TEST_EVENT_LOG"\n'
+        f'{exit_line}\n',
+        encoding='utf-8',
+    )
+    images = tmp_path / f'{name}-images.tar.gz'
+    images.write_bytes(f'images-{name}'.encode())
+    pack.assemble(stage, images, out_dir)
+    return out_dir
+
+
+def _fake_install_bin(tmp_path):
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir(exist_ok=True)
+    docker_bin = bin_dir / 'docker'
+    docker_bin.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1" = "info" ]; then echo "linux/amd64"; exit 0; fi\n'
+        'if [ "$1" = "compose" ] && [ "$2" = "version" ]; then echo "v2.29.0"; exit 0; fi\n'
+        'if [ "$1" = "image" ] && [ "$2" = "load" ]; then cat >/dev/null; exit 0; fi\n'
+        'exit 0\n',
+        encoding='utf-8',
+    )
+    docker_bin.chmod(0o755)
+    openssl_bin = bin_dir / 'openssl'
+    openssl_bin.write_text('#!/usr/bin/env bash\necho "OpenSSL 3.0.0"\n', encoding='utf-8')
+    openssl_bin.chmod(0o755)
+    return bin_dir
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='install.sh runs on Linux x86_64')
+def test_install_sh_upgrade_replaces_runtime_and_restores_on_failure(tmp_path):
+    import shutil
+    import subprocess
+
+    shell_bin = shutil.which('bash')
+    assert shell_bin
+    bin_dir = _fake_install_bin(tmp_path)
+    v1_dir = _make_fake_offline_bundle(tmp_path, 'bundle-v1', marker_text='v1')
+    v2_ok_dir = _make_fake_offline_bundle(tmp_path, 'bundle-v2-ok', marker_text='v2-ok')
+    v2_fail_dir = _make_fake_offline_bundle(tmp_path, 'bundle-v2-fail', marker_text='v2-fail', fail_up=True)
+    install_dir = tmp_path / 'installed'
+    event_log = tmp_path / 'events.log'
+    env = dict(
+        os.environ,
+        PATH=f'{bin_dir}:{os.environ["PATH"]}',
+        PYTHON=sys.executable,
+        KS_INSTALL_DIR=str(install_dir),
+        KS_PROJECT='ks-upg',
+        TEST_EVENT_LOG=str(event_log),
+    )
+
+    def run_installer(bundle_dir, *extra_args):
+        return subprocess.run(  # NOSONAR(S4721) Synthetic install.sh test with local stub binaries
+            [shell_bin, str(bundle_dir / 'install.sh'), *extra_args],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    # 1. Fresh install v1
+    res = run_installer(v1_dir)
+    assert res.returncode == 0, res.stderr
+    (install_dir / 'state').mkdir(exist_ok=True)
+    (install_dir / 'state/keep.txt').write_text('preserved\n', encoding='utf-8')
+    v1_release = (install_dir / '.release').read_text(encoding='utf-8').strip()
+
+    # 2. Running v2 without --upgrade must be rejected
+    res = run_installer(v2_ok_dir)
+    assert res.returncode != 0
+    assert '--upgrade' in res.stderr
+
+    # 3. Running failing v2 with --upgrade restores v1 runtime, .release, and preserves state
+    res = run_installer(v2_fail_dir, '--upgrade')
+    assert res.returncode != 0
+    assert (install_dir / 'runtime/version.txt').read_text(encoding='utf-8').strip() == 'v1'
+    assert (install_dir / '.release').read_text(encoding='utf-8').strip() == v1_release
+    assert not (install_dir / '.runtime.prev').exists()
+    assert (install_dir / 'state/keep.txt').read_text(encoding='utf-8') == 'preserved\n'
+    assert 'kbsuite:v1:upgrade=0' in event_log.read_text(encoding='utf-8')
+
+    # 4. Running healthy v2 with --upgrade updates runtime and .release while preserving state
+    res = run_installer(v2_ok_dir, '--upgrade')
+    assert res.returncode == 0, res.stderr
+    assert (install_dir / 'runtime/version.txt').read_text(encoding='utf-8').strip() == 'v2-ok'
+    assert (install_dir / '.release').read_text(encoding='utf-8').strip() != v1_release
+    assert not (install_dir / '.runtime.prev').exists()
+    assert (install_dir / 'state/keep.txt').read_text(encoding='utf-8') == 'preserved\n'
+    assert 'kbsuite:v2-ok:upgrade=1' in event_log.read_text(encoding='utf-8')
+
 
 

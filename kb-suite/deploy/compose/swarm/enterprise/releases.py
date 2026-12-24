@@ -618,6 +618,10 @@ def check_inventory(group, expected, actual):
         raise ValueError(f'Offline {group} service mismatch: missing={missing}, unexpected={unexpected}')
 
 
+def _offline_upgrade_enabled():
+    return os.getenv("KBS_OFFLINE_UPGRADE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def execute(api, settings, root, action):
     history = load(root / "history.json")
     current = history.get("current", {})
@@ -663,8 +667,11 @@ def execute(api, settings, root, action):
             raise ValueError('Offline mode requires managed SkillHub (KBS_PRIVATE_SKILLHUB=on)')
         candidate = describe(api, configs, {}, offline=offline)
         selected_ids = _select_offline_ids(candidate, offline, packaged_backends)
-        if current and current['ids'] != selected_ids:
-            raise ValueError('This installation belongs to a different release. Use its original offline package.')
+        if current and current['ids'] != selected_ids and not _offline_upgrade_enabled():
+            raise ValueError(
+                'This installation belongs to a different release. '
+                'Use its original offline package or run install.sh --upgrade to upgrade in place.'
+            )
         candidate['ids'] = selected_ids
     else:
         refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
@@ -682,7 +689,10 @@ def execute(api, settings, root, action):
     if adopting:
         adopt(api, root, configs, candidate, running, existing, action)
         return
-    spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    if offline and current and _offline_upgrade_enabled():
+        spec = api.DA_SPEC
+    else:
+        spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
     if offline:
         api.required(spec)
         report(api.LOG, current, candidate, set(), running)
@@ -727,7 +737,7 @@ def build_qualified(docker, ref, role, fingerprint):
 
 
 def apply(api, settings, root, current, candidate, targets, commands, configs, running, spec):
-    same_config = all(candidate.get(key) == current.get(key) for key in ("config", "skillhub_port"))
+    same_config = all(candidate.get(key) == current.get(key) for key in ("config", "skillhub_port", "ids"))
     if current and not targets and same_config:
         pin(api.docker_path(), current["ids"])
         activate(api, root, current, changed(current, current, running))

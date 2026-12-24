@@ -17,7 +17,7 @@
 set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { fail 'Usage: bash install.sh [--config <file>] [--reconfigure]'; }
+usage() { fail 'Usage: bash install.sh [--config <file>] [--reconfigure] [--upgrade]'; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config)
@@ -32,6 +32,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --reconfigure)
             export KBS_RECONFIGURE=1
+            shift
+            ;;
+        --upgrade)
+            export KBS_OFFLINE_UPGRADE=1
             shift
             ;;
         -h|--help)
@@ -136,7 +140,13 @@ print(
 )
 PY
 }
+upgrade_mode=0
+prev_runtime=""
+if [[ ${KBS_OFFLINE_UPGRADE:-0} == 1 ]]; then
+    upgrade_mode=1
+fi
 if [[ ! -f $root/.release ]]; then
+    [[ $upgrade_mode -eq 0 ]] || fail 'No existing installation found in target directory to upgrade.'
     [[ ! -e $root/runtime && ! -e $root/state ]] || fail 'Choose an unused installation directory.'
     stage=$(mktemp -d "$root/.unpack.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
@@ -148,9 +158,47 @@ if [[ ! -f $root/.release ]]; then
     trap - EXIT
     printf '%s\n' "$expected:$project" > "$root/.release"
 else
-    [[ $(<"$root/.release") == "$expected:$project" ]] || fail 'Directory is already bound to another bundle or project.'
-    if ! "$PYTHON" -B "$root/runtime/kb-suite/deploy/ks-offline/verify.py" --images; then
+    recorded_release=$(<"$root/.release")
+    recorded_hash=${recorded_release%%:*}
+    recorded_project=${recorded_release#*:}
+    if [[ $recorded_release == "$expected:$project" ]]; then
+        if ! "$PYTHON" -B "$root/runtime/kb-suite/deploy/ks-offline/verify.py" --images; then
+            load_bundled_images
+        fi
+    elif [[ $upgrade_mode -eq 1 ]]; then
+        [[ $recorded_project == "$project" ]] || fail "Directory is bound to project '$recorded_project', not '$project'."
+        [[ -d $root/runtime && -d $root/state ]] || fail 'Existing installation is incomplete; cannot upgrade in place.'
+        [[ ! -e $root/.runtime.prev ]] || fail 'Found leftover .runtime.prev from an interrupted upgrade; inspect and clean it first.'
+        echo "Upgrading existing offline installation (project: $project) ..."
+        stage=$(mktemp -d "$root/.unpack.XXXXXXXX")
+        trap 'rm -rf -- "$stage"' EXIT
+        echo 'Extracting new offline runtime files ...'
+        tar --no-same-owner --no-same-permissions --exclude=images.tar.gz -xf "$archive" -C "$stage"
+        chmod -R a+rX "$stage"
         load_bundled_images
+        prev_runtime="$root/.runtime.prev"
+        restore_prev_runtime() {
+            rc=$?
+            if [[ $rc -ne 0 && -n ${prev_runtime:-} && -d $prev_runtime ]]; then
+                echo 'Upgrade failed; restoring previous offline runtime directory ...' >&2
+                rm -rf -- "$root/runtime" 2>/dev/null || true
+                mv -- "$prev_runtime" "$root/runtime" 2>/dev/null || true
+                if [[ -f $root/runtime/kb-suite/deploy/compose/kbsuite.sh ]]; then
+                    echo 'Re-syncing previous release services ...' >&2
+                    (
+                        cd "$root/runtime" && \
+                        KBS_OFFLINE_UPGRADE=0 bash kb-suite/deploy/compose/kbsuite.sh up
+                    ) >/dev/null 2>&1 || true
+                fi
+            fi
+            rm -rf -- "${stage:-}" 2>/dev/null || true
+        }
+        trap restore_prev_runtime EXIT
+        mv -- "$root/runtime" "$prev_runtime"
+        mv -- "$stage" "$root/runtime"
+        stage=""
+    else
+        fail 'Directory is already bound to another bundle or project. Pass --upgrade to upgrade in place.'
     fi
 fi
 export KBS_PROJECT="$project-kb" KBS_ENTERPRISE_PROJECT="$project"
@@ -164,3 +212,9 @@ cd "$root/runtime"
 "$PYTHON" -B kb-suite/deploy/ks-offline/verify.py --configure
 bash kb-suite/deploy/compose/kbsuite.sh up
 "$PYTHON" -B kb-suite/deploy/ks-offline/verify.py --services
+if [[ -n $prev_runtime ]]; then
+    printf '%s\n' "$expected:$project" > "$root/.release"
+    trap - EXIT
+    rm -rf -- "$prev_runtime"
+    echo "Upgrade complete (project: $project)."
+fi

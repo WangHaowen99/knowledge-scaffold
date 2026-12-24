@@ -607,7 +607,8 @@
         <a href="#sec-offline"><span class="nav-idx">4</span>内网无网络安装</a>
         <a href="#sec-config"><span class="nav-idx">5</span>配置文件无交互部署</a>
         <a href="#sec-multi"><span class="nav-idx">6</span>单机多实例部署</a>
-        <a href="#sec-ops"><span class="nav-idx">7</span>日常运维、重配与排查</a>
+        <a href="#sec-upgrade"><span class="nav-idx">7</span>原地升级（保留配置与数据）</a>
+        <a href="#sec-ops"><span class="nav-idx">8</span>日常运维、重配与排查</a>
       </nav>
       <div class="toc-actions">
         <button class="mode-btn" id="toggle-all-btn" type="button" onclick="toggleAllDetails()">展开全部参数说明</button>
@@ -933,7 +934,12 @@ bash install.sh</code></pre>
                 <tr>
                   <td><code>--reconfigure</code></td>
                   <td>默认关闭</td>
-                  <td>对已初始化目录重新进入配置向导，原地更新主机、端口、模型或 <code>connections.json</code>（详见第 7 节）</td>
+                  <td>对已初始化目录重新进入配置向导，原地更新主机、端口、模型或 <code>connections.json</code>（详见第 8 节）</td>
+                </tr>
+                <tr>
+                  <td><code>--upgrade</code></td>
+                  <td>默认关闭</td>
+                  <td>使用新批次离线包原地升级已有实例，保留存量 <code>state/</code> 配置与 Docker 数据卷（详见第 7 节）</td>
                 </tr>
                 <tr>
                   <td><code>KS_INSTALL_DIR</code></td>
@@ -1283,13 +1289,123 @@ bash install.sh --config ~/ws-off-2.env</code></pre>
         </details>
       </section>
 
-      <!-- 7. 日常运维、重配与排查 -->
-      <section class="chapter" id="sec-ops">
+      <!-- 7. 原地升级 -->
+      <section class="chapter" id="sec-upgrade">
         <div class="chapter-head">
           <span class="chapter-num">7</span>
+          <h2>原地升级（保留配置与数据）</h2>
+        </div>
+        <p class="lead">在保留现有配置目录与 Docker 数据卷的前提下，支持直接原地升级至新版本：在线环境拉取代码后直接重跑启动脚本，离线环境使用新批次安装包并显式传入 <code>--upgrade</code>。</p>
+
+        <div class="cmd-box">
+          <div class="cmd-bar">
+            <span class="cmd-label">在线与离线原地升级命令</span>
+            <button class="copy-btn" type="button" onclick="copyCode(this)">复制命令</button>
+          </div>
+          <pre><code># 1. 在线原地升级：拉取新代码后保持原配置目录与项目前缀不变，直接启动
+git pull
+cd kb-suite/deploy/compose
+./kbsuite.sh up
+
+# 2. 离线原地升级：在新批次离线包目录中指向原安装目录与原项目前缀，追加 --upgrade
+cd /path/to/new-ks-delivery
+KS_INSTALL_DIR=/path/to/existing/workswarm KS_PROJECT=ks-offline bash install.sh --upgrade</code></pre>
+        </div>
+
+        <div class="key-summary">
+          <span><strong>保留内容：</strong><code>state/</code> 配置、凭据、<code>connections.json</code> 与全部 Docker 数据卷</span>
+          <span><strong>替换范围：</strong>仅重建镜像或配置发生变化的容器</span>
+          <span><strong>异常回退：</strong>新版本健康检查失败时自动恢复上一版容器与 <code>runtime/</code></span>
+        </div>
+
+        <div class="notice-warn">
+          <strong>升级前数据备份建议</strong>
+          容器启动或健康检查失败时，脚本能够自动将容器镜像和 <code>runtime/</code> 回滚至上一版本；但如果新版本应用在启动过程中对 PostgreSQL 或 MySQL 执行了不可逆的表结构变更，旧版镜像可能无法直接读取新表结构。正式环境执行升级前，请先备份配置目录（<code>state/</code> 或 <code>$KBS_SECRETS_DIR</code>）及数据库卷。
+        </div>
+
+        <details class="ref-fold">
+          <summary>
+            <span class="fold-title"><span class="fold-caret"></span>查看原地升级执行过程、参数说明与限制条件</span>
+            <span class="fold-meta">--upgrade 流程 / 校验项 / 不可原地变更项</span>
+          </summary>
+          <div class="fold-body">
+            <table>
+              <thead>
+                <tr>
+                  <th>参数或模式</th>
+                  <th>行为说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>./kbsuite.sh up</code>（在线）</td>
+                  <td>自动比对各服务源码输入指纹，仅增量重建有变更的镜像并按依赖顺序替换容器；若需同步调整主机、端口或模型，可改用 <code>./kbsuite.sh --reconfigure up</code>。</td>
+                </tr>
+                <tr>
+                  <td><code>bash install.sh --upgrade</code>（离线）</td>
+                  <td>校验新包 SHA-256 与目标目录项目前缀一致，导入新版镜像（保留旧镜像供回退），将旧 <code>runtime/</code> 暂存为 <code>.runtime.prev</code> 后切换至新版 <code>runtime/</code> 并启动变更容器；全部服务检查通过后更新 <code>.release</code> 并删除 <code>.runtime.prev</code>。</td>
+                </tr>
+                <tr>
+                  <td><code>bash install.sh --upgrade --reconfigure</code></td>
+                  <td>升级镜像的同时交互调整主机名、服务端口、模型参数或 <code>connections.json</code>（也可继续组合 <code>--config &lt;文件&gt;</code>）。</td>
+                </tr>
+              </tbody>
+            </table>
+            <ul>
+              <li><strong>项目前缀必须一致</strong>：离线升级必须沿用原 <code>KS_INSTALL_DIR</code> 与 <code>KS_PROJECT</code>；若不传 <code>--upgrade</code> 直接拿新包运行，脚本会报错拦截以防误覆盖。</li>
+              <li><strong>后端集合须覆盖原实例</strong>：新版本离线包必须包含原实例已启用的全部知识库后端（例如原实例启用 <code>dap,weknora</code> 时，不能用只含 <code>dap</code> 的部分包升级）。</li>
+              <li><strong>锁定项与卷结构保护</strong>：升级过程不允许原地切换认证方式、知识权限开关或知识库后端；如新版本持久化数据卷挂载结构发生变化，脚本会在替换容器前中止并提示先执行数据迁移。</li>
+              <li><strong>中断恢复</strong>：若升级期间因断电或外部中断残留了 <code>.runtime.prev</code> 目录，请核对旧服务状态并清理后再重新执行升级。</li>
+            </ul>
+          </div>
+        </details>
+
+        <details class="ref-fold">
+          <summary>
+            <span class="fold-title"><span class="fold-caret"></span>多实例环境下反查当前服务的项目前缀（KS_PROJECT）与安装目录</span>
+            <span class="fold-meta">按端口查容器 / 查看 .release 与 deploy.env</span>
+          </summary>
+          <div class="fold-body">
+            <p>同一台宿主机上运行了多套实例时，升级前可通过以下两种方式核对目标实例的 <code>KS_PROJECT</code> 与 <code>KS_INSTALL_DIR</code>：</p>
+            <p><strong>方法一：通过运行中的容器按端口反查</strong>（<code>项目前缀</code> 即为 <code>KS_PROJECT</code>，不需要带 <code>-kb</code> 或 <code>-skills</code> 后缀；将 <code>运行目录</code> 末尾的 <code>/runtime/...</code> 去掉即为 <code>KS_INSTALL_DIR</code>）：</p>
+            <div class="ref-pre">
+              <div class="ref-pre-bar">
+                <span>按管理台端口与用户端端口反查实例</span>
+                <button class="copy-btn" type="button" onclick="copyCode(this)">复制</button>
+              </div>
+              <pre><code># 列出所有实例的项目前缀、管理台端口与运行目录
+docker ps -a \
+  --filter "label=com.docker.compose.service=manager-web" \
+  --format '项目前缀={{.Label "com.docker.compose.project"}}\t管理台端口={{.Ports}}\t状态={{.Status}}\t运行目录={{.Label "com.docker.compose.project.working_dir"}}'
+
+# 按需查看对应实例的用户端端口
+docker ps -a \
+  --filter "label=com.docker.compose.service=desktop-https" \
+  --format '项目前缀={{.Label "com.docker.compose.project"}}\t用户端端口={{.Ports}}'</code></pre>
+            </div>
+            <p><strong>方法二：已知安装目录时直接读取目录记录</strong>（<code>.release</code> 格式为 <code>&lt;归档SHA256&gt;:&lt;KS_PROJECT&gt;</code>，冒号后即为项目前缀）：</p>
+            <div class="ref-pre">
+              <div class="ref-pre-bar">
+                <span>从安装目录读取项目前缀与配置</span>
+                <button class="copy-btn" type="button" onclick="copyCode(this)">复制</button>
+              </div>
+              <pre><code># 查看该目录绑定的项目前缀（冒号后的字段即为 KS_PROJECT）
+cat &lt;安装目录&gt;/.release
+
+# 核对该实例的主机、端口、认证方式与知识库后端
+cat &lt;安装目录&gt;/state/deploy.env</code></pre>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- 8. 日常运维、重配与排查 -->
+      <section class="chapter" id="sec-ops">
+        <div class="chapter-head">
+          <span class="chapter-num">8</span>
           <h2>日常运维、重新配置与故障排查</h2>
         </div>
-        <p class="lead">对已初始化实例重复执行启动或安装脚本时，默认沿用已有配置以实现幂等恢复或增量升级；如需调整主机、端口、模型或 <code>connections.json</code>，请显式追加 <code>--reconfigure</code>。</p>
+        <p class="lead">对已初始化实例使用同一版本重复执行启动或安装脚本时，默认沿用已有配置以实现幂等恢复；如需调整主机、端口、模型或 <code>connections.json</code>，请显式追加 <code>--reconfigure</code>。</p>
 
         <div class="cmd-box">
           <div class="cmd-bar">
@@ -1360,7 +1476,7 @@ bash install.sh --reconfigure --config ~/updated.env</code></pre>
               <tbody>
                 <tr>
                   <td><code>Directory is already bound to another bundle or project</code></td>
-                  <td>目标安装目录已绑定其他离线归档或项目前缀。请沿用原目录与前缀执行恢复，或指定新的 <code>KS_INSTALL_DIR</code> 与 <code>KS_PROJECT</code>。</td>
+                  <td>目标安装目录已绑定其他离线归档或项目前缀。若是用新批次离线包原地升级，请追加 <code>--upgrade</code>（参见第 7 节）；否则请沿用原离线包恢复，或指定新的 <code>KS_INSTALL_DIR</code> 与 <code>KS_PROJECT</code>。</td>
                 </tr>
                 <tr>
                   <td><code>Existing data found</code></td>

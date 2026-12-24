@@ -119,11 +119,40 @@ cd kb-suite/deploy/compose
 - **敏感配置分文件保存**：非敏感参数写入 `state/deploy.env`；模型地址、`KBS_LLM_API_KEY` 与模型名以 `0600` 权限写入 `state/secrets.env`，不会写入 `deploy.env`；`KBS_CONNECTIONS_PATH` 指向的 `connections.json` 经校验后以 `0600` 权限复制到 `state/federation/connections.json`。
 - **同机多实例**：需要在一台机器上运行多个独立实例时，通过环境变量分别指定 `KS_INSTALL_DIR` / `KS_PROJECT`（离线）或 `KBS_SECRETS_DIR` / `KBS_ENTERPRISE_PROJECT` / `KBS_PROJECT`（在线）。
 
-## 恢复、重新配置与验收
+## 恢复、原地升级、重新配置与验收
 
-保留安装目录下的 `runtime`、`state`、`.release` 和 Docker 数据卷。使用同一离线包、目录和项目前缀再次执行 `bash install.sh`（或在线再次执行 `./kbsuite.sh up`）时，默认沿用已有配置并打印摘要提示，用于恢复中断的初始化或重启/升级服务，不会重复弹窗打扰。请勿删除 `state` 目录后复用旧数据卷。
+保留安装目录下的 `runtime`、`state`、`.release` 和 Docker 数据卷。使用同一离线包、目录和项目前缀再次执行 `bash install.sh`（或在线再次执行 `./kbsuite.sh up`）时，默认沿用已有配置并打印摘要提示，用于恢复中断的初始化或重启服务，不会重复弹窗打扰。请勿删除 `state` 目录后复用旧数据卷。
 
-若需要在已部署目录上交互修改对外主机、端口、模型配置或 `oauth2` 的 `connections.json`，可显式追加 `--reconfigure`（支持与 `--config <文件>` 联用）：
+### 原地升级（保留存量配置与数据）
+
+升级前建议先备份配置目录（在线为 `$KBS_SECRETS_DIR`，离线为 `<安装目录>/state`）以及数据库卷，防止新版本执行不可逆的表结构变更后需要恢复旧数据。
+
+- **在线原地升级**：在原仓库目录执行 `git pull` 拉取新代码，保持原配置目录与项目前缀不变，直接执行 `./kbsuite.sh up`。脚本自动比对各服务源码指纹并增量重建变化镜像，按组替换变更容器；若新版本健康检查失败，会自动回滚恢复上一版发布。
+- **离线原地升级**：将新批次的 `install.sh` 和 `workswarm-amd64.tar` 放入新目录，保持原有 `KS_INSTALL_DIR` 与 `KS_PROJECT` 不变，显式追加 `--upgrade`：
+
+~~~bash
+# 使用默认安装目录与项目前缀时
+KS_INSTALL_DIR=/path/to/existing/workswarm KS_PROJECT=ks-offline bash install.sh --upgrade
+~~~
+
+执行 `--upgrade` 时，脚本会校验归档 SHA-256 与项目前缀一致，导入新版镜像并暂存旧 `runtime` 为 `.runtime.prev`，随后沿用原 `state/` 配置和 Docker 数据卷，仅重建镜像或配置发生变化的容器；若升级或校验失败，脚本会自动切回原 `runtime` 目录并恢复上一版服务。升级过程同样遵守锁定项约束，新包须包含原实例已启用的全部知识库后端。
+
+如果同一台主机上运行了多套实例，升级前可通过以下两种方式核对目标实例的 `KS_PROJECT` 与 `KS_INSTALL_DIR`：
+
+~~~bash
+# 方式 1：按管理台端口反查各实例的项目前缀（KS_PROJECT）与运行目录（去掉 /runtime/... 即为 KS_INSTALL_DIR）
+docker ps -a \
+  --filter "label=com.docker.compose.service=manager-web" \
+  --format '项目前缀={{.Label "com.docker.compose.project"}}\t管理台端口={{.Ports}}\t运行目录={{.Label "com.docker.compose.project.working_dir"}}'
+
+# 方式 2：已知安装目录时查看 .release（格式为 <归档SHA256>:<KS_PROJECT>）与 state/deploy.env
+cat <安装目录>/.release
+cat <安装目录>/state/deploy.env
+~~~
+
+### 原地重新配置
+
+若需要在已部署目录上交互修改对外主机、端口、模型配置或 `oauth2` 的 `connections.json`，可显式追加 `--reconfigure`（支持与 `--config <文件>` 联用，也可与 `--upgrade` 同时使用）：
 
 ~~~bash
 # 在线重新配置已有实例
