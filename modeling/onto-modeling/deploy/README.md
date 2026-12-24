@@ -132,6 +132,14 @@ Auth 管理令牌 `ONTO_WEB_AUTH_ADMIN_TOKEN` 不生成：它要与独立 Auth �
      docker exec onto-modeling sh -c 'grep -n CLAUDE_CODE_DISABLE_BACKGROUND_TASKS /data/home/.claude/settings.json 2>/dev/null'
      ```
 
+## 项目文件隔离
+
+`preflight.sh` 查询宿主机 Landlock ABI，不按内核版本号推断，也不修改进程权限。预检只作提示，最终以容器中项目进程能否安装规则为准。若 ABI 查询、规则创建或启用失败，Claude CLI 和 Jiuwen Shell 会在执行命令前以 `126` 退出。请检查内核是否启用 Landlock，以及容器安全策略是否允许相关系统调用。
+
+- ABI 1：支持基本文件访问隔离，禁止跨目录重命名和跨目录创建硬链接。
+- ABI 2：增加跨目录重命名和硬链接的授权控制。
+- ABI 3 及以上（推荐）：增加文件截断控制。ABI 1、2 无法通过 Landlock 阻止截断项目外原本有权限修改的文件；需要该保护时请使用 ABI ≥ 3。
+
 ## AVX 指令集要求（x86_64）
 
 捆绑的 Claude Code CLI 是 Bun 编译的原生二进制，要求 CPU 暴露 AVX，否则子进程

@@ -89,14 +89,21 @@ class ProjectScope:
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446
 _PATH_BENEATH, _VERSION, _NO_NEW_PRIVS = 1, 1, 38
 _READ = (1 << 0) | (1 << 2) | (1 << 3)
-_FILE = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 14)
+_RIGHTS_V1 = (1 << 13) - 1
+_REFER = 1 << 13
+_TRUNCATE = 1 << 14
+_FILE_BASE = (1 << 0) | (1 << 1) | (1 << 2)
+
+
+def landlock_abi() -> int:
+    """只查询当前进程可用的 Landlock ABI；不支持或查询失败时返回非正数。"""
+    if sys.platform != "linux" or platform.machine() not in {"x86_64", "aarch64", "riscv64"}:
+        return 0
+    return ctypes.CDLL(None).syscall(_CREATE_RULESET, None, 0, _VERSION)
 
 
 def supports_landlock() -> bool:
-    """只查询内核 ABI，不创建规则或改变调用进程的权限。"""
-    if sys.platform != "linux" or platform.machine() not in {"x86_64", "aarch64", "riscv64"}:
-        return False
-    return ctypes.CDLL(None).syscall(_CREATE_RULESET, None, 0, _VERSION) >= 3
+    return landlock_abi() >= 1
 
 
 def restrict(root: str, env: dict[str, str]) -> None:
@@ -104,8 +111,9 @@ def restrict(root: str, env: dict[str, str]) -> None:
     scope = ProjectScope.for_root(Path(root))
     if scope is None:
         raise PermissionError(DENIED)
-    if not supports_landlock():
-        raise PermissionError("项目文件隔离需要 Landlock ABI 3 或更高版本")
+    abi = landlock_abi()
+    if abi < 1:
+        raise PermissionError("项目文件隔离需要 Landlock ABI 1 或更高版本")
     libc = ctypes.CDLL(None, use_errno=True)
 
     def check(result: int) -> int:
@@ -113,7 +121,12 @@ def restrict(root: str, env: dict[str, str]) -> None:
             raise OSError(ctypes.get_errno(), "项目文件隔离不可用")
         return result
 
-    rights = (1 << 15) - 1
+    rights = _RIGHTS_V1
+    if abi >= 2:
+        rights |= _REFER
+    if abi >= 3:
+        rights |= _TRUNCATE
+    file_mask = _FILE_BASE | (rights & _TRUNCATE)
     ruleset = check(libc.syscall(_CREATE_RULESET, struct.pack("=Q", rights), 8, 0))
 
     def grant(path: Path, access: int) -> None:
@@ -121,7 +134,7 @@ def restrict(root: str, env: dict[str, str]) -> None:
             return
         handle = os.open(path, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW, mode=0o600)
         try:
-            rule = struct.pack("=Qi", access if path.is_dir() else access & _FILE, handle)
+            rule = struct.pack("=Qi", access if path.is_dir() else access & file_mask, handle)
             check(libc.syscall(_ADD_RULE, ruleset, _PATH_BENEATH, rule, 0))
         finally:
             os.close(handle)

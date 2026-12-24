@@ -3,8 +3,10 @@
 import asyncio
 import json
 import os
+import struct
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -137,6 +139,65 @@ assert scope.ProjectScope.for_root(root).root == root
     result = proc.run([sys.executable, "-I", "-c", command, agent_exec.__file__], cwd=tmp_path,
                       capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="需要 Linux 路径句柄")
+@pytest.mark.parametrize("abi, directory_mask, file_mask", [
+    (1, 0x1FFF, 0x0007),
+    (2, 0x3FFF, 0x0007),
+    (3, 0x7FFF, 0x4007),
+    (6, 0x7FFF, 0x4007),
+])
+def test_landlock_negotiates_ruleset_and_path_masks(tmp_path, monkeypatch, abi, directory_mask, file_mask):
+    root = tmp_path / "changesets/project_alpha/assistant"
+    root.mkdir(parents=True)
+    git_file = tmp_path / "workspaces/project_alpha/.git"
+    git_file.parent.mkdir(parents=True)
+    git_file.write_text("合成文件")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(project_scope.platform, "machine", lambda: "x86_64")
+    handled = []
+    granted = {}
+
+    def syscall(number, *args):
+        if number == project_scope._CREATE_RULESET:
+            if args == (None, 0, project_scope._VERSION):
+                return abi
+            handled.append(struct.unpack("=Q", args[0])[0])
+            return os.open(os.devnull, os.O_RDONLY)
+        if number == project_scope._ADD_RULE:
+            access, handle = struct.unpack("=Qi", args[2])
+            for path in (root, git_file):
+                if os.path.samefile(path, handle):
+                    granted[path] = access
+        return 0
+
+    libc = Mock()
+    libc.syscall.side_effect = syscall
+    libc.prctl.return_value = 0
+    monkeypatch.setattr(project_scope.ctypes, "CDLL", lambda *args, **kwargs: libc)
+    assert project_scope.supports_landlock()
+    project_scope.restrict(str(root), {})
+    assert handled == [directory_mask]
+    assert granted == {root: directory_mask, git_file: file_mask}
+    assert libc.syscall.call_args.args[0] == project_scope._RESTRICT_SELF
+
+
+@pytest.mark.parametrize("mode", ["cli", "shell"])
+@pytest.mark.parametrize("abi", [0, -1, 1], ids=["unsupported", "probe-failed", "create-failed"])
+def test_landlock_failure_stops_before_exec(projects, monkeypatch, mode, abi):
+    root, _ = projects
+    monkeypatch.setattr(project_scope, "landlock_abi", lambda: abi)
+    libc = Mock()
+    libc.syscall.return_value = -1
+    monkeypatch.setattr(project_scope.ctypes, "CDLL", lambda *args, **kwargs: libc)
+    monkeypatch.setenv(project_scope.SCOPE_ENV, str(root))
+    monkeypatch.delenv(agent_exec.AGENT_USER_ENV, raising=False)
+    monkeypatch.setattr(os, "execve", lambda *args: pytest.fail("不应启动未隔离的进程"))
+    assert project_scope.supports_landlock() == (abi >= 1)
+    assert agent_exec.main(["agent_exec.py", mode, "true"]) == 126
+    assert libc.syscall.call_count == (1 if abi >= 1 else 0)
+    assert not (root.parent / ".runtime").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="需要 POSIX shell")
