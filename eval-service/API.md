@@ -72,7 +72,7 @@ Neo4j 问答评测（查询已有数据、导入业务数据）在 `POST /packag
 | `GET /runs/{id}/results` | 有界分页用例摘要。执行异常和判分异常用 `error` 返回原因（message 最多 256 字符）。回答待核实的用例可带 `answer_admission`，其中 `status` 区分 `missing_input`、`unnecessary_clarification`、`incomplete` 和 `unverifiable`，`reason` 提供原因。评测收到 Consumer 的人工等待终态时进入待核实。`SESSION_PREPARE_FAILED` 会换新会话重试 |
 | `GET /runs/{id}/results/{case_id}/answer` | 单用例完整答案、判分、改判历史及未获得答案时的完整原因（不超过 1000 字符） |
 | `GET /runs/{id}/results/{case_id}/evidence` | 从 consumer 按需读取有界执行事件索引，不复制完整工具报文；反馈轮次没有 consumer 运行，返回 unavailable |
-| `GET /runs/{id}/report` | 可重建的统计投影、包与模型引用 |
+| `GET /runs/{id}/report` | 可重建的统计投影、包与问答模型快照。`model.parameters` 记录轮次生效的 temperature、max_tokens、timeout（秒）和采样参数，未指定的 top_p、seed 为 null（N/A）。单次请求的输出上限可能随剩余上下文缩减。`model.revision` 仅根据所选模型的标识、供应商、模型名和生效参数计算。新轮次需先升级 Consumer 的 `POST /agentic/internal/evaluation/model-snapshot` 接口。旧轮次恢复仍校验原模型列表摘要，不回填历史参数。 |
 | `POST /runs/{id}/cancel`、`/resume`、`/credentials` | 取消意图、对账恢复或更新内存授权；反馈轮次返回 not_applicable（409）。恢复后返回加入原调度的轮次，可能先排队。未发往 Consumer 的排队任务可立即取消。与 `POST /runs` 一样可带请求头 `X-Refresh-Token`（不超过 8 KiB），执行引擎只在内存中保存，用于 access token 到期前自动续期；登录失效时轮次以 `login_expired`（401）进入待授权 |
 | `POST /runs/{id}/results/{case_id}/override` | verdict、reason、revision；保留审计，不允许无答案或活动任务改判；求解验证返回 override_unsupported（409）。改判只重建报告，优化建议标 `suggestions_stale`，用户点“重新生成”时才重跑。反馈轮次在待负责人确认时可改判，可带 reference（≤4000 字）补标准答案，判为 pass 即“用户误判”，不进入优化建议；改判后该轮优化建议立即重新生成；已提交交付且建议正在生成时返回 invalid_state（409） |
 | `DELETE /runs/{id}` | 删除评测记录并清理自有资源，清理任务可重试。反馈轮次封板后可删除，其问题簇回到就绪并进入下一个反馈轮次。已结束（completed / cancelled / failed）可删除；interrupted / waiting_auth 在没有 executing / unknown 用例时可删除；执行中或仍有未对账提交返回 run_active（409），须先停止评测 |

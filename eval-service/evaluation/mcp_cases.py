@@ -94,9 +94,7 @@ def prepare(engine, owner, run, token):
     private = engine.consumer.ensure(token, run['id'])
     if run.get('judge') and run['judge'] != engine.judge.profile_for_run(run['judge'], owner=owner):
         raise Failure('configuration_changed', 'Judge 配置已变化', 409)
-    profile = engine.consumer.profile(token, private, run.get('model_profile_id', ''))
-    if run.get('model') and profile != run['model']:
-        raise Failure('configuration_changed', '问答模型配置已变化', 409)
+    profile = engine.consumer.run_profile(token, private, run)
     engine.consumer.install(token, private, raw, release)
     engine.update(owner, run['id'], model=profile, installed=True, workspace=private, managed_workspace=True)
     local = None

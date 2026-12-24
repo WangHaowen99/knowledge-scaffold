@@ -19,7 +19,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_UP, Decima
 
 import yaml
 
-from .artifacts import CHINA, clip, redact
+from .artifacts import CHINA, clip, model_details, redact
 from .core import Failure, canonical, digest
 from .packages import unpack
 
@@ -980,6 +980,7 @@ def render_report(run, stem, now):
     lines = [f"# 求解验证报告 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}", '',
              '> 验证方式：独立评测服务从 Hub 固定版本取包，由智能体逐用例调用求解能力，按确定性断言判定（不经 Judge）',
              f"> 轮次：{run['id']}",
+             *model_details(run),
              f"> 知识包版本：{base.get('version') or ran.get('version') or ''}",
              f"> 数据源：{run.get('data_source_name') or ''}", f"> 求解验证集：{run.get('solver_set_name') or ''}", '',
              '## 总览', '', f"- 用例：{totals['total']}", f"- 通过 {totals['passed']} / 未通过 {totals['failed']}"]
