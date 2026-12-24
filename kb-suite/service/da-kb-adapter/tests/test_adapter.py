@@ -740,9 +740,9 @@ def test_office_uses_personal_pipeline_and_forwards_markdown(client, fake, tmp_p
     monkeypatch.setattr(mineru_client, "_transport", httpx.MockTransport(parse))
     if chunked:
         begin = client.post("/v1/uploads", json={"kb_id": "da_k1", "file_name": name, "file_size": 6}).json()
-        path = f"/v1/uploads/{begin['upload_id']}"
-        client.put(path + "/parts/0", content=b"office").raise_for_status()
-        response = client.post(path + "/complete", data=form)
+        upload_id = begin["upload_id"]
+        client.put(f"/v1/uploads/{upload_id}/parts/0", content=b"office").raise_for_status()
+        response = client.post(f"/v1/uploads/{upload_id}/complete", data=form)
     else:
         response = client.post("/v1/kbs/da_k1/documents", files={"file": (name, b"office")}, data=form)
     assert response.status_code == 201
