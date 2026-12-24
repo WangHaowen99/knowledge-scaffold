@@ -373,7 +373,9 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 
 ### 9.9 MinerU 设置（`mineru.settings`）
 
-整套部署共用一份 MinerU 设置：知识库页保存在 gateway 里，gateway 交给每个声明了 `mineru.settings` 的后端。保存时交一次；后端每次变得可用（第一次应答、重启或断开后恢复）时再交一次，免得后端自己的那份被部署步骤重置。还没保存过时 gateway 不交，后端用自己部署时的 MinerU 配置。
+有用户身份时，网关按租户和用户保存个人设置，不修改部署配置。DA 适配器可在 `GET /v1/capabilities` 的 `personal_mineru_file_types` 中声明个人 MinerU 支持的扩展名（小写、不带点）。网关仅在当前用户启用 MinerU 后，把该清单合并到 `GET /v1/backends` 的 DAP `file_types`。旧适配器未声明该字段时，只追加原有的 PDF 和图片格式。普通上传和分片完成时，网关通过 `personal_parsers` 表单字段传递该用户的解析配置。
+
+无用户身份的部署级设置仍由网关交给声明了 `mineru.settings` 的后端；后端恢复时重新下发，没有已保存设置时沿用其部署配置。
 
 设置的形状：`{"enabled": true, "api_url": "http://mineru.example.com:8000", "mode": "pipeline"}`。
 
@@ -391,8 +393,8 @@ WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件�
 gateway 给知识库页的接口（`manage` 权限）：
 
 - `GET /v1/mineru` → `{"saved", "modes", "checks", "backends": [{"id", "label", "healthy", "supported"}]}`：不访问后端和 MinerU，页面打开时用。`checks` 是保存下来的测试结果，按 MinerU 地址：`{地址: {"connectivity": {"tested_at", "backends"}, "modes": {模式: 校验结果}, "updated_at"}}`，最多保留最近 20 个地址。
-- `GET /v1/mineru/status` → `{"backends": [{"id", "label", "healthy", "supported", "current" | "error"}]}`：逐个问后端现在生效的设置和能否连上 MinerU。
-- `PUT /v1/mineru`：保存并交给各后端，`backends` 里是各后端采用后的结果。
+- `GET /v1/mineru/status`：个人设置返回各后端的支持情况和个人开关状态；部署级设置返回后端生效配置或错误。
+- `PUT /v1/mineru`：个人设置只保存到当前用户目录；部署级设置保存并交给相应后端。
 - `POST /v1/mineru/test` → `{"api_url", "tested_at", "backends": [{…, "status" | "error"}]}`，结果存进 `checks`。
 
 测试结果一直保存，直到对同一个地址再测一次：MinerU 的部署后来变了，由用户自己重新测试，gateway 不会自己重测。

@@ -10,7 +10,11 @@ type Value = Record<string, unknown>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Backend-wide settings (contract 9.4), drawn from the backend's ``settings_schema``; only changed fields are sent. */
-export default function BackendSettings({ backend, schema }: { backend: BackendInfo; schema: JsonSchema }) {
+export default function BackendSettings({ backend, schema, showScopeHint = true }: {
+  backend: BackendInfo;
+  schema: JsonSchema;
+  showScopeHint?: boolean;
+}) {
   const notify = useToast();
   const [initial, setInitial] = useState<Value | null>(null);
   const [value, setValue] = useState<Value>({});
@@ -54,7 +58,9 @@ export default function BackendSettings({ backend, schema }: { backend: BackendI
   return (
     <section className="backend-settings">
       <h3 className="section-title">{backend.label}</h3>
-      <div className="field-hint backend-settings-hint">对该后端上的全部知识库生效</div>
+      {showScopeHint && (
+        <div className="field-hint backend-settings-hint">{rpc.enterprise ? '仅对本人后续上传生效' : '对该后端上的全部知识库生效'}</div>
+      )}
       {error ? (
         <div className="error-box" style={{ marginBottom: 14 }}>
           {error}

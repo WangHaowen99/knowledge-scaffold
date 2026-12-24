@@ -281,7 +281,7 @@ def test_members_without_personal_key_share_one_engine(pool, tmp_path):
         await manager.send("p1", tmp_path, "二", username="employee_0002")
         assert len(created) == 1  # 都用管理员配置：不重连
         assert created[0].options.env["ANTHROPIC_AUTH_TOKEN"] == ADMIN_KEY
-        assert created[0].options.settings is None
+        assert json.loads(created[0].options.settings)["env"]["ANTHROPIC_AUTH_TOKEN"] == ADMIN_KEY
         assert created[0].queries == ["一", "二"]
         await manager.shutdown()
 
@@ -309,7 +309,7 @@ def test_owner_personal_key_used_whoever_sends(pool, data_dir, tmp_path):
         # 个人 Key 同时经 --settings 注入，盖过部署机 ~/.claude/settings.json 的 env
         flag_env = json.loads(created[0].options.settings)["env"]
         assert flag_env["ANTHROPIC_AUTH_TOKEN"] == USER_KEY
-        assert all(name.startswith("ANTHROPIC_") for name in flag_env)
+        assert flag_env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
 
         # 本轮没结束时再发：仍是所有者的配置，消息排在这一步后面送达，不重连
         await manager.send("p1", tmp_path, "补充", username="")
@@ -337,7 +337,7 @@ def test_owner_clearing_personal_key_reconnects_with_admin_config(pool, data_dir
         assert session.model_owner == ""
         assert len(created) == 2
         assert created[1].options.env["ANTHROPIC_AUTH_TOKEN"] == ADMIN_KEY
-        assert created[1].options.settings is None  # 管理员配置：原行为，不加 --settings
+        assert json.loads(created[1].options.settings)["env"]["ANTHROPIC_AUTH_TOKEN"] == ADMIN_KEY
         assert created[1].queries == ["二"]
         await manager.shutdown()
 

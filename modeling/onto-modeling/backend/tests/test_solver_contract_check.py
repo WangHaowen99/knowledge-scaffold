@@ -21,7 +21,7 @@ from app.services import solver as solver_service
 from app.services import solver_contract
 from app.services import deterministic_contract
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
-from tests.publish_fixtures import complete_publish_stages
+from tests.publish_fixtures import VALID_OPERATION_MD, complete_publish_stages
 from tests.test_solver_evaluator_contract import (
     FACTORS,
     LOOKUP_OBJECT,
@@ -163,8 +163,8 @@ def _item(solver_key: str = "plan_route", operation: str = "规划路线", **bin
 def _project(manager: WorkspaceManager, *, evaluator: str | None = EVALUATOR_PY) -> tuple[str, Path]:
     pid = manager.create_project("求解门禁")["id"]
     root = manager.project_root(pid)
-    (root / "ontology" / "operation" / "规划路线.md").write_text("# 规划路线\n", encoding="utf-8")
-    (root / "ontology" / "operation" / "查询站点.md").write_text("# 查询站点\n", encoding="utf-8")
+    (root / "ontology" / "operation" / "规划路线.md").write_text(VALID_OPERATION_MD, encoding="utf-8")
+    (root / "ontology" / "operation" / "查询站点.md").write_text(VALID_OPERATION_MD, encoding="utf-8")
     if evaluator is not None:
         (root / "ontology" / "scripts" / "route_eval.py").write_text(evaluator, encoding="utf-8")
     # 发布与发布体检都基于 HEAD 提交：Operation 文档与评估器先提交（相当于 agent 的阶段提交）

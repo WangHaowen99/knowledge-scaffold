@@ -2,8 +2,8 @@ import { useCallback } from 'react';
 import { useApp } from '../../app/context.js';
 import { Icon, Select, Tabs } from '../../ui/index.jsx';
 import {
-  FILTERS, RECORD_PAGE, auditKey, canIgnore, canRollback, evaluationLine, formatAt, isFeedback, mode, rate, reasonTitle,
-  recordsSignature, runKey, version,
+  FILTERS, RECORD_PAGE, afterMainScore, auditKey, canIgnore, canRollback, evaluationLine, formatAt, isFeedback,
+  mainScore, mode, passedCount, rate, reasonTitle, recordsSignature, runKey, version,
 } from './flywheelModel.js';
 import { StatusChip, TextLink } from './FlywheelCards.jsx';
 import { useLoadMore, useRecordPages } from './useRecordPages.js';
@@ -25,6 +25,24 @@ function RunActions({ run, state, onAction }) {
   );
 }
 
+function scoreCell(run) {
+  if (run.kind === 'pattern') return <span className="xs muted">{run.pattern?.name || run.pattern_id || '模式候选'}</span>;
+  if (run.kind === 'release') return <span className="xs muted">{(run.release_gate?.candidate_run_ids || []).length} 个候选合并</span>;
+  const before = mainScore(run);
+  const after = afterMainScore(run);
+  if (before == null) {
+    if (isFeedback(run)) return <span className="muted">用户反馈</span>;
+    return run.cases?.total ? <span className="mono">{passedCount(run.cases)}</span> : '—';
+  }
+  return (
+    <span className="mono">
+      {rate(before)}
+      {after != null ? <> <span className="muted">→</span> <span className="fw-up">{rate(after)}</span></> : null}
+      {run.cases?.total ? <span className="fw-sub">{passedCount(run.cases)}</span> : null}
+    </span>
+  );
+}
+
 function RunRow({ run, state, onAction }) {
   const evaluation = ['blocked', 'expired'].includes(run.status) ? reasonTitle(run) : evaluationLine(run);
   return (
@@ -39,14 +57,7 @@ function RunRow({ run, state, onAction }) {
         {run.target_version ? <> <span className="muted">→</span> {version(run.target_version)}</> : null}
         {run.kind === 'rollback' && run.status === 'restored' ? <span className="fw-sub">仅恢复建模内容</span> : null}
       </td>
-      <td>
-        {run.score == null ? (isFeedback(run) ? <span className="muted">用户反馈</span> : '—') : (
-          <span className="mono">
-            {rate(run.score)}
-            {run.after_score != null ? <> <span className="muted">→</span> <span className="fw-up">{rate(run.after_score)}</span></> : null}
-          </span>
-        )}
-      </td>
+      <td>{scoreCell(run)}</td>
       <td>
         <StatusChip run={run} />
         {evaluation ? <span className="fw-sub">{evaluation}</span> : null}
@@ -85,7 +96,7 @@ function RunsTable({ state, filter, onAction }) {
   const sentinel = useLoadMore(pages.more, !pages.done && !pages.error, pages.items.length);
   return (
     <table className="tbl compact fw-tbl">
-      <thead><tr><th>运行 / 触发时间</th><th>处理方式</th><th>版本变化</th><th>严格通过率</th><th>处理结果</th><th>操作</th></tr></thead>
+      <thead><tr><th>运行 / 触发时间</th><th>处理方式</th><th>版本变化</th><th>主分 / 通过题数</th><th>处理结果</th><th>操作</th></tr></thead>
       <tbody>
         {pages.items.map((run) => <RunRow key={run.id} run={run} state={state} onAction={onAction} />)}
         <ListEnd pages={pages} colSpan={6} sentinel={sentinel}

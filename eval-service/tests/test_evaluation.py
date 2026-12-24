@@ -133,6 +133,12 @@ class Dependencies:
             if found is None: raise Failure('dependency_rejected','Not found',404,'dependency',upstream_status=404)
             return found
         if path=='/agentic/model-profiles': return {'default_profile_id':'global:synthetic','profiles':self.profiles}
+        if path=='/agentic/internal/evaluation/runtime':
+            if getattr(self, 'consumer_runtime_missing', False):
+                raise Failure('not_found','Not found',404)
+            return getattr(self, 'consumer_runtime', {'build_revision':'sha256:'+'a'*64,'evaluation_isolation':1,'passive_reflection_enabled':False})
+        if path.startswith('/agentic/performance/runs/'):
+            return getattr(self, 'performance_response', {'tokens_input': 100, 'tokens_output': 50, 'duration_ms': 250})
         if path.endswith('/import-zip'): return {'success':True}
         if path.endswith('/active-version'): return {'active_version':kwargs['json']['version']}
         if path.endswith('/data-source') and method=='GET': return {'configured':False}

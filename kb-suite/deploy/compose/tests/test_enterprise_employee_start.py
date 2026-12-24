@@ -442,6 +442,10 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
         if args[-4:] == ("run", "--rm", "--no-deps", "authz-migrate"):
             steps.append("authz-migrate")
             return subprocess.CompletedProcess(args, 0, stdout=b"")
+        if args[-11:-3] == ("run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh"):
+            assert args[-2] == "-c" and "enterprise-migrate-plugins.py --check-only" in args[-1]
+            steps.append(f"seed_plugins:{args[-3]}")
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
         raise AssertionError("unexpected container command")
 
     def up(project, services, timeout, **kwargs):
@@ -467,7 +471,8 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     if authz == "off":
         expected += ["weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app", "configure_weknora"]
     expected += list(start.stores_for(("dap",) if authz == "on" else ()))
-    expected += list(start.ENGINES) + list(start.PLATFORM[6:]) + ["check_ports"]
+    expected += list(start.ENGINES) + ["seed_plugins:agentserver", "seed_plugins:gateway"]
+    expected += list(start.PLATFORM[6:]) + ["check_ports"]
     if authz == "on":
         expected += ["check_knowledge"]
     expected += ["initialize_manager"]
@@ -786,7 +791,8 @@ def test_demo_idp_login_page_links_back_to_swarm_native_login():
     config = employee.demo_idp.connections(15198, 15199, intranet_profile=True, organization_id="workswarm")
     assert config["connections"][0]["organization_id"] == "workswarm"
     assert employee.demo_idp.matches_demo(config, 15198, 15199, intranet_profile=True)
-    app = employee.demo_idp.create_app(config, {"owner": "pw1", "reader": "pw2"}, intranet_profile=True)
+    passwords = {name: secrets.token_urlsafe(24) for name in employee.demo_idp.PEOPLE}
+    app = employee.demo_idp.create_app(config, passwords, intranet_profile=True)
     assert not any(route.path.startswith("/oidc") for route in app.routes)
     client = config["connections"][0]
     from fastapi.testclient import TestClient
@@ -802,6 +808,16 @@ def test_demo_idp_login_page_links_back_to_swarm_native_login():
                 "display": client["display"],
             },
         )
+        invalid_password = secrets.token_urlsafe(24)
+        rejected = http.post(response.request.url, data={"username": "operator_a", "password": invalid_password})
+    assert rejected.status_code == 401
+    assert "企业账号或密码有误" in rejected.text
+    assert invalid_password not in rejected.text
+    for page in (response, rejected):
+        assert '<form method="post">' in page.text
+        assert 'name="username"' in page.text and 'name="password"' in page.text
+        assert "或使用Swarm原生账号" in page.text
+        assert "<!--BLUEPRINT-->" not in page.text and "/*LOGIN_THEME*/" not in page.text
     assert response.status_code == 200
     assert 'href="http://127.0.0.1:15199/auth"' in response.text
     assert "使用 Swarm 原生账号登录" in response.text

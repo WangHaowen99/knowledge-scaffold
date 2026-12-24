@@ -35,18 +35,14 @@ const ADDRESS_HINT = '同一台机器上的 MinerU 填 http://host.docker.intern
  * address) without asking MinerU anything; 测试 checks the connection and the chosen mode, picking a mode
  * checks it once, and results are kept until run again. The backends' own states load beside it.
  */
-// Session cache so switching between MinerU / 语音转写 / 视频理解 renders immediately without blocking.
-let cachedOverview: Overview | null = null;
-let cachedStatuses: BackendEntry[] | null = null;
-
 export default function MineruSettings({ onClose, head }: { onClose: () => void; head?: ReactNode }) {
   const notify = useToast();
-  const [overview, setOverview] = useState<Overview | null>(cachedOverview);
-  const [form, setForm] = useState<MineruSetting>(() => (cachedOverview ? initialSetting(cachedOverview) : EMPTY));
-  const [records, setRecords] = useState<Record<string, AddressRecord>>(() => cachedOverview?.checks ?? {});
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [form, setForm] = useState<MineruSetting>(EMPTY);
+  const [records, setRecords] = useState<Record<string, AddressRecord>>({});
   const [running, setRunning] = useState<Record<string, boolean>>({});
-  const [statuses, setStatuses] = useState<BackendEntry[] | null>(cachedStatuses);
-  const [loadingStatus, setLoadingStatus] = useState(cachedStatuses === null);
+  const [statuses, setStatuses] = useState<BackendEntry[] | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +57,6 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
   const keep = (address: string, change: (r: AddressRecord) => AddressRecord) =>
     setRecords((cur) => {
       const next = { ...cur, [address]: change(cur[address] ?? {}) };
-      if (cachedOverview) cachedOverview = { ...cachedOverview, checks: next };
       return next;
     });
 
@@ -87,7 +82,6 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
       rpc
         .call<{ backends: BackendEntry[] }>('mineru.status')
         .then((data) => {
-          cachedStatuses = data.backends;
           if (!alive) return;
           setStatuses(data.backends);
           setLoadingStatus(false);
@@ -102,10 +96,9 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
     rpc
       .call<Overview>('mineru.get')
       .then((data) => {
-        cachedOverview = data;
         if (!alive) return;
         setOverview(data);
-        setForm((cur) => (cachedOverview === data && overview ? cur : initialSetting(data)));
+        setForm(initialSetting(data));
         setRecords(data.checks ?? {});
         fetchStatus();
       })
@@ -158,16 +151,14 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
     setSaving(true);
     try {
       const data = await rpc.call<Overview>('mineru.put', { ...form, api_url: url });
-      cachedOverview = { ...data, checks: records };
-      cachedStatuses = data.backends;
-      setOverview(cachedOverview);
+      setOverview({ ...data, checks: records });
       setForm(data.saved ?? form);
       setStatuses(data.backends);
       setLoadingStatus(false);
       // the file types a backend takes follow this setting (PDF, Office and images once MinerU is on)
       await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
-      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存，对所有知识后端生效', failed.length > 0);
+      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置', failed.length > 0);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -210,7 +201,7 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
               setForm({ ...form, enabled });
               if (enabled) void check(form.mode, false);
             }}
-            label="用 MinerU 解析 PDF 和图片"
+            label="用 MinerU 解析 PDF、Word、PPT 和图片"
           />
           <section className="mineru-section">
             <label className="mineru-section-title" htmlFor="mineru-url">

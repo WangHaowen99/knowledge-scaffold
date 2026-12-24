@@ -265,6 +265,33 @@ def table_headers(root: Path) -> dict[str, list[str]]:
     return inherited_tables.merge(root, tables)
 
 
+def _source_column_facts(path: Path, text: Path) -> dict:
+    if path.suffix.lower() != DATASOURCE_SUFFIX:
+        return {}
+    try:
+        facts = source_facts(text.read_text(encoding='utf-8')) or {}
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(NO_TEXT_MESSAGE.format(path.name)) from error
+    tables = facts.get('tables')
+    return tables if isinstance(tables, dict) else {}
+
+
+def _apply_column_facts(profile: dict, table) -> None:
+    if not isinstance(table, dict) or not isinstance(table.get('columns'), list):
+        return
+    for item in table['columns']:
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+            continue
+        column = profile['columns'].get(item['name'])
+        if column is None:
+            continue
+        source_type = field_semantics.source_column_type(item.get('type'))
+        column.update(source_type=source_type, masked=item.get('masked') is True)
+        if column['masked']:
+            # 样本类别仍留作脱敏后展示统计；推断不能把哈希、区间等误写成真实字符串。
+            column['inferred'] = source_type
+
+
 def read_profiles(path: Path) -> dict[str, dict]:
     """表格文件 → {表名: 取值画像}。每表最多读 PROFILE_ROW_LIMIT 行，画像只含计数、不含原值。
 
@@ -277,6 +304,7 @@ def read_profiles(path: Path) -> dict[str, dict]:
             raise ValueError(NO_TEXT_MESSAGE.format(path.name))
         profiles = {}
         dictionaries = table_sources.read_dictionary_fields(path)
+        source_tables = _source_column_facts(path, text)
         for name, rows in sheets.items():
             if name in dictionaries:
                 fields = dictionaries[name]
@@ -287,6 +315,7 @@ def read_profiles(path: Path) -> dict[str, dict]:
                 continue
             profile = field_semantics.profile_table(rows)
             if profile:
+                _apply_column_facts(profile, source_tables.get(name))
                 profiles[name] = profile
         return profiles
     if path.suffix.lower() == ".csv":

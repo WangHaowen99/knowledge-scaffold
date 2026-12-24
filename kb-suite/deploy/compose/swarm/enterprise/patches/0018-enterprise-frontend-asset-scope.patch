@@ -1,0 +1,19 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/assetTransfer.ts b/jiuwenswarm/channels/web/frontend/src/features/assetTransfer.ts
+index e8afbbe..88237ca 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/assetTransfer.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/assetTransfer.ts
+@@ -8,4 +8,6 @@
+ // 不做业务分支；各 kind 的差异全部留在服务端适配器层。
+ import { gatewayFetch } from '../services/gatewayFetch';
++import { buildRuntimeIdentityHeaders } from '../services/runtimeScope';
++import { generateUuidV4 } from '../utils/uuid';
+ import { webRequest } from '../services/webClient';
+ import { saveBlobWithResult, type BlobSaveResult } from '../utils/desktopSave';
+@@ -183,5 +185,6 @@ export async function uploadAssetPackage(file: File, deps: AssetTransferDeps = {
+   let response: Response;
+   try {
+-    response = await doFetch(ASSET_UPLOAD_ENDPOINT, { method: 'POST', body: form });
++    const headers = buildRuntimeIdentityHeaders(generateUuidV4(), {});
++    response = await doFetch(ASSET_UPLOAD_ENDPOINT, { method: 'POST', headers, body: form });
+   } catch (error) {
+     throw new AssetTransferError(

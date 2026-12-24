@@ -1,0 +1,37 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+index d276f8d..268689d 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+@@ -245,5 +245,5 @@ export function CatalogPage({
+                       ) : undefined
+                     }
+-                    label={labelTags}
++                    label={isMine ? [t(`agentManagement.source.${item.source}`), ...(labelTags ?? [])] : labelTags}
+                     description={description}
+                     defaultButton={defaultButton}
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index 8d0c80b..14911a5 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -5457,6 +5457,6 @@
+     "source": {
+       "builtin": "Official",
+-      "local": "Mine",
+-      "hub": "Hub"
++      "local": "Created or imported",
++      "hub": "Installed from Enterprise Marketplace"
+     },
+     "categoryLabel": "Expert categories",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 6184461..52fd851 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -5454,6 +5454,6 @@
+     "source": {
+       "builtin": "官方",
+-      "local": "我的",
+-      "hub": "Hub"
++      "local": "本地创建或导入",
++      "hub": "企业广场安装"
+     },
+     "categoryLabel": "专家分类",

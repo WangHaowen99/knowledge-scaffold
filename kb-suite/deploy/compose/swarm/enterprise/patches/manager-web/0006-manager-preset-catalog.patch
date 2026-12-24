@@ -1,0 +1,470 @@
+diff --git a/applications/manager/manager_server/src/manager_server/app.py b/applications/manager/manager_server/src/manager_server/app.py
+index 4ca5c0f..323f1f7 100644
+--- a/applications/manager/manager_server/src/manager_server/app.py
++++ b/applications/manager/manager_server/src/manager_server/app.py
+@@ -24,4 +24,5 @@ from manager_server.routers.register import router_register
+ from manager_server.schedulers.approval_expirer import run_approval_expirer_loop
+ from manager_server.schedulers.heartbeat_scanner import run_heartbeat_scan_loop
++from manager_server.schedulers.preset_export import run_preset_export
+ from manager_server.security.keys import get_or_create_manager_signing_key
+ from manager_server.security.sign_provider import set_manager_signing_key
+@@ -55,4 +56,5 @@ async def lifespan(application: FastAPI):
+ 
+     stop = asyncio.Event()
++    preset_task = asyncio.create_task(run_preset_export(db_handler))
+     scan_task = asyncio.create_task(run_heartbeat_scan_loop(stop, db_handler, redis_client))
+     expire_task = asyncio.create_task(
+@@ -73,5 +75,6 @@ async def lifespan(application: FastAPI):
+     expire_task.cancel()
+     deploy_task.cancel()
+-    for task in (scan_task, expire_task, deploy_task):
++    preset_task.cancel()
++    for task in (scan_task, expire_task, deploy_task, preset_task):
+         try:
+             await task
+diff --git a/applications/manager/manager_server/src/manager_server/core/template/mcp_template.py b/applications/manager/manager_server/src/manager_server/core/template/mcp_template.py
+index 6e1a982..3212368 100644
+--- a/applications/manager/manager_server/src/manager_server/core/template/mcp_template.py
++++ b/applications/manager/manager_server/src/manager_server/core/template/mcp_template.py
+@@ -15,4 +15,5 @@ from manager_server.core.template.push_template_to_gateway import (
+ )
+ from manager_server.infrastructure.common import resolve_order_by
++from manager_server.schedulers.preset_export import notify_preset_change
+ from manager_server.infrastructure.utils import iso_datetime, new_uuid4, utc_now
+ from manager_server.models.template_models import MCP_TEMPLATE_TABLE_DEF
+@@ -97,4 +98,5 @@ class McpTemplateService:
+         payload.setdefault("updated_at", now)
+         created = await self._handler.create(_TABLE, payload)
++        notify_preset_change()
+         return row_to_out(created)
+ 
+@@ -201,4 +203,5 @@ class McpTemplateService:
+         if row is None:
+             return None
++        notify_preset_change()
+         counts = await self._reference_counts()
+         return row_to_out(row, reference_count=counts.get(str(row.template_id), 0))
+@@ -214,3 +217,6 @@ class McpTemplateService:
+             template_id,
+         )
+-        return await self._handler.delete(_TABLE, {"template_id": template_id})
++        deleted = await self._handler.delete(_TABLE, {"template_id": template_id})
++        if deleted:
++            notify_preset_change()
++        return deleted
+diff --git a/applications/manager/manager_server/src/manager_server/core/template/skill_prebuilt_template.py b/applications/manager/manager_server/src/manager_server/core/template/skill_prebuilt_template.py
+index 5171c96..697238a 100644
+--- a/applications/manager/manager_server/src/manager_server/core/template/skill_prebuilt_template.py
++++ b/applications/manager/manager_server/src/manager_server/core/template/skill_prebuilt_template.py
+@@ -15,4 +15,5 @@ from manager_server.core.template.push_template_to_gateway import (
+ )
+ from manager_server.infrastructure.common import resolve_order_by
++from manager_server.schedulers.preset_export import notify_preset_change
+ from manager_server.infrastructure.utils import iso_datetime, new_uuid4, utc_now
+ from manager_server.models.template_models import SKILL_PREBUILT_TEMPLATE_TABLE_DEF
+@@ -116,4 +117,5 @@ class SkillPrebuiltTemplateService:
+         payload.setdefault("updated_at", now)
+         created = await self._handler.create(_TABLE, payload)
++        notify_preset_change()
+         return row_to_out(created)
+ 
+@@ -257,4 +259,5 @@ class SkillPrebuiltTemplateService:
+         if row is None:
+             return None
++        notify_preset_change()
+         counts = await self._reference_counts()
+         return row_to_out(row, reference_count=counts.get(str(row.template_id), 0))
+@@ -272,4 +275,7 @@ class SkillPrebuiltTemplateService:
+             template_id,
+         )
+-        return await self._handler.delete(_TABLE, {"template_id": template_id})
++        deleted = await self._handler.delete(_TABLE, {"template_id": template_id})
++        if deleted:
++            notify_preset_change()
++        return deleted
+ 
+diff --git a/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+new file mode 100644
+index 0000000..21c36c2
+--- /dev/null
++++ b/applications/manager/manager_server/src/manager_server/schedulers/preset_export.py
+@@ -0,0 +1,96 @@
++import asyncio
++import hashlib
++import json
++import os
++import re
++import tempfile
++from pathlib import Path
++
++from manager_server.infrastructure.logger import get_logger
++from manager_server.models.template_models import MCP_TEMPLATE_TABLE_DEF, SKILL_PREBUILT_TEMPLATE_TABLE_DEF
++
++_log = get_logger(__name__)
++_dirty = asyncio.Event()
++_tables = {"skill": SKILL_PREBUILT_TEMPLATE_TABLE_DEF, "agent-mcp": MCP_TEMPLATE_TABLE_DEF}
++_private = re.compile(
++    r"(?i)(?:[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:\d{1,3}\.){3}\d{1,3}\b|"
++    r"\b(?:[a-z0-9_-]+\.)+[a-z]{2,}\b|\b(?:bearer|authorization|password|api[_-]?key|token|secret)\b|"
++    r"[\w.+-]+@[\w.-]+|[\w-]{36,}|[\r\n])"
++)
++
++
++def notify_preset_change():
++    _dirty.set()
++
++
++def _safe_text(value, fallback, size):
++    text = str(value or "").strip()
++    return fallback if not text or _private.search(text) else text[:size]
++
++
++def public_entry(kind, row):
++    source = getattr(row, "source_id", None)
++    skill_id = getattr(row, "skill_id", None)
++    linked = kind == "skill" and source in {"corp-skills", "swarmskillhub"} and skill_id
++    identity = [kind, row.template_id]
++    if kind == "skill" and source and skill_id:
++        identity = [kind, "enterprise" if linked else source, skill_id]
++    digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
++    title = _safe_text(row.template_name, "Skill" if kind == "skill" else "MCP", 128)
++    entry = {
++        "key": "preset-" + digest, "kind": kind, "title": title,
++        "description": _safe_text(row.description, "", 512),
++        "revision": _safe_text(getattr(row, "version_id", None), "", 64),
++        "updated": str(row.updated_at or row.created_at or ""),
++    }
++    if linked and re.fullmatch(r"[a-zA-Z0-9_:-]{1,64}", skill_id):
++        entry["asset_id"] = skill_id
++    return entry
++
++
++async def snapshot(handler):
++    entries = {}
++    for kind, table in _tables.items():
++        offset = 0
++        while True:
++            rows = await handler.list_records(table.table_name, {}, limit=200, offset=offset, order_by=[("id", False)])
++            for row in rows:
++                item = public_entry(kind, row)
++                key = item["key"]
++                if key not in entries or entries[key]["updated"] < item["updated"]:
++                    entries[key] = item
++            if len(rows) < 200:
++                break
++            offset += len(rows)
++    return list(entries.values())
++
++
++def _replace(target, entries):
++    output = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False)
++    temporary = Path(output.name)
++    try:
++        with output:
++            json.dump(entries, output, ensure_ascii=False)
++        temporary.chmod(0o644)
++        temporary.replace(target)
++    finally:
++        temporary.unlink(missing_ok=True)
++
++
++async def run_preset_export(handler):
++    directory = os.environ.get("ENTERPRISE_PRESET_DIR")
++    if not directory:
++        return
++    target = Path(directory) / "catalog.json"
++    while True:
++        _dirty.clear()
++        try:
++            await asyncio.to_thread(_replace, target, await snapshot(handler))
++            delay = 60
++        except Exception as error:
++            _log.warning("preset_export_retry", reason=type(error).__name__)
++            delay = 5
++        try:
++            await asyncio.wait_for(_dirty.wait(), timeout=delay)
++        except asyncio.TimeoutError:
++            continue
+diff --git a/applications/manager/manager_web/src/App.tsx b/applications/manager/manager_web/src/App.tsx
+index 5f6682d..59db5a8 100644
+--- a/applications/manager/manager_web/src/App.tsx
++++ b/applications/manager/manager_web/src/App.tsx
+@@ -31,4 +31,5 @@ import { McpConnectorsPage } from './pages/templates/McpConnectorsPage';
+ import { SourceConfigTemplatesPage } from './pages/templates/SourceConfigTemplatesPage';
+ import { SkillsPage } from './pages/templates/SkillsPage';
++import { EnterpriseMarket } from './pages/templates/EnterpriseMarket';
+ import { ContainerTemplatesPage } from './pages/templates/ContainerTemplatesPage';
+ import { ServiceConfigTemplatesPage } from './pages/templates/ServiceConfigTemplatesPage';
+@@ -64,4 +65,5 @@ import {
+   isPlatformAdmin,
+   isWorkspaceQuotaEnabled,
++  canManageMarket,
+   isApprovalEnabled,
+ } from './services/api';
+@@ -208,5 +210,13 @@ function RouteView() {
+     return <ResourceWorkspaceFrame><SourceConfigTemplatesPage /></ResourceWorkspaceFrame>;
+   }
++  if (path === '/enterprise-market') {
++    return canManageMarket(user)
++      ? <div className="manager-page"><EnterpriseMarket /></div>
++      : <Navigate to="/manager/overview" replace />;
++  }
+   if (path === '/skill-prebuilt-templates') {
++    if (params.get('tab') === 'market' && canManageMarket(user)) {
++      return <Navigate to="/manager/enterprise-market" replace />;
++    }
+     return <ResourceWorkspaceFrame><SkillsPage /></ResourceWorkspaceFrame>;
+   }
+diff --git a/applications/manager/manager_web/src/components/Sidebar.tsx b/applications/manager/manager_web/src/components/Sidebar.tsx
+index d09679b..4bf14fb 100644
+--- a/applications/manager/manager_web/src/components/Sidebar.tsx
++++ b/applications/manager/manager_web/src/components/Sidebar.tsx
+@@ -1,4 +1,5 @@
+ import { useEffect, useState, type ReactNode } from 'react';
+ import { useTranslation } from 'react-i18next';
++import { canManageMarket } from '../services/api';
+ import { useRouter } from '../router';
+ import { useDefinitionPresence } from '../hooks/useGuideStatus';
+@@ -103,4 +104,11 @@ export function Sidebar() {
+ 
+   const agentResourceItems: NavItem[] = [
++    ...(canManageMarket(user) ? [{
++      key: 'enterprise-market',
++      pathPrefix: '/enterprise-market',
++      href: '/enterprise-market',
++      label: t('enterpriseMarket.tab'),
++      icon: icon('M3 10l2-6h14l2 6M3 10a3 3 0 006 0 3 3 0 006 0 3 3 0 006 0M5 13v7h14v-7M10 20v-5h4v5'),
++    }] : []),
+     {
+       key: 'agent-templates',
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index bd3224b..8a37e1c 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -2502,4 +2502,12 @@
+   },
+   "enterpriseMarket": {
++    "preset": "Enterprise preset",
++    "presetAbout": "Saving lists the name and description for all enterprise users. Omit internal addresses and credentials. Assign assistants separately.",
++    "presetOff": "Remove “{{name}}” from the marketplace without changing assistant assignments. You can relist it here.",
++    "restore": "Relist",
++    "presetStatus": "Offline",
++    "presetSync": "Preset sync is delayed. Retrying automatically.",
++    "presetConfig": "Managed configuration",
++    "presetActive": "Listed",
+     "tab": "Enterprise marketplace",
+     "types": {
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 38d4726..b83bc70 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -2503,4 +2503,12 @@
+   },
+   "enterpriseMarket": {
++    "preset": "企业预置",
++    "presetAbout": "保存后，名称和简介会自动同步到企业广场，企业内所有用户可见。请勿填写内部地址或凭据。助手分配需另外配置。",
++    "presetOff": "仅从企业广场下架「{{name}}」，不改变已分配助手的配置。可在本页重新上架。",
++    "restore": "重新上架",
++    "presetStatus": "已下架",
++    "presetSync": "预置目录同步延迟，正在自动重试。",
++    "presetConfig": "配置型资源",
++    "presetActive": "已上架",
+     "tab": "企业广场",
+     "types": {
+diff --git a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+index fc412ba..43c7d75 100644
+--- a/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
++++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
+@@ -1,3 +1,3 @@
+-import { useState, type ReactNode } from 'react';
++import { useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { ConfirmDialog } from '../../components/ConfirmDialog';
+@@ -21,4 +21,7 @@ type Asset = {
+   publisher?: string;
+   official?: boolean;
++  preset?: boolean;
++  configuration?: boolean;
++  hidden?: boolean;
+   self_review_blocked?: boolean;
+ };
+@@ -26,4 +29,5 @@ type Asset = {
+ type Overview = {
+   hub_url: string;
++  preset_sync_delayed?: boolean;
+   counts: Record<string, number>;
+   version_counts: Record<string, number>;
+@@ -144,5 +148,5 @@ export function SubmissionActions({ item, reload }: { item: Asset; reload: () =>
+ }
+ 
+-export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: ReactNode }) {
++export function EnterpriseMarket() {
+   const { t } = useTranslation();
+   const kind = (item: Asset) => t('enterpriseMarket.types.' + item.plugin_type, { defaultValue: item.plugin_type });
+@@ -242,4 +246,15 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+   }
+ 
++  async function restore(item: Asset) {
++    setBusy(true);
++    setMessage('');
++    setError('');
++    try {
++      await enterpriseMarket('presets/' + encodeURIComponent(item.asset_id) + '/restore', undefined, 'POST');
++      await reload();
++    } catch (reason) { setError((reason as Error).message); }
++    finally { setBusy(false); }
++  }
++
+   async function takeOffline(item: Asset) {
+     setBusy(true);
+@@ -247,6 +262,7 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+     setMessage('');
+     try {
+-      await enterpriseMarket(
+-        'assets/' + encodeURIComponent(item.asset_id) + '/versions/' + encodeURIComponent(item.version), undefined, 'DELETE');
++      const id = encodeURIComponent(item.asset_id);
++      const path = item.configuration ? 'presets/' + id : 'assets/' + id + '/versions/' + encodeURIComponent(item.version);
++      await enterpriseMarket(path, undefined, 'DELETE');
+       setMessage(t('enterpriseMarket.offlined', { name: item.display_name, version: item.version }));
+       await reload();
+@@ -258,5 +274,5 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+     <div className="flex min-w-0 flex-col gap-4">
+       <div className="page-header page-hero w-full flex-wrap gap-3">
+-        {header}
++        <div className="page-title">{t('enterpriseMarket.tab')}</div>
+         <div className="flex flex-wrap gap-2">
+           <button className="btn sm" disabled={busy} onClick={() => { void reload(); void packages.reload(); }}>{t('enterpriseMarket.refresh')}</button>
+@@ -265,5 +281,5 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+         </div>
+       </div>
+-      {tabs}
++      {overview?.preset_sync_delayed && <div role="status" className="text-sm text-muted">{t('enterpriseMarket.presetSync')}</div>}
+       <section className="card flex flex-col gap-3" data-testid="enterprise-market-overview">
+         <p className="text-sm text-muted">{t('enterpriseMarket.overviewHint')}</p>
+@@ -299,6 +315,7 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+       <div className="card overflow-x-auto !p-0">
+         <table className="table w-full"><thead><tr><th>{t('enterpriseMarket.name')}</th><th>{t('enterpriseMarket.type')}</th><th>{t('enterpriseMarket.version')}</th><th>{t('enterpriseMarket.publisher')}</th><th>{t('enterpriseMarket.review')}</th><th>{t('enterpriseMarket.status')}</th><th>{t('enterpriseMarket.actions')}</th></tr></thead>
+-          <tbody>{items.map(item => <tr key={[item.plugin_type, item.name, item.version].join(':')}>
+-            <td>{item.display_name}<div className="text-xs text-muted">{item.name}</div>
++          <tbody>{items.map(item => <tr key={item.version_id}>
++            <td>{item.display_name} {item.preset && <span className="tag">{t('enterpriseMarket.preset')}</span>}
++              <div className="text-xs text-muted">{item.configuration ? t('enterpriseMarket.presetConfig') : item.name}</div>
+               {['agent-template', 'agent-group'].includes(item.plugin_type) && <button type="button"
+                 title={t('enterpriseMarket.packageHint')} className="text-xs text-accent" onClick={() => navigate('/expert-package-templates')}>
+@@ -310,6 +327,9 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+             <td>{kind(item)}</td><td>{item.version}</td>
+             <td>{item.official ? <span className="tag">{t('enterpriseMarket.official')}</span> : item.publisher}</td>
+-            <td>{review(item.moderation_status)}</td><td>{status(item.publish_result)}</td>
+-            <td><button className="btn sm danger" disabled={busy} onClick={() => setRemoving(item)}>{t('enterpriseMarket.offline')}</button></td>
++            <td>{review(item.moderation_status)}</td>
++            <td>{item.configuration ? t(item.hidden ? 'enterpriseMarket.presetStatus' : 'enterpriseMarket.presetActive') : status(item.publish_result)}</td>
++            <td>{item.hidden
++              ? <button className="btn sm" disabled={busy} onClick={() => void restore(item)}>{t('enterpriseMarket.restore')}</button>
++              : <button className="btn sm danger" disabled={busy} onClick={() => setRemoving(item)}>{t('enterpriseMarket.offline')}</button>}</td>
+           </tr>)}</tbody>
+         </table>
+@@ -319,5 +339,5 @@ export function EnterpriseMarket({ header, tabs }: { header: ReactNode; tabs: Re
+       {overview && <Pages data={overview} change={setPage} />}
+       <ConfirmDialog open={!!removing} danger title={t('enterpriseMarket.offlineTitle')}
+-        message={removing ? t('enterpriseMarket.offlineConfirm', { name: removing.display_name, version: removing.version }) : ''}
++        message={removing ? t(removing.configuration ? 'enterpriseMarket.presetOff' : 'enterpriseMarket.offlineConfirm', { name: removing.display_name, version: removing.version }) : ''}
+         confirmText={t('enterpriseMarket.offline')}
+         onConfirm={() => { if (removing) void takeOffline(removing); }}
+diff --git a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+index ce77d1e..855a112 100644
+--- a/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/McpTemplateModal.tsx
+@@ -2,4 +2,5 @@ import { useEffect, useState, type ReactNode } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { ConfigRefreshCostHint } from '../../components/ConfigRefreshCostHint';
++import { useAuth } from '../../auth/AuthContext';
+ import { Switch } from '../../components/Switch';
+ import { JsonField } from '../../components/JsonField';
+@@ -7,5 +8,5 @@ import { LimitedTextInput } from '../../components/LimitedTextInput';
+ import { Modal, ModalCancelButton } from '../../components/Modal';
+ import { useFormDirty } from '../../hooks/useFormDirty';
+-import { ApiError, McpTemplateApi } from '../../services/api';
++import { ApiError, canManageMarket, McpTemplateApi } from '../../services/api';
+ import { toast } from '../../stores/uiStore';
+ import type {
+@@ -167,4 +168,5 @@ function buildMcpEntry(
+ 
+ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }: Props) {
++  const { user } = useAuth();
+   const { t } = useTranslation();
+   const { markClean, isDirty } = useFormDirty(open);
+@@ -343,4 +345,5 @@ export function McpTemplateModal({ open, template, copyFrom, onClose, onSaved }:
+     >
+       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
++        {canManageMarket(user) && <p className="text-sm text-muted md:col-span-2">{t('enterpriseMarket.presetAbout')}</p>}
+         <SectionTitle>{t('mcpTemplate.sectionBasic')}</SectionTitle>
+         <div className="md:col-span-2">
+diff --git a/applications/manager/manager_web/src/pages/templates/SkillPrebuiltTemplateModal.tsx b/applications/manager/manager_web/src/pages/templates/SkillPrebuiltTemplateModal.tsx
+index 051c9da..5b6eb4c 100644
+--- a/applications/manager/manager_web/src/pages/templates/SkillPrebuiltTemplateModal.tsx
++++ b/applications/manager/manager_web/src/pages/templates/SkillPrebuiltTemplateModal.tsx
+@@ -11,4 +11,5 @@ import { createPortal } from 'react-dom';
+ import { useTranslation } from 'react-i18next';
+ import { ConfigRefreshCostHint } from '../../components/ConfigRefreshCostHint';
++import { useAuth } from '../../auth/AuthContext';
+ import { Modal, ModalCancelButton } from '../../components/Modal';
+ import { useFormDirty } from '../../hooks/useFormDirty';
+@@ -16,4 +17,5 @@ import {
+   ExtensionTemplateApi,
+   SkillPrebuiltTemplateApi,
++  canManageMarket,
+   ApiError,
+ } from '../../services/api';
+@@ -359,4 +361,5 @@ function SourceCombobox({
+ 
+ export function SkillPrebuiltTemplateModal({ open, template, copyFrom, onClose, onSaved }: Props) {
++  const { user } = useAuth();
+   const { t } = useTranslation();
+   const { markClean, isDirty } = useFormDirty(open);
+@@ -554,4 +557,5 @@ export function SkillPrebuiltTemplateModal({ open, template, copyFrom, onClose,
+     >
+       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
++        {canManageMarket(user) && <p className="text-sm text-muted md:col-span-2">{t('enterpriseMarket.presetAbout')}</p>}
+         <SectionTitle>{t('skillWhitelistTemplate.sectionBasic')}</SectionTitle>
+         <div className="md:col-span-2">
+diff --git a/applications/manager/manager_web/src/pages/templates/SkillsPage.tsx b/applications/manager/manager_web/src/pages/templates/SkillsPage.tsx
+index a554aa4..d346eeb 100644
+--- a/applications/manager/manager_web/src/pages/templates/SkillsPage.tsx
++++ b/applications/manager/manager_web/src/pages/templates/SkillsPage.tsx
+@@ -1,7 +1,4 @@
+ import { useTranslation } from 'react-i18next';
+ import { useRouter } from '../../router';
+-import { useAuth } from '../../auth/AuthContext';
+-import { canManageMarket } from '../../services/api';
+-import { EnterpriseMarket } from './EnterpriseMarket';
+ import { SkillPrebuiltTemplatesPage } from './SkillPrebuiltTemplatesPage';
+ import { SourceConfigTemplatesPage } from './SourceConfigTemplatesPage';
+@@ -11,10 +8,7 @@ export function SkillsPage() {
+   const { t } = useTranslation();
+   const { params, navigate } = useRouter();
+-  const { user } = useAuth();
+-  const canPublish = canManageMarket(user);
+-  const selected = params.get('tab');
+-  const tab = selected === 'market' && canPublish ? 'market' : selected === 'sources' ? 'sources' : 'presets';
+-  const setTab = (next: 'presets' | 'sources' | 'market') =>
+-    navigate('/skill-prebuilt-templates' + (next === 'presets' ? '' : '?tab=' + next));
++  const tab = params.get('tab') === 'sources' ? 'sources' : 'presets';
++  const setTab = (next: 'presets' | 'sources') =>
++    navigate(`/skill-prebuilt-templates${next === 'sources' ? '?tab=sources' : ''}`);
+ 
+   const pageTitle = tab === 'presets' ? t('skillWhitelistTemplate.title') : t('skillsHub.title');
+@@ -50,14 +44,7 @@ export function SkillsPage() {
+         {t('skillsHub.tabSources')}
+       </button>
+-      {canPublish && (
+-        <button type="button" role="tab" aria-selected={tab === 'market'}
+-          className={tab === 'market' ? 'tab active' : 'tab'} onClick={() => setTab('market')}>
+-          {t('enterpriseMarket.tab')}
+-        </button>
+-      )}
+     </div>
+   );
+ 
+-  if (tab === 'market') return <EnterpriseMarket header={header} tabs={tabs} />;
+   return tab === 'presets' ? (
+     <SkillPrebuiltTemplatesPage embedded header={header} tabs={tabs} />

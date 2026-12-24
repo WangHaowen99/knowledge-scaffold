@@ -4,7 +4,7 @@ export type MediaKind = 'asr' | 'video';
 export type MediaSetting = { enabled: boolean; api_url: string; model: string; api_key: string };
 export type MediaStatus = { available: boolean; message?: string | null };
 export type MediaCurrent = MediaSetting & { source: 'settings' | 'deployment'; status: MediaStatus };
-export type MediaBackend = { id: string; label: string; healthy: boolean; supported: boolean; current?: MediaCurrent; status?: MediaStatus; error?: string };
+export type MediaBackend = { id: string; label: string; healthy: boolean; supported: boolean; personal?: boolean; enabled?: boolean; current?: MediaCurrent; status?: MediaStatus; error?: string };
 export type MediaOverview = { kind: MediaKind; saved: MediaSetting | null; backends: MediaBackend[] };
 export type MediaTest = { api_url: string; tested_at: number; backends: MediaBackend[] };
 
@@ -94,6 +94,7 @@ export function mediaBackendRow(
   if (!entry.supported) {
     return { tone: 'off', text: entry.error || '不使用这项设置', detail: '' };
   }
+  if (entry.personal) return { tone: entry.enabled ? 'ok' : 'off', text: entry.enabled ? '已开启' : '未开启', detail: '个人配置' };
   if (pending && !using && !entry.error) {
     if (!entry.healthy) return { tone: 'bad', text: '当前不可用', detail: '' };
     return { tone: 'off', text: '检测连通性中…', detail: '' };

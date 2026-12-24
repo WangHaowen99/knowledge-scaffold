@@ -13,7 +13,9 @@ import {
 import { usePopMenu } from '../versions/popMenu.js';
 import { fmtStamp } from '../versions/versionsModel.js';
 import ReleaseRecommendation from './ReleaseRecommendation.jsx';
-import { VERSIONS_PAGE, localReleaseRows, releaseRows, releaseSource } from './publishCheckModel.js';
+import {
+  VERSIONS_PAGE, hubGateBadge, localReleaseRows, releaseRecommendationBadge, releaseRows, releaseSource,
+} from './publishCheckModel.js';
 import { releaseGate } from './publishModel.js';
 
 function Pager({ page, total, onPage }) {
@@ -51,20 +53,29 @@ export default function PublishedVersions({
 }) {
   const { api, services } = useApp();
   const [page, setPage] = useState(1);
-  const [data, setData] = useState({ releases: [], total: 0 });
+  const [data, setData] = useState({ releases: [], total: 0, recommendedReleaseId: null, recommendedOverride: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [downloading, setDownloading] = useState('');
 
-  useEffect(() => { setPage(1); setData({ releases: [], total: 0 }); }, [projectId]);
+  useEffect(() => { setPage(1); setData({ releases: [], total: 0, recommendedReleaseId: null, recommendedOverride: false }); }, [projectId]);
   useEffect(() => {
     if (!projectId) return undefined;
     let active = true;
     setLoading(true);
     setError('');
     api.projectHubReleases(projectId, (page - 1) * VERSIONS_PAGE, VERSIONS_PAGE)
-      .then((result) => { if (active) setData({ releases: result.releases || result.items || [], total: result.total || 0 }); })
+      .then((result) => {
+        if (active) {
+          setData({
+            releases: result.releases || result.items || [],
+            total: result.total || 0,
+            recommendedReleaseId: result.recommended_release_id || null,
+            recommendedOverride: Boolean(result.recommended_override),
+          });
+        }
+      })
       .catch((e) => { if (active) setError(errorText(e)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -94,7 +105,7 @@ export default function PublishedVersions({
   const total = offline ? rows.length : data.total;
   const solver = !offline && ev?.hasSolver(rows);
   const feedback = !offline && !!ev?.hasFeedback;
-  const cols = 3 + (solver ? 1 : 0) + (feedback ? 1 : 0);
+  const cols = 4 + (solver ? 1 : 0) + (feedback ? 1 : 0);
 
   return (
     <section id="pb-releases" className="card pb-releases">
@@ -122,7 +133,8 @@ export default function PublishedVersions({
             <table className="tbl compact">
               <thead>
                 <tr>
-                  <th style={{ width: 230 }}>版本</th>
+                  <th style={{ width: 250 }}>版本</th>
+                  {offline ? null : <th style={{ width: 110 }}>门禁结论</th>}
                   {offline ? null : <th>评测</th>}
                   {solver ? <th>求解验证</th> : null}
                   {feedback ? <th>用户反馈</th> : null}
@@ -132,18 +144,31 @@ export default function PublishedVersions({
               <tbody>
                 {rows.map((row, i) => {
                   const gate = row.local ? releaseGate(row.local) : null;
+                  const hubGate = !offline ? hubGateBadge(row) : null;
+                  const recBadge = !offline ? releaseRecommendationBadge(row, data.recommendedReleaseId, data.recommendedOverride) : null;
                   const meta = [row.created_at ? fmtStamp(row.created_at) : '', releaseSource(row), row.local?.version_label ? `来自 ${row.local.version_label}` : '']
                     .filter(Boolean).join(' · ');
                   return (
                     <tr key={row.release_id || row.version}>
                       <td>
-                        <span className="row g6">
+                        <span className="row g6 wrap">
                           <b>{row.version}</b>
                           {page === 1 && i === 0 ? <Chip sm tone="blue">最新</Chip> : null}
+                          {recBadge ? <Chip sm tone="teal">推荐</Chip> : null}
+                          {recBadge?.override ? <Chip sm tone="amber">人工放行</Chip> : null}
                           {gate?.chip[0] === '降级发布' ? <Chip sm tone="amber" title={gate.note || undefined}>降级发布</Chip> : null}
                         </span>
                         <div className="xs muted" style={{ whiteSpace: 'nowrap' }}>{meta}</div>
                       </td>
+                      {offline ? null : (
+                        <td>
+                          {hubGate ? (
+                            <Chip sm tone={hubGate.tone} title={[hubGate.summary, hubGate.evidenceRevision ? `证据 r${hubGate.evidenceRevision}` : ''].filter(Boolean).join(' · ') || undefined}>
+                              {hubGate.label}
+                            </Chip>
+                          ) : <span className="xs muted">—</span>}
+                        </td>
+                      )}
                       {offline ? null : <td>{ev ? <EvaluationCell ev={ev} release={row} /> : null}</td>}
                       {solver ? <td><SolverValidationCell ev={ev} release={row} /></td> : null}
                       {feedback ? <td><FeedbackCell ev={ev} release={row} /></td> : null}

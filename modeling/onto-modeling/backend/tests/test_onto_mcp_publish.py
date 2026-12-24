@@ -11,11 +11,37 @@ from app.services import auth, hub_packages
 from app.services.onto_mcp import package_publish, tokens
 from app.services.onto_mcp.errors import McpError
 from app.services.workspace import WorkspaceError
-from tests.publish_fixtures import complete_publish_stages
+from tests.publish_fixtures import VALID_OBJECT_MD, complete_publish_stages
 from tests.test_onto_mcp import env  # noqa: F401  共用合成项目 fixture
 
 PRINCIPAL = {"username": "operator_a", "scopes": ["package.publish"],
              "hub_issuer": "https://example.com", "hub_sub": "operator_a"}
+
+
+@pytest.mark.parametrize("sharing, message", [
+    ("awaiting_user", "共享授权待登录用户处理"),
+    ("failed", "共享授权同步失败"),
+])
+def test_committed_publication_reports_sharing_separately(sharing, message):
+    response = package_publish.public({"status": "committed", "receipt": {
+        "release_id": "synthetic_release", "hub_members": {"status": sharing},
+    }})
+    assert response["status"] == "committed"
+    assert "发布成功" in response["display"]["text"] and message in response["display"]["text"]
+
+
+def test_status_refreshes_sharing_after_direct_user_retry(monkeypatch):
+    job = {"project_id": "project_demo", "status": "committed", "receipt": {
+        "release_id": "synthetic_release", "hub_members": {"status": "failed"},
+    }}
+    monkeypatch.setattr(package_publish, "_load_job", lambda *args: job)
+    monkeypatch.setattr(package_publish.hub_members, "overview", lambda pid: {"status": "synced"})
+    response = package_publish.status(None, {}, {"job_id": "synthetic_job"})
+    assert response["status"] == "committed"
+    assert response["receipt"]["hub_members"]["status"] == "synced"
+    assert response["receipt"]["release_id"] == "synthetic_release"
+    assert "失败" not in response["display"]["text"]
+    assert job["receipt"]["hub_members"]["status"] == "failed"  # Original receipt remains immutable.
 
 
 def test_publish_scope_requires_login_and_registers_revocable_delegation(env, monkeypatch):
@@ -173,6 +199,8 @@ def test_package_publish_preview_checks_the_real_stages(env, monkeypatch):
 
 def test_package_publish_preview_uses_the_real_publish_check(env, monkeypatch):
     manager, meta, root = env
+    for name in ("synthetic_a", "synthetic_b"):
+        (root / "ontology/object" / f"{name}.md").write_text(VALID_OBJECT_MD, encoding="utf-8")
     complete_publish_stages(root)
     principal = {**PRINCIPAL, "project_id": meta["id"], "token_id": "6" * 32}
     monkeypatch.setattr(package_publish.knowledge_hub, "configured", lambda: True)

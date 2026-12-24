@@ -552,7 +552,7 @@ function Shell() {
         onSelectKb={(id) => { setTreeOpen(false); goKb(id); }}
         onSelectFolder={(path) => { setTreeOpen(false); goFolder(path); }}
         onCreate={onCreate && (() => { setTreeOpen(false); onCreate(); })}
-        onParsers={rpc.enterprise ? undefined : () => setParsersOpen(true)}
+        onParsers={() => { setTreeOpen(false); setParsersOpen(true); }}
         folderMenu={folderMenu}
         reveal={hitMap ? [...hitMap.counts.keys()] : ancestors(folder)}
         hits={hitMap}

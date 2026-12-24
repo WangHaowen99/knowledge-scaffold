@@ -106,6 +106,43 @@ def _structure_gate(findings: list[dict], order: int) -> dict:
     }
 
 
+def _rule_check_gate(rule_check: dict | None, order: int) -> dict | None:
+    """本体规则检查（M-01）：硬错误（错误级）挡发布且不可降级；警告与建议不挡发布但保留汇总。"""
+    if rule_check is None:
+        return None
+    errors = rule_check.get("errors") or []
+    warnings = rule_check.get("warnings") or []
+    static_checks = rule_check.get("static_checks") or {}
+    findings = [
+        {
+            "code": "ontology_check_failed",
+            "level": "error",
+            "message": f"{item['file']}：{item['message']}" if item.get("file") else item["message"],
+            "path": item.get("path") or "",
+        }
+        for item in errors[:30]
+    ] + [
+        {
+            "code": "ontology_check_warning",
+            "level": "warning",
+            "message": f"{item['file']}：{item['message']}" if item.get("file") else item["message"],
+            "path": item.get("path") or "",
+        }
+        for item in warnings[:30]
+    ]
+    if errors:
+        status, summary = "fail", f"规则检查发现 {len(errors)} 个错误，修复后才能发布"
+    elif warnings:
+        status, summary = "warn", f"规则检查无错误，有 {len(warnings)} 条警告（确认后可继续发布）"
+    else:
+        status, summary = "pass", "本体规则检查通过"
+    return {
+        "id": "rule_check", "order": order, "title": "规则检查", "source": _PLATFORM,
+        "status": status, "summary": summary, "blocking": bool(errors), "degradable": False,
+        "findings": findings, "action": None, "static_checks": static_checks,
+    }
+
+
 def _stages_gate(stages: dict | None) -> dict | None:
     """建模阶段（ADR-0098，与 develop 同规则）：缺阶段时才出现，挡发布、不能降级。"""
     if not stages or stages.get("ready", True):
@@ -130,7 +167,8 @@ def _stages_gate(stages: dict | None) -> dict | None:
 
 def gate_chain(issues: list[dict], solver: dict, structure: list[dict], tree_error: dict | None = None,
                packs: list[dict] | None = None, stages: dict | None = None,
-               deterministic: dict | None = None, objects: dict | None = None) -> list[dict]:
+               deterministic: dict | None = None, objects: dict | None = None,
+               rule_check: dict | None = None) -> list[dict]:
     stage_gate = _stages_gate(stages)
     chain = [stage_gate] if stage_gate else []
     chain.append({**_binding_gate(issues, objects), "order": len(chain) + 1})
@@ -141,6 +179,9 @@ def gate_chain(issues: list[dict], solver: dict, structure: list[dict], tree_err
     if solver_gate:
         chain.append({**solver_gate, "order": len(chain) + 1})
     chain.append(_structure_gate([*([tree_error] if tree_error else []), *structure], len(chain) + 1))
+    rules_gate = _rule_check_gate(rule_check, len(chain) + 1)
+    if rules_gate:
+        chain.append(rules_gate)
     for gate in packs or []:
         chain.append({**gate, "order": len(chain) + 1})
     return chain

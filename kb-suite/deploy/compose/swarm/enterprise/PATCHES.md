@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，企业广场登录投稿与更新提醒新增 2 份，知识出处新增 1 份，共 73 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，企业广场登录投稿与更新提醒新增 2 份，企业登录界面新增 1 份，专家依赖连接器安装与错误提示新增 2 份，预置目录与上传等后续变更新增 14 份，本次目录与导入修复新增 4 份，专家来源与下线展示新增 2 份，本地删除和三入口校验新增 5 份，专家包目录刷新新增 1 份，DeepAnalyze 专家团新增 1 份，知识出处新增 1 份，当前目录共 105 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -66,6 +66,14 @@
 | `patches/swarm/0018-external-engine-session-context.patch` | 三方引擎 · 保留 | DeepAnalyze 等三方引擎只能读到租户技能目录，看不到当前专家、插件、连接器和模型 | 宿主 MCP `swarm_skills` 按原生引擎的范围扫描技能并分页列出，新增 `get_host_session_context` 返回会话装备和助手模型（不含地址与凭据），会话开始时写入概要提示 | `test_external_engine_context.py` | 上游为三方引擎提供与原生一致的会话上下文 |
 | `patches/swarm/0019-enterprise-plugin-market-guard.patch` | 企业插件广场 · 保留 | 插件广场在用户级路由上调用 `plugin_packages.list/show/install/uninstall`，会话被删除或归档后会被生命周期守卫拒绝 | 目录读取和用户级安装、卸载与连接器安装同样免查会话；显式指定任务或项目、以及其他写操作仍受守卫 | `test_plugin_market_routing.py` | 上游企业版插件广场走同等用户级路由例外 |
 | `patches/swarm/0020-enterprise-asset-status.patch` | 企业广场 · 保留 | 企业版“我的”列表不提示 Hub 资源的新版本，资源下线后无标记；专家包不再分配的专家和专家团被直接隐藏 | “我的”插件、连接器、专家、专家团列表标出最新版本和已下线状态；列表另带 `stopped` 字段返回停止分配但保留安装的专家和专家团，查询失败时不标记 | `test_enterprise_asset_status.py` | 上游提供 Hub 资源的统一更新与分配状态 |
+| `patches/swarm/0021-enterprise-preset-access.patch` | 企业广场 · 保留 | 预置资源依赖助手分配 | 读取启用且上架的预置目录，按工作区安装连接器与 Skill，使用管理台展示名 | `test_enterprise_preset_access.py` | 上游支持预置目录自助安装 |
+| `patches/swarm/0022-enterprise-asset-staging.patch` | 专家导入 · 保留 | 网关与执行器不共享文件目录 | 按工作区暂存 ZIP，完成后才交给原生导入 | 分片、隔离、原生专家导入 | 上游提供企业暂存接口 |
+| `patches/swarm/0023-enterprise-flat-expert-archive.patch` | 导入 · 保留 | 市场下载原件直接包含清单 | 安全解包后校验专家类型与标识 | 两种专家 ZIP 回归 | 原生支持根清单 |
+| `patches/swarm/0024-enterprise-connector-workspace.patch` | 连接器 · 保留 | 同名连接器串用配置 | 使用当前工作区及租户连接缓存 | 两位用户分别调用 | 原生隔离 |
+| `patches/swarm/0025-enterprise-market-expert-import.patch` | 专家导入 · 保留 | 市场包装多一层目录 | 校验包装和内层清单后复用原生导入 | `test_enterprise_asset_upload.py` | 原生支持标准市场包 |
+| `patches/swarm/0026-enterprise-live-market.patch` | 广场 · 保留 | 目录陈旧、本地副本回流 | 广场只展示实时在架条目，安装复用前检查状态 | `TEST_REPORT_MARKET_LIFECYCLE.md` | 上游按上架状态合并目录 |
+| `patches/swarm/0027-enterprise-upload-validation.patch` | 导入 · 保留 | 目录名覆盖清单、依赖无效 | 按个人暂存包识别连接器与专家，删除前检查本地归属 | 三入口与双账号实测 | 上游统一导入校验 |
+| `patches/swarm/0028-enterprise-deepanalyze-group.patch` | 专家团 · 保留 | DeepAnalyze 被当作未启用的 CLI | 按当前账号的安装和授权校验，给混合团绑定会话级引擎 | `test_deepanalyze_group.py` | 上游支持企业版非 CLI 成员 |
 
 ### 用户端
 
@@ -89,6 +97,16 @@
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 | `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败；连接器广场只有一个目录源时不显示来源页签 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
 | `patches/0014-enterprise-frontend-asset-status.patch` | 企业广场 · 保留 | 用户不知道已安装的技能、插件、连接器、专家和专家团有新版本，也看不出哪些已下架或已停止分配；用户端没有向企业广场投稿的入口 | “我的”页五类资源显示“有新版本”或“已下架”（广场已删除该版本，已安装内容可继续使用）；专家和专家团撤销分配后显示“已停止分配”，只在“我的”页出现，不能使用，只能卸载；技能、扩展和专家页头增加“投稿到企业广场”，打开广场发布页 | 本地部署验收 | 上游提供企业广场投稿入口和统一的更新、分配状态 |
+| `patches/0015-enterprise-frontend-connector-dependencies.patch` | 专家安装 · 保留 | 未访问连接器广场时，安装专家会跳过依赖查询，直接连接尚未安装的包 | 按当前助手可用来源解析依赖，按版本安装并保留授权流程，缺包时提示连接器名称 | `pendingConnectorFlow.test.mjs`、`agentManagementClient.test.mjs` | 上游安装流程能独立解析连接器源和待连接清单 |
+| `patches/0015-enterprise-frontend-login.patch` | 企业登录 · 保留 | 用户工作台和企业认证入口缺少统一的登录界面 | 支持本地与企业登录、强制单点登录的独立展示和共享主题 | 中英文切换、密码显隐、认证回调错误和多连接选择 | 上游支持等效布局与登录策略展示 |
+| `patches/0016-enterprise-frontend-preset-access.patch` | 企业广场 · 保留 | 工作台缺少预置安装入口 | 支持工作台定位预置条目和个人安装状态 | 前端构建、技能与连接器安装 | 上游提供企业预置安装入口 |
+| `patches/0017-enterprise-frontend-login-recovery.patch` | 登录 · 保留 | 自动填充与状态不同步，多页同时续期 | 按当前表单提交，协调同源页面续期并恢复会话 | 认证及并发续期回归 | 上游提供同等登录恢复逻辑 |
+| `patches/0018-enterprise-frontend-asset-scope.patch` | 上传 · 保留 | 缺少当前助手 | 复用运行身份头 | 浏览器分片上传 | 原生携带身份 |
+| `patches/0019-enterprise-frontend-market-refresh.patch` | 广场 · 保留 | 切回页面不重查 | 加载实时目录，专家页签返回、窗口激活和定时刷新 | `TEST_REPORT_MARKET_LIFECYCLE.md` | 上游及时刷新目录 |
+| `patches/0020-enterprise-frontend-expert-origin.patch` | 专家 · 保留 | 同名副本难区分 | 卡片和详情标明本地创建或导入、广场安装 | 同名双来源渲染 | 上游区分专家来源 |
+| `patches/0021-enterprise-frontend-expert-delete.patch` | 专家 · 保留 | 本地删除无 HTTP 映射 | 使用独立删除动作路径 | 本地删除实测 | 上游支持删除 |
+| `patches/0022-enterprise-frontend-connector-upload.patch` | 连接器 · 保留 | 浏览器无法提供桌面路径 | 企业用户经个人暂存上传 ZIP | 连接器导入测试 | 上游支持浏览器上传 |
+| `patches/0023-enterprise-frontend-live-tabs.patch` | 工作台 · 保留 | HTTP 多标签常驻订阅耗尽连接 | 前台接管直播，切回补拉，限制任务并发与启动请求等待 | 多标签 HTTP 回归 | 上游支持跨标签订阅治理 |
 
 ## agent-gateway
 
@@ -105,6 +123,12 @@
 | `patches/agent-gateway/0008-web-stream-backpressure.patch` | 保留 | 慢连接丢失关键帧 | 按流合并相邻增量，队列无法压缩时关闭该连接 | `test_base_ws_channel_outbound_queue.py` | 原生提供保序背压 |
 | `patches/agent-gateway/0009-local-agent-pair.patch` | 保留 | 单进程初始化等待 | 企业版直连可按用户稳定分配到两个本地执行进程 | `test_local_agent_pair.py` | 原生直连支持多进程分配 |
 | `patches/agent-gateway/0010-enterprise-plugin-http.patch` | 企业插件广场 · 保留 | 企业用户端插件广场走 HTTP 北向，但 `plugin_packages.list/show/install/uninstall` 没有专用网址，浏览器端请求在到达执行端前就失败 | 与专家包共用 `expert_http_routes()`，补四条企业版北向映射和南向路径，个人版不挂 | `test_enterprise_plugin_http_routes.py` | 上游为企业版插件广场提供 HTTP 专用网址 |
+| `patches/agent-gateway/0011-expert-connector-errors.patch` | 专家安装 · 保留 | 待连接依赖及缺失的连接器被映射为内部错误 | 保留待连接清单，分别返回依赖未就绪、连接器不存在和参数错误 | `test_expert_connector_errors.py` | 上游 HTTP 端区分依赖状态和内部错误 |
+| `patches/agent-gateway/0012-enterprise-asset-upload-locale.patch` | 工作台 · 保留 | 上传专家返回 404，新用户缺省语言为英文 | 通过文件接口分片上传，语言无设置时回退中文 | 文件上传及新老用户语言验证 | 上游支持企业上传和可配置默认语言 |
+| `patches/agent-gateway/0013-enterprise-import-errors.patch` | 网关 · 保留 | 未分配及未授权误报 500 | 区分输入、依赖与授权状态 | 权限回归 | 上游提供对应状态 |
+| `patches/agent-gateway/0014-enterprise-hub-not-found.patch` | 网关 · 保留 | 下线安装返回 500 | 将目录缺失转为 404 | `test_expert_connector_errors.py` | 上游透传资源不存在错误 |
+| `patches/agent-gateway/0015-enterprise-expert-delete.patch` | 专家 · 保留 | 缺少本地删除通路 | 绑定个人专家删除动作，避开管理配置路由 | 双账号删除测试 | 上游提供独立路径 |
+| `patches/agent-gateway/0016-enterprise-local-errors.patch` | 导入 · 保留 | 导入和权限错误未分类 | 正确传递本地删除与连接器上传错误 | 权限与包校验测试 | 上游提供错误映射 |
 
 ## Identity Center 和 Manager
 
@@ -124,6 +148,14 @@
 | `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布，也看不到用户投稿和待审核数量 | 企业广场按版本分页筛选，另列已上架资源数和专家包关联；审批中心与待办显示用户投稿，广场入口统一在企业广场页顶部。支持官方快捷发布和下线 | `private-hub/test_enterprise_market.py`、`private-hub/test_enterprise_sso.py` | 管理台提供原生私有发布入口 |
 | `patches/manager-web/0004-manager-mcp-user-token.patch` | OAuth 2.0 · 保留，界面已隐藏 | 预置 MCP 无法声明员工令牌转发 | 模板表单、校验与持久化支持可选员工令牌 | `mcpTemplateForm.test.mjs`、`mcpTemplateCustomConfig.test.mjs` | 上游原生支持相同模板能力 |
 | `patches/manager-web/0005-manager-mcp-delegated-identity.patch` | MCP 委托 · 保留 | 管理员需要显式控制身份委托 | 新开关、接收方校验、隐藏旧员工令牌界面并保留已有值 | `mcpTemplateForm.test.mjs`、`test_mcp_template_custom_config.py` | 上游具备同等模板能力 |
+| `patches/manager-web/0006-manager-preset-catalog.patch` | 企业广场 · 保留 | 预置模板和资源目录分离 | 独立管理菜单，自动导出预置 Skill 和连接器的展示信息 | 双模式构建、管理模板保存和存量补录 | 上游提供预置目录和独立入口 |
+| `patches/manager-web/0007-manager-self-service-presets.patch` | 企业广场 · 保留 | 未分配模板未到达执行端，资源列表无法逐列检索 | 同步模板至网关，支持七列组合筛选 | `test_preset_catalog.py`、管理端构建 | 上游支持全员预置与列筛选 |
+| `patches/manager-web/0008-manager-market-filters.patch` | 企业广场 · 保留 | 常驻筛选栏挤占表格空间，私有审批缺少标识 | 单行表头、筛选浮层、条件标签、私有标记 | 管理台构建及审批回归 | 上游提供同等筛选和审批能力 |
+| `patches/manager-web/0009-manager-unify-publish-status.patch` | 企业广场 · 保留 | 同一发布状态有两个名称 | 预置与普通资源共用已发布筛选项 | `test_preset_catalog.py`、管理台构建 | 上游统一状态 |
+| `patches/manager-web/0010-manager-preset-artifact.patch` | 广场 · 保留 | 只有卡片没有归档 | 提供打包所需信息 | 下载并解压 | 上游提供归档 |
+| `patches/manager-web/0011-manager-expert-availability.patch` | 专家包 · 保留 | 下线后只显示内部标识 | 保存专家名称、列出下线数量并区分目录异常 | 专家包下线与目录异常 | 上游保留名称和状态 |
+| `patches/manager-web/0012-manager-expert-list-refresh.patch` | 专家包 · 保留 | 下线后列表仍显示内部编号，刷新不更新状态 | 隐藏编号，展示已保存的名称，刷新时重查目录 | 合成数据浏览器回归、管理台构建 | 上游同步刷新目录并提供名称回退 |
+| `private-hub/gallery-presets.patch` | 企业广场 · 保留 | 广场缺少配置型预置 | 预置与普通资源共用网格和列表，配置型条目在广场内展示详情 | 广场构建、检索、下架、重启和重复同步 | 上游支持企业预置资源 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
 
@@ -141,7 +173,7 @@
 
 ## 官方 Lite 单机部署
 
-工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 59 份。同编号补丁按完整文件名排序。
+工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，另有 1 份独立兼容补丁，启用知识权限的 Compose 使用其余 60 份。同编号补丁按完整文件名排序。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |

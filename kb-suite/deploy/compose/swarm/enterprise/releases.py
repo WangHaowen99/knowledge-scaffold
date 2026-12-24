@@ -122,9 +122,12 @@ def volumes(config, names):
     result = {}
     for name in names:
         for mount in config["services"][name].get("volumes", []):
-            if mount["type"] == "volume" and not (mount["source"] == "hub-trust" and
-                                                   config["volumes"]["hub-trust"].get("external")):
-                result[f"{name}:{mount['target']}"] = config["volumes"][mount["source"]]["name"]
+            if mount["type"] != "volume":
+                continue
+            volume = config["volumes"][mount["source"]]
+            if mount["source"] in {"hub-trust", "hub-presets"} and volume.get("external"):
+                continue
+            result[f"{name}:{mount['target']}"] = volume["name"]
     return result
 
 
@@ -530,9 +533,15 @@ def deploy(api, settings, action):
             port = api.skillhub.select_port(None, first_install=True)
             if port:
                 api.LOG.info("Private SkillHub: separate project on loopback port %s (preview only)", port)
+            desktop = api.desktop_tls.endpoint(os.environ, default_port=int(os.getenv('KBS_USER_PORT', '15199')))
+            count = sum(len(group) for group in api.managed_groups())
+            if desktop and desktop.auto_tls:
+                count += 1
+            if port:
+                count += len(api.skillhub.SERVICES)
             api.LOG.info("First installation: prepare configuration, build missing images and start %d services. "
                          "Preview only; no credentials or files created.",
-                         sum(len(group) for group in api.managed_groups()))
+                         count)
             return
         execute(api, settings, root, action)
         return
@@ -546,10 +555,10 @@ def offline_images(api, directory):
     manifest = load(directory / 'images.json')
     if manifest.get('revision') != api.skillhub.REVISION:
         raise ValueError('Missing or incompatible offline image manifest')
-    expected = set(api.PLATFORM + api.stores_for(('dap',)) + api.ENGINES + api.AUTHORIZATION)
+    expected = set().union(*api.offline_groups())
     main, hub = manifest['platform'], manifest['hub']
-    if set(main) != expected or set(hub) != set(api.skillhub.SERVICES):
-        raise ValueError('Offline service inventory mismatch')
+    check_inventory('platform', expected, main)
+    check_inventory('SkillHub', set(api.skillhub.SERVICES), hub)
     ids = main | hub
     local = image_ids(api.docker_path(), ids.values())
     missing = [name for name, image in ids.items() if local.get(image) != image]
@@ -559,6 +568,13 @@ def offline_images(api, directory):
     os.environ['KBS_POSTGRES_IMAGE'] = tag_for(main['postgres'])
     os.environ['KBS_BOOTSTRAP_REDIS_IMAGE'] = tag_for(main['kbs-redis'])
     return main
+
+
+def check_inventory(group, expected, actual):
+    missing = sorted(set(expected).difference(actual))
+    unexpected = sorted(set(actual).difference(expected))
+    if missing or unexpected:
+        raise ValueError(f'Offline {group} service mismatch: missing={missing}, unexpected={unexpected}')
 
 
 def execute(api, settings, root, action):
@@ -601,8 +617,9 @@ def execute(api, settings, root, action):
     first_install.verify_installation(settings, *configs, existing)
     if offline:
         candidate = describe(api, configs, {}, offline=offline)
-        if set(candidate['images']) != set(offline) or not port:
-            raise ValueError('Offline mode requires local authentication, DAP, authorization and SkillHub')
+        if not port:
+            raise ValueError('Offline mode requires managed SkillHub')
+        check_inventory('deployment', candidate['images'], offline)
         candidate['ids'] = offline
     else:
         refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())

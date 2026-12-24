@@ -1,0 +1,89 @@
+diff --git a/jiuwenswarm/server/runtime/assets/service.py b/jiuwenswarm/server/runtime/assets/service.py
+index 66d2cb3..9f63e3c 100644
+--- a/jiuwenswarm/server/runtime/assets/service.py
++++ b/jiuwenswarm/server/runtime/assets/service.py
+@@ -22,4 +22,5 @@
+ from __future__ import annotations
+ 
++import json
+ import logging
+ import shutil
+@@ -236,4 +237,50 @@ def export_asset(
+ 
+ 
++def _market_expert_dir(root: Path) -> Path:
++    import yaml
++
++    descriptor = root / "plugin.yaml"
++    try:
++        if descriptor.stat().st_size > 256 * 1024:
++            raise ValueError
++        metadata = yaml.safe_load(descriptor.read_bytes())
++        name = validate_asset_id(metadata["name"])
++        kind = {"agent-template": "agent_template", "agent-group": "agent_group"}[metadata["runtime"]["type"]]
++        candidates = [item.parent for item in root.glob("*/manifest.json") if item.is_file()]
++        if candidates != [root / name] or (root / "manifest.json").exists():
++            raise ValueError
++        manifest = json.loads((root / name / "manifest.json").read_bytes())
++        if not isinstance(manifest, dict) or manifest.get("package_type") != kind:
++            raise ValueError
++    except (KeyError, TypeError, ValueError, OSError, yaml.YAMLError, RecursionError) as error:
++        raise AssetError(AssetErrorCode.INVALID_PACKAGE, "市场包装与专家清单不匹配") from error
++    return root / name
++
++
++def _import_directory(work_dir: Path, root_name: str | None, kind: AssetKind | None) -> Path:
++    root = work_dir / "unpacked"
++    expert = kind in (None, AssetKind.AGENT_TEMPLATE, AssetKind.AGENT_GROUP)
++    if expert and (root / "plugin.yaml").is_file():
++        return _market_expert_dir(root)
++    if root_name is not None and not (expert and (root / "manifest.json").is_file()):
++        nested = root / root_name
++        if expert and (nested / "plugin.yaml").is_file():
++            return _market_expert_dir(nested)
++        return nested
++    if not (root / "manifest.json").is_file():
++        raise AssetError(AssetErrorCode.INVALID_PACKAGE, "资产包缺少根目录或 manifest.json")
++    try:
++        manifest = json.loads((root / "manifest.json").read_bytes())
++        if not isinstance(manifest, dict) or manifest.get("package_type") not in ("agent_template", "agent_group"):
++            raise ValueError
++        identity = validate_asset_id(manifest.get("id") or manifest.get("name"))
++    except (ValueError, OSError) as error:
++        raise AssetError(AssetErrorCode.INVALID_PACKAGE, "专家清单或标识无效") from error
++    target = work_dir / "normalized" / identity
++    target.parent.mkdir()
++    root.rename(target)
++    return target
++
++
+ def import_asset(params: Any) -> dict[str, Any]:
+     """执行 assets.import，返回 ``{kind, id, pending_connectors?}``。"""
+@@ -245,26 +292,5 @@ def import_asset(params: Any) -> dict[str, Any]:
+     try:
+         extracted = extract_archive_safely(staged_path, work_dir / "unpacked")
+-        package_dir = work_dir / "unpacked"
+-        if extracted.root_name is not None:
+-            package_dir = package_dir / extracted.root_name
+-        elif (package_dir / "manifest.json").is_file():
+-            import json
+-
+-            try:
+-                manifest = json.loads((package_dir / "manifest.json").read_bytes())
+-            except (ValueError, OSError) as error:
+-                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "无法读取专家清单") from error
+-            if not isinstance(manifest, dict) or manifest.get("package_type") not in ("agent_template", "agent_group"):
+-                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "请上传专家或专家团的原生资产包")
+-            try:
+-                identity = validate_asset_id(manifest.get("id") or manifest.get("name"))
+-            except ValueError as error:
+-                raise AssetError(AssetErrorCode.INVALID_PACKAGE, "专家标识无效") from error
+-            target = work_dir / "normalized" / identity
+-            target.parent.mkdir()
+-            package_dir.rename(target)
+-            package_dir = target
+-        else:
+-            raise AssetError(AssetErrorCode.INVALID_PACKAGE, "资产包缺少根目录或 manifest.json")
++        package_dir = _import_directory(work_dir, extracted.root_name, kind_hint)
+         kind = kind_hint if kind_hint is not None else _sniff_kind(package_dir)
+         adapter = get_asset_adapter(kind)

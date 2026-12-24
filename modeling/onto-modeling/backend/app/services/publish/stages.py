@@ -1,8 +1,9 @@
-"""发布前必须完成的建模阶段（与 develop 的 PUBLISH_REQUIRED_STAGES 同一规则，ADR-0098）。
+"""发布前必须完成的建模阶段（与 develop 的 PUBLISH_REQUIRED_STAGES 同一规则，ADR-0098；M-01 升级质量检查）。
 
-四个阶段：资料分析、对象提取、操作提取（新目录或旧的 logic 目录）、质量检查。阶段目录里有一个可见文件就算完成：
-index.md、隐藏文件和符号链接都不算；资料分析的验收没通过、对象也还没提取时，资料分析不算完成。
-网页发布、API 与 MCP 都不能绕过；前端按同一规则即时提示（publishModel 的 stageNote）。
+四个阶段：资料分析、对象提取、操作提取（新目录或旧的 logic 目录）、质量检查。
+前三阶段在目录里有一个可见文件就算完成（index.md、隐藏文件和符号链接都不算；资料分析验收未通过且未提取对象时不算完成）。
+质量检查（validate）要求最近一次规则检查（.ontology-state/publish-check.json）通过，且检查时的 content_revision 等于当前值。
+网页发布、API 与 MCP 都不能绕过；前端按同一规则即时提示（publishCheckModel 的 stageNote）。
 """
 
 from __future__ import annotations
@@ -86,13 +87,21 @@ def readiness(manager, project_id: str) -> dict:
         inherited_research = inherited_analysis(manager, project_id, root)
     pending_reports = _pending_validation_reports(root)
     stages = []
+    from .. import publish_checks
+
+    validate_state = publish_checks.validate_stage_state(root)
     for key, title, rel_paths in PUBLISH_REQUIRED_STAGES:
+        if key == "validate":
+            finished = validate_state["finished"] and pending_reports is None
+            entry = {"key": key, "title": title, "finished": finished, "stale": validate_state["stale"]}
+            if validate_state.get("record"):
+                entry["static_checks"] = validate_state["record"].get("static_checks")
+            stages.append(entry)
+            continue
         finished = _stage_has_visible_file(root, rel_paths)
         if key == "research" and inherited_research:
             finished = True
         if key == "research" and research_blocking:
-            finished = False
-        if key == "validate" and pending_reports is not None:
             finished = False
         stages.append({"key": key, "title": title, "finished": finished})
     missing = [{"key": item["key"], "title": item["title"]} for item in stages if not item["finished"]]

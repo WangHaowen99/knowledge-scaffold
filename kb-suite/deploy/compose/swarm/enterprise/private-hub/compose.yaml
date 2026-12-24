@@ -14,5 +14,6 @@ services:
       ENTERPRISE_MANAGER_URL: ${ENTERPRISE_MANAGER_URL:?missing manager server URL}
     volumes:
       - ${ENTERPRISE_MARKET_DIR:?missing adapter directory}/enterprise_market.py:/adapter/enterprise_market.py:ro
+      - ${ENTERPRISE_MARKET_DIR:?missing adapter directory}/preset_catalog.py:/adapter/preset_catalog.py:ro
     entrypoint: ["python", "-m", "uvicorn", "enterprise_market:app", "--app-dir", "/adapter", "--host", "0.0.0.0"]
     restart: unless-stopped

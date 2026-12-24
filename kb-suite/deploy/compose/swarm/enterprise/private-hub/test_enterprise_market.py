@@ -50,7 +50,13 @@ ASSETS = {
                        'persona/persona.md': '# Persona\n\nAnswer with the requested facts.\n'},
     'agent-group': {'manifest.json': {**SUMMARY, 'package_type': 'agent_group', 'name': 'example-team',
                                       'instruction': 'The leader assigns each task to the analyst.',
-                                      'agents': ['leader', 'analyst']}},
+                                      'agents': ['leader', 'analyst']},
+                    **{f'agents/{role}/manifest.json': {**SUMMARY, 'package_type': 'agent_template',
+                                                       'name': role, 'persona': {'dir': 'persona'}}
+                       for role in ('leader', 'analyst')},
+                    'agents/leader/AGENT.md': '# Coordinate',
+                    'agents/leader/persona/role.md': '# Leader',
+                    'agents/analyst/persona/role.md': '# Analyst'},
     'app': {'example-app/plugin.yaml': APP_YAML, 'example-app/example-app/index.html': APP_PAGE},
 }
 
@@ -160,7 +166,43 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
             decide.side_effect = market.PublishError(code=403, error='self_moderation_forbidden', message='不能审核自己的投稿')
             self.assertEqual((await self.review()).status_code, 403)
 
-    async def test_only_current_public_manual_queue_items_can_be_reviewed(self):
+    async def test_review_eligibility_uses_actor_not_publisher_display_name(self):
+        with patch('plugins_market.core.database.SessionLocal', self.catalog_database()), \
+                patch.object(market.settings, 'allow_self_moderation', False), \
+                patch('plugins_market.services.plugin.moderate_skill_asset_service') as decide:
+            mine = await market.catalog(review='pending', actor='example')
+            other = await market.catalog(review='pending', actor='example-reviewer')
+            self.assertTrue(mine['items'][0]['self_review_blocked'])
+            self.assertFalse(other['items'][0]['self_review_blocked'])
+            for action in ('approve', 'reject'):
+                result = await self.review(action=action, reason='example', actor='example-reviewer')
+                self.assertEqual(result.status_code, 403)
+            decide.assert_not_called()
+
+    async def test_private_expert_is_reviewable_without_public_listing(self):
+        from plugins_market.models.market_assets import MarketAssetDB
+
+        local = self.catalog_database()
+        with local() as session:
+            item = session.get(MarketAssetDB, 'example-asset-1')
+            item.visibility = 'private'
+            item.plugin_type = 'agent-template'
+            session.commit()
+        self.user['user_id'] = 'example-reviewer'
+        with patch('plugins_market.core.database.SessionLocal', local), \
+                patch('plugins_market.core.s3_storage_client.get_storage_client'), \
+                patch('plugins_market.services.plugin.moderate_skill_asset_service', return_value={}) as decide:
+            public = await market.catalog(actor='example-reviewer')
+            self.assertEqual((public['pending'], public['version_counts']['agent-template']), (1, 0))
+            self.assertNotIn('example-asset-1', [item['asset_id'] for item in public['items']])
+            queue = await market.catalog(review='pending', actor='example-reviewer')
+            self.assertEqual([row['visibility'] for row in queue['items']], ['private'])
+            self.assertEqual((await self.review()).status_code, 200)
+            self.assertEqual(decide.call_args.kwargs['asset_id'], 'example-asset-1')
+            with local() as session:
+                self.assertEqual(session.get(MarketAssetDB, 'example-asset-1').visibility, 'private')
+
+    async def test_only_current_manual_queue_items_can_be_reviewed(self):
         from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
 
         local = self.catalog_database()
@@ -168,7 +210,7 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                 patch('plugins_market.services.plugin.moderate_skill_asset_service') as decide:
             self.assertEqual((await self.review(version_id='replaced')).status_code, 409)
             self.assertEqual((await self.review(version='2.0.0')).status_code, 409)
-            for visibility, status, result in [('private', 'PENDING', 'pending_moderation'),
+            for visibility, status, result in [('private', 'APPROVED', 'publish_success'),
                                                ('public', 'PENDING', 'reviewing'),
                                                ('public', 'APPROVED', 'publish_success'),
                                                ('public', 'REJECTED', 'publish_failed')]:
@@ -229,6 +271,24 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(result.json()['plugin_type'], kind)
 
+    async def test_native_expert_without_version_has_an_initial_release(self):
+        files = ASSETS['agent-template'].copy()
+        files['manifest.json'] = files['manifest.json'].copy()
+        del files['manifest.json']['version']
+        self.file = {'file': ('example.zip', archive(files))}
+        preview = await self.submit()
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()['version'], '1.0.0')
+
+    async def test_unusable_experts_rejected_before_publish(self):
+        for kind, missing in [('agent-template', 'persona/persona.md'), ('agent-group', 'agents/leader/AGENT.md'),
+                              ('agent-group', 'agents/analyst/manifest.json')]:
+            with self.subTest(missing=missing):
+                files = ASSETS[kind].copy()
+                del files[missing]
+                self.file = {'file': ('example.zip', archive(files))}
+                self.assertEqual((await self.submit()).status_code, 400)
+
     async def test_system_plugin_is_rejected(self):
         # A system plugin extends the shared AgentServer process, so it never enters the enterprise catalog.
         self.file = {'file': ('example-extension.zip', archive({'manifest.json': {
@@ -238,6 +298,23 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
         }}))}
         result = await self.submit()
         self.assertEqual(result.status_code, 400, result.text)
+
+    async def test_connector_identity_comes_from_manifest_not_archive_or_folder(self):
+        files = ASSETS['agent-mcp']
+        for prefix in ('', 'release_v1.0.0/'):
+            self.file = {'file': ('other_v1.0.0.zip', archive({prefix + key: value for key, value in files.items()}))}
+            preview = await self.submit()
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()['name'], 'example-connector')
+            with patch.object(market, 'hub_request', AsyncMock(return_value={'plugin_id': 'synthetic'})) as submit:
+                result = await self.submit('publish', preview.json()['digest'])
+                self.assertEqual(result.status_code, 200, result.text)
+                wrapped = submit.await_args.kwargs['files']['file'][1]
+                self.assertEqual(market.validate_runtime_bundle(wrapped)['name'], 'example-connector')
+                self.assertEqual(market.inspect_bundle(wrapped, 'other.zip')[0], wrapped)
+        invalid = dict(files, **{'manifest.json': dict(files['manifest.json'], id='not_valid')})
+        self.file = {'file': ('valid.zip', archive(invalid))}
+        self.assertEqual((await self.submit()).status_code, 400)
 
     async def test_changed_file_or_actor_needs_preview(self):
         digest = (await self.submit()).json()['digest']

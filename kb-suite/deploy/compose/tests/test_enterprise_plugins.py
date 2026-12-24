@@ -62,6 +62,27 @@ def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_repeated_upgrade_only_replaces_changed_plugin_and_can_restore_previous_image(tmp_path):
+    source = source_at(tmp_path)
+    profile = tmp_path / 'profile'
+    migration.migrate(source, profile)
+    installed = profile / 'kb-manager/frontend/dist/assets/entry.js'
+    cache = profile / 'kb-manager/__pycache__'
+    cache.mkdir()
+    (cache / 'extension.pyc').touch()
+    migration.migrate(source, profile)
+    assert cache.is_dir()
+    old = installed.read_bytes()
+    asset = source / 'kb-manager/frontend/dist/assets/entry.js'
+    asset.write_bytes(b'void 1')
+    migration.migrate(source, profile)
+    assert installed.read_bytes() == b'void 1'
+    assert any(path.read_bytes() == old for path in tmp_path.glob('.retired-plugin-code-*/kb-manager/frontend/dist/assets/entry.js'))
+    asset.write_bytes(old)
+    migration.migrate(source, profile)
+    assert installed.read_bytes() == old
+
+
 def test_main_reports_once_per_run_without_changing_host_logging(tmp_path, monkeypatch, caplog, capsys):
     source = source_at(tmp_path)
     profile = tmp_path / "profile"

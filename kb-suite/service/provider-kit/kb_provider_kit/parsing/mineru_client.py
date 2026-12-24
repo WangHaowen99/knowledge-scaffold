@@ -41,7 +41,7 @@ _SPACE = re.compile(r"\s+")
 
 
 async def read_image(file_name: str, data: bytes, mineru: Mineru) -> ParseResult:
-    result = await _parse(file_name, data, mineru, with_pages=False)
+    result = await parse_document(file_name, data, mineru, with_pages=False)
     if not text_chars(result.markdown):
         raise ParseError("empty_content", "MinerU 没有在图片中识别出文字")
     return result
@@ -55,7 +55,7 @@ async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult, miner
     if chars >= get_settings().mineru_scanned_chars_per_page * pages:
         return parsed
     logger.info("PDF has %d characters on %d pages, reading it with MinerU", chars, pages)
-    result = await _parse(file_name, data, mineru, with_pages=True)
+    result = await parse_document(file_name, data, mineru, with_pages=True)
     if not text_chars(result.markdown):
         logger.info("MinerU found no text either, keeping the docreader result")
         return parsed
@@ -81,7 +81,7 @@ def page_count(parsed: ParseResult) -> int:
         return 1
 
 
-async def _parse(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
+async def parse_document(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
     settings = get_settings()
     base = mineru.api_url
     if not base:
@@ -120,13 +120,21 @@ class _Session:
             f"MinerU 在 {self.timeout_s:g} 秒内没有完成识别（KBS_MINERU_TIMEOUT_S），文档较大时可调大后重新解析",
         )
 
-    async def call(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
+    async def _request(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise self.timed_out()
         timeout = httpx.Timeout(min(cap_s, remaining), connect=min(_CONNECT_TIMEOUT_S, remaining))
+        return await self.client.request(method, self.base + path, timeout=timeout, **kwargs)
+
+    async def call(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
         try:
-            return await self.client.request(method, self.base + path, timeout=timeout, **kwargs)
+            if method == "GET":
+                try:
+                    return await self._request(method, path, cap_s, **kwargs)
+                except (httpx.ReadError, httpx.RemoteProtocolError):
+                    logger.info("MinerU 查询连接中断，在原任务时限内重试一次")
+            return await self._request(method, path, cap_s, **kwargs)
         except httpx.TimeoutException as exc:
             if time.monotonic() >= self.deadline:
                 raise self.timed_out() from exc

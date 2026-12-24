@@ -34,6 +34,7 @@ python3 -B "$integration/prepare_manager.py" --archives "$ARCHIVES" --checkout "
 | 10. [Web 0003](0003-manager-web-private-skillhub.patch) | [可选私有技能广场](../../private-hub/README.md) | 两种模式 |
 | 11. [Web 0004](0004-manager-mcp-user-token.patch) | MCP 员工令牌校验；界面由 0005 隐藏 | 两种模式 |
 | 12. [Web 0005](0005-manager-mcp-delegated-identity.patch) | MCP 身份委托开关、接收方校验，保留隐藏的旧员工转发值 | 两种模式 |
+| 13. [Web 0006](0006-manager-preset-catalog.patch) | 企业广场独立菜单与预置目录同步；托管广场启用同步卷 | 两种模式 |
 
 升级时以执行端选定的同一份归档复测。只有在上游能力和回归测试均覆盖对应行为后，才能移除相应补丁并同步更新脚本中的补丁清单和装配测试。
 

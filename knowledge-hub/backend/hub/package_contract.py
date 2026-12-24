@@ -118,3 +118,35 @@ class DelegationBody(BaseModel):
         if self.expires_at is not None and not math.isfinite(self.expires_at):
             raise ValueError('Delegation expiry must be finite')
         return self
+
+
+EVIDENCE_DECISIONS = ('pass', 'approved', 'rejected', 'override')
+EvidenceDecision = Literal['pass', 'approved', 'rejected', 'override']
+EvidenceDigest = Annotated[str, Field(pattern=r'^(?:sha256:)?[a-f0-9]{64}$')]
+
+
+class QualityEvidenceGate(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    decision: EvidenceDecision
+    decided_by: Literal['rule', 'user'] = 'rule'
+    approver: str | None = None
+    reason: str | None = None
+
+
+class QualityEvidenceBody(BaseModel):
+    model_config = ConfigDict(extra='allow', populate_by_name=True)
+    schema_: Literal['ks.quality-evidence/v1'] = Field(alias='schema')
+    release_id: Identifier
+    package_digest: EvidenceDigest
+    baseline_release_id: str = ''
+    release_gate_id: str = ''
+    verification_plan_digest: str = ''
+    fingerprint: dict = Field(default_factory=dict)
+    eval_set_diff: dict = Field(default_factory=dict)
+    l0: dict = Field(default_factory=dict)
+    score: dict = Field(default_factory=dict)
+    comparison: dict = Field(default_factory=dict)
+    candidates: list[dict] = Field(default_factory=list)
+    visibility: Literal['holdout_sealed', 'eval_set_visible_to_modeling'] = 'eval_set_visible_to_modeling'
+    gate: QualityEvidenceGate
+    created_at: str = ''

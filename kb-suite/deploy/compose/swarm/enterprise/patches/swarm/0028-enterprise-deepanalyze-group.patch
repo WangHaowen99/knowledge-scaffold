@@ -1,0 +1,90 @@
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -3504,7 +3504,27 @@
+     return card
+ 
+ 
+-def disabled_agent_group_runtimes(package: Any) -> list[str]:
++def deepanalyze_group_enabled() -> bool:
++    provider = "deepanalyze"
++    if not os.getenv("DA_BASE_URL", "").strip() or provider not in external_harness_providers():
++        return False
++    if not _agent_group_catalog_bound() or not _package_allowed("agent_template", provider):
++        return False
++    if not is_agent_template_installed(provider):
++        return False
++    resolved = _resolve_agent_template_definition_dir(provider)
++    if resolved is None:
++        return False
++    manifest = read_package_manifest(resolved[0]) or {}
++    runtime = manifest.get("runtime")
++    return (
++        manifest.get("package_type") == "agent_template"
++        and isinstance(runtime, dict)
++        and runtime.get("provider_name") == provider
++    )
++
++
++def disabled_agent_group_runtimes(package: Any) -> list[str]:
+     """Read current switches before selecting an expert team."""
+     from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
+     from jiuwenswarm.common.config import get_config
+@@ -3517,7 +3537,11 @@
+         if external is None:
+             continue
+         name = external.cli_agent
+-        if switches.get(f"external_cli_agent_{name}_enabled") != "true" and name not in disabled:
++        if name == "deepanalyze":
++            enabled = deepanalyze_group_enabled()
++        else:
++            enabled = switches.get(f"external_cli_agent_{name}_enabled") == "true"
++        if not enabled and name not in disabled:
+             disabled.append(name)
+     return disabled
+ 
+diff --git a/jiuwenswarm/agents/swarm/assembly.py b/jiuwenswarm/agents/swarm/assembly.py
+--- a/jiuwenswarm/agents/swarm/assembly.py
++++ b/jiuwenswarm/agents/swarm/assembly.py
+@@ -228,7 +228,20 @@
+     )
+ 
+ 
+-def _prepare_mixed_agent_group(spec: Any, package: LoadedAgentGroupPackage) -> str:
++def _bind_deepanalyze_member(spec: TeamAgentSpec, session_id: str) -> None:
++    from jiuwenswarm.server.runtime.extension_package_manager import deepanalyze_group_enabled
++    from jiuwenswarm.trust.runtime import member_env
++
++    if not session_id or not deepanalyze_group_enabled():
++        raise ValueError("DeepAnalyze is disabled for this team")
++    if not any(entry.cli_agent == "deepanalyze" for entry in spec.external_cli_agents):
++        env = member_env("agent:deepanalyze", session_id=session_id)
++        spec.external_cli_agents = [*spec.external_cli_agents, ExternalCliAgentSpec(cli_agent="deepanalyze", env=env)]
++
++
++def _prepare_mixed_agent_group(
++    spec: Any, package: LoadedAgentGroupPackage, *, session_id: str | None = None,
++) -> str:
+     """Use leader-assigned tasks and fixed engines for a DeepAnalyze expert group."""
+     templates = package.templates
+     if not any(t.runtime and t.runtime.provider_name == "deepanalyze" for t in templates.values()):
+@@ -235,7 +248,9 @@
+         return ""
+     if templates["leader"].runtime is not None or spec.leader.cli_agent:
+         raise ValueError("A mixed expert group requires a Jiuwen leader")
+-    roster: list[str] = []
++    if session_id is not None:
++        _bind_deepanalyze_member(spec, session_id)
++    roster: list[str] = []
+     for name, template in templates.items():
+         if name == "leader":
+             continue
+@@ -671,7 +686,7 @@
+             from jiuwenswarm.server.runtime.extension_package_manager import resolve_agent_group_dir
+ 
+             agent_group_package = load_agent_group_package_bundle(resolve_agent_group_dir(agent_group_name))
+-        _prepare_mixed_agent_group(spec, agent_group_package)
++        _prepare_mixed_agent_group(spec, agent_group_package, session_id=session_id)
+     scheduled_inprocess = spec.dispatch_mode == "scheduled" and spec.spawn_mode == "inprocess"
+     if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
+         spec.enable_fork = True

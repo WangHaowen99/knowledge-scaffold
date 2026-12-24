@@ -81,7 +81,7 @@ new file mode 100644
 index 0000000..200f286
 --- /dev/null
 +++ b/applications/manager/manager_web/src/pages/templates/EnterpriseMarket.tsx
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,327 @@
 +import { useState, type ReactNode } from 'react';
 +import { useTranslation } from 'react-i18next';
 +import { ConfirmDialog } from '../../components/ConfirmDialog';
@@ -104,6 +104,7 @@ index 0000000..200f286
 +  moderation_status?: string;
 +  publisher?: string;
 +  official?: boolean;
++  self_review_blocked?: boolean;
 +};
 +
 +type Overview = {
@@ -198,6 +199,7 @@ index 0000000..200f286
 +    }
 +  }
 +
++  if (item.self_review_blocked) return <span className="text-sm">{t('enterpriseMarket.otherReviewer')}</span>;
 +  return <div className="flex gap-2">
 +    {(['approve', 'reject'] as const).map(choice => (
 +      <button key={choice} type="button" className={choice === 'approve' ? 'btn primary sm' : 'btn danger sm'}
@@ -411,7 +413,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applica
 index 54cca15..b215fe1 100644
 --- a/applications/manager/manager_web/src/i18n/locales/zh.json
 +++ b/applications/manager/manager_web/src/i18n/locales/zh.json
-@@ -2515,6 +2515,71 @@
+@@ -2515,6 +2515,72 @@
      "sourcesHint": "连接器源保存在源配置表（kind=connector）；请在 Agent 模板引用 source_config 槽位。",
      "newSource": "新建连接器源配置"
    },
@@ -461,6 +463,7 @@ index 54cca15..b215fe1 100644
 +    "confirmApprove": "确认通过",
 +    "confirmReject": "确认驳回",
 +    "approveHint": "通过后，该版本将上架企业广场。",
++    "otherReviewer": "本人投稿，请其他管理员审核",
 +    "rejectReason": "驳回原因（必填）",
 +    "packageHint": "点击管理专家包。当前助手须绑定包含此资源的专家包才能使用，广场上架不代表已分配。",
 +    "packages": "关联专家包：{{names}}",
@@ -487,7 +490,7 @@ diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applica
 index 553e283..f7df045 100644
 --- a/applications/manager/manager_web/src/i18n/locales/en.json
 +++ b/applications/manager/manager_web/src/i18n/locales/en.json
-@@ -2514,6 +2514,71 @@
+@@ -2514,6 +2514,72 @@
      "sourcesHint": "Connector sources live in source_config_template (kind=connector). Reference them from the Agent template source_config slot.",
      "newSource": "New connector source config"
    },
@@ -537,6 +540,7 @@ index 553e283..f7df045 100644
 +    "confirmApprove": "Confirm approval",
 +    "confirmReject": "Confirm rejection",
 +    "approveHint": "Approving this version lists it in the enterprise marketplace.",
++    "otherReviewer": "Another administrator must review your submission.",
 +    "rejectReason": "Reason for rejection (required)",
 +    "packageHint": "Manage expert packages. The assistant must be linked to a package containing this resource to use it.",
 +    "packages": "Expert packages: {{names}}",

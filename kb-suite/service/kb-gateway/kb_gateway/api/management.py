@@ -20,6 +20,7 @@ from ..authz import (CONFIGURE, CREATE, DELETE, ENTERPRISE_ID, EXPORT, META, REM
                      UPDATE, UPLOAD, VIEW, WRITE, AuthzNotFound)
 from ..deps import (authorize, caller, governed, kb_of_document, known_kb, need, on_doc, on_kb, registry, remember,
                     state)
+from ..personal_settings import PersonalSettings
 from ..registry import Backend, UpstreamError, require
 from ..request_context import RestRoute, record_targets
 from ..upload_sessions import finish_ingest, normalize_folder
@@ -98,6 +99,20 @@ async def backends(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowl
     for backend in registry().backends:
         if backend.visible:
             item = backend.summary()
+            if backend.id == "dap" and principal.user and not principal.user.engine_binding:
+                active = PersonalSettings(principal).parsers(backend)
+                types = set(item["file_types"])
+                if "mineru" in active:
+                    personal_types = backend.capabilities.get("personal_mineru_file_types")
+                    if isinstance(personal_types, list):
+                        types.update(kind for kind in personal_types if isinstance(kind, str))
+                    else:
+                        types.update(("pdf", "jpg", "jpeg", "png", "bmp", "webp", "tiff"))
+                if "asr" in active:
+                    types.update(("mp3", "wav", "flac", "m4a", "ogg"))
+                if "video" in active or "asr" in active:
+                    types.update(("mp4", "mov", "mkv", "webm"))
+                item["file_types"] = sorted(types)
             if backend.enterprise_managed:
                 item["spaces"] = []
                 if backend.has("kbs.write") and CAP_MANAGE in principal.capabilities:
@@ -382,6 +397,10 @@ async def _ingest_document(principal: Principal, kb_id: str, path: str, feature:
     if backend.enterprise_managed:
         # Permissions may have changed while reading the body or waiting for the KB ingest lock.
         await _require_upload_access(principal, kb_id, backend)
+    if backend.id == "dap" and principal.user and feature in {"ingest.file", "uploads"}:
+        parsers = PersonalSettings(principal).parsers(backend)
+        if parsers:
+            kwargs.setdefault("data", {})["personal_parsers"] = json.dumps(parsers)
     response = await _forward(backend, "POST", path, feature, **kwargs)
     if backend.enterprise_managed:
         if response.status_code != 201:
@@ -982,6 +1001,8 @@ async def document_view(doc_id: str, view: str, principal: Principal = Depends(o
 @router.get("/settings")
 async def get_backend_settings(backend: str | None = None,
                                principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
+    if principal.user:
+        return JSONResponse(PersonalSettings(principal).preferences(registry().get(backend)))
     _require_admin(principal)
     return await _forward(registry().get(backend), "GET", "/v1/settings", "settings")
 
@@ -990,10 +1011,13 @@ async def get_backend_settings(backend: str | None = None,
 async def put_backend_settings(
     request: Request, backend: str | None = None, principal: Principal = Depends(need(CAP_MANAGE))
 ) -> Response:
-    _require_admin(principal)
     values = await request.json()
     if not isinstance(values, dict):
         raise UpstreamError(400, "bad_request", "设置必须是对象")
+    if principal.user:
+        personal = PersonalSettings(principal)
+        return JSONResponse(personal.preferences(registry().get(backend), values, save=True))
+    _require_admin(principal)
     return await _forward(
         registry().get(backend), "PUT", "/v1/settings", "settings", json=values,
         timeout=httpx.Timeout(120.0, connect=10.0),
@@ -1004,67 +1028,77 @@ async def put_backend_settings(
 async def test_backend_settings(
     request: Request, backend: str | None = None, principal: Principal = Depends(need(CAP_MANAGE))
 ) -> Response:
-    _require_admin(principal)
     values = await request.json()
     if not isinstance(values, dict):
         raise UpstreamError(400, "bad_request", "请求体必须是对象")
+    if principal.user:
+        personal = PersonalSettings(principal)
+        return JSONResponse(personal.preferences(registry().get(backend), values, save=False))
+    _require_admin(principal)
     return await _forward(
         registry().get(backend), "POST", "/v1/settings/test", "settings", json=values,
         timeout=httpx.Timeout(120.0, connect=10.0),
     )
 
 
-# the deployment's MinerU setting (contract 9.9): saved here, handed to every backend that takes it
+def _parser_settings(principal: Principal = Depends(need(CAP_MANAGE, with_allowlist=False))):
+    if principal.user:
+        return PersonalSettings(principal)
+    _require_admin(principal)
+    return state()
+
+
+def _parser_status(settings, kind: str):
+    return settings.status(kind, registry().backends)
+
+
 @router.get("/mineru")
-async def get_mineru(principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def get_mineru(settings=Depends(_parser_settings)) -> dict:
     """What the page opens on, without asking any backend or MinerU: the saved setting and the kept checks."""
 
-    if state().authz.settings.enterprise:
-        _require_admin(principal)
     return {
-        "saved": state().mineru.load(),
+        "saved": settings.mineru.load(),
         "modes": list(mineru.MODES),
-        "checks": state().mineru_checks.all(),
-        "backends": mineru.brief(registry()),
+        "checks": settings.mineru_checks.all(),
+        "backends": settings.status("mineru", registry().backends) if isinstance(settings, PersonalSettings) else mineru.brief(registry()),
     }
 
 
 @router.get("/mineru/status")
-async def get_mineru_status(principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def get_mineru_status(settings=Depends(_parser_settings)) -> dict:
     """Each backend's MinerU setting in effect and whether it reaches MinerU now (asks every backend)."""
 
-    if state().authz.settings.enterprise:
-        _require_admin(principal)
+    if isinstance(settings, PersonalSettings):
+        return {"backends": _parser_status(settings, "mineru")}
     return {"backends": await mineru.current(registry())}
 
 
 @router.put("/mineru")
-async def put_mineru(request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
-    _require_admin(principal)
+async def put_mineru(request: Request, settings=Depends(_parser_settings)) -> dict:
     setting = mineru.check(await request.json())
     # a mode this MinerU was found unable to run is refused (until the user checks it again)
-    found = state().mineru_checks.mode(setting["api_url"], setting["mode"]) if setting["enabled"] else None
+    found = settings.mineru_checks.mode(setting["api_url"], setting["mode"]) if setting["enabled"] else None
     if found is not None and found["supported"] is False:
         raise UpstreamError(400, "mode_unsupported", found["message"] or "这台 MinerU 不支持这个解析模式")
-    state().mineru.save(setting)
-    return {"saved": setting, "modes": list(mineru.MODES), "backends": await mineru.apply(registry(), setting)}
+    settings.mineru.save(setting)
+    backends = (_parser_status(settings, "mineru") if isinstance(settings, PersonalSettings)
+                else await mineru.apply(registry(), setting))
+    return {"saved": setting, "modes": list(mineru.MODES), "backends": backends}
 
 
 @router.post("/mineru/test")
-async def test_mineru(request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
-    _require_admin(principal)
+async def test_mineru(request: Request, settings=Depends(_parser_settings)) -> dict:
     body = await request.json()
     url = mineru.check_url(body.get("api_url") if isinstance(body, dict) else None)
     if not url:
         raise UpstreamError(400, "bad_request", "请填写 MinerU 访问地址")
     entry = {"tested_at": int(time.time()), "backends": await mineru.test(registry(), url)}
-    state().mineru_checks.put_connectivity(url, entry)
+    settings.mineru_checks.put_connectivity(url, entry)
     return {"api_url": url, **entry}
 
 
 @router.post("/mineru/check")
-async def check_mineru_mode(request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
-    _require_admin(principal)
+async def check_mineru_mode(request: Request, settings=Depends(_parser_settings)) -> dict:
     """Whether the MinerU at ``api_url`` can parse in ``mode``: a one-page synthetic PDF, parsed for real."""
 
     body = await request.json()
@@ -1076,49 +1110,52 @@ async def check_mineru_mode(request: Request, principal: Principal = Depends(nee
     mode = body.get("mode")
     if mode not in mineru.MODES:
         raise UpstreamError(400, "bad_request", f"解析模式只能是 {' / '.join(mineru.MODES)}")
-    return {"api_url": url, **await mineru_trial.trial(url, mode, state().mineru_checks, fresh=bool(body.get("fresh")))}
+    return {"api_url": url, **await mineru_trial.trial(url, mode, settings.mineru_checks, fresh=bool(body.get("fresh")))}
 
 
 # the deployment's speech-to-text and video-understanding settings (contract 9.10), handed over like MinerU's
 @router.get("/media/{kind}")
-async def get_media(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def get_media(kind: str, settings=Depends(_parser_settings)) -> dict:
     """What the page opens on, without asking any backend: the saved setting (key masked)."""
 
-    if state().authz.settings.enterprise:
-        _require_admin(principal)
     kind = media.check_kind(kind)
-    return {"kind": kind, "saved": media.masked(state().media.load(kind)), "backends": media.brief(registry())}
+    backends = _parser_status(settings, kind) if isinstance(settings, PersonalSettings) else media.brief(registry())
+    return {"kind": kind, "saved": media.masked(settings.media.load(kind)), "backends": backends}
 
 
 @router.get("/media/{kind}/status")
-async def get_media_status(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def get_media_status(kind: str, settings=Depends(_parser_settings)) -> dict:
     """Each backend's setting in effect and whether it reaches the service now (asks every backend)."""
 
-    if state().authz.settings.enterprise:
-        _require_admin(principal)
+    if isinstance(settings, PersonalSettings):
+        return {"backends": _parser_status(settings, media.check_kind(kind))}
     return {"backends": await media.current(registry(), media.check_kind(kind))}
 
 
 @router.put("/media/{kind}")
-async def put_media(kind: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
-    _require_admin(principal)
+async def put_media(kind: str, request: Request, settings=Depends(_parser_settings)) -> dict:
     kind = media.check_kind(kind)
-    setting = media.check(kind, await request.json(), state().media.load(kind))
-    state().media.save(kind, setting)
+    setting = media.check(kind, await request.json(), settings.media.load(kind))
+    if isinstance(settings, PersonalSettings) and setting["enabled"] and not setting["api_url"]:
+        raise UpstreamError(400, "bad_request", "请填写个人服务地址")
+    settings.media.save(kind, setting)
+    if isinstance(settings, PersonalSettings):
+        return {"kind": kind, "saved": media.masked(setting), "backends": _parser_status(settings, kind)}
     return {"kind": kind, "saved": media.masked(setting), "backends": await media.apply(registry(), kind, setting)}
 
 
 @router.post("/media/{kind}/test")
-async def test_media(kind: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
-    _require_admin(principal)
+async def test_media(kind: str, request: Request, settings=Depends(_parser_settings)) -> dict:
     kind = media.check_kind(kind)
     body = await request.json()
     if not isinstance(body, dict):
         raise UpstreamError(400, "bad_request", "请求体必须是对象")
     url = media.check_url(body.get("api_url"), media.KINDS[kind])
+    if isinstance(settings, PersonalSettings) and not url:
+        raise UpstreamError(400, "bad_request", "请填写个人服务地址")
     key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
     if key == media.MASK:
-        key = (state().media.load(kind) or {}).get("api_key") or ""
+        key = (settings.media.load(kind) or {}).get("api_key") or ""
     model = str(body.get("model") or "").strip()[:media.MAX_MODEL_CHARS]
     return {"api_url": url, "tested_at": int(time.time()),
             "backends": await media.test(registry(), kind, url, key, model)}

@@ -3,12 +3,18 @@
 import argparse
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
 from enterprise_cli import executable, run
 from knowledge_ui.install import install as install_knowledge_ui
 from pinned_sources import PATCHES, baseline, extract_source
+
+
+def stage_login_assets(frontend: Path) -> None:
+    """Share the login theme and artwork with the standalone demo identity provider."""
+    shutil.copytree(PATCHES.parent / "federation/login", frontend / "src/auth/manager/login")
 
 
 def npm_command() -> list[str]:
@@ -56,6 +62,7 @@ def main() -> None:
         run(git, "apply", "--", str(patch), cwd=checkout)
 
     frontend = checkout / "jiuwenswarm" / "channels" / "web" / "frontend"
+    stage_login_assets(frontend)
     install_knowledge_ui(frontend, source=True)
     if not args.prepare_only:
         npm = npm_command()

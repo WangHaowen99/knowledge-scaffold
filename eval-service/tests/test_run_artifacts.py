@@ -126,7 +126,10 @@ def test_report_keeps_the_legacy_layout_and_score():
                {'question': 'Synthetic manual', 'reference': '', 'answer': 'maybe', 'status': 'manual'},
                {'question': 'Synthetic pending', 'reference': 'r', 'status': 'pending'}]}
     summary = summarize(run)
-    assert summary == dict(total=5, **{'pass': 1, 'partial': 1, 'fail': 0, 'error': 2, 'manual': 1}, valid=2, score=75, result_status='partial')
+    for k, v in dict(total=5, **{'pass': 1, 'partial': 1, 'fail': 0, 'error': 2, 'manual': 1}, valid=3, score=75,
+                     strict_score=33, strict_score_basis='v1', result_status='partial').items():
+        assert summary[k] == v
+    assert summary['categories']['exec_pkg'] == 1
     stem = 'eval-20261031-101010-aaaaaa'
     report = render_report(run, stem, 1793500000)
     assert STEM.fullmatch(stem)
@@ -492,3 +495,41 @@ def test_solver_run_notifications_carry_no_optimization_state():
     jobs.announce('synthetic-owner', {'id': 'run_data', 'status': 'completed', 'base_ref': reference}, meta)
     assert sent[0]['run_type'] == 'solver' and sent[0]['optimization'] is None
     assert sent[1]['optimization']['status'] == 'notified' and read == ['run_data']
+
+
+def test_modeling_gets_copies_without_passed_cases_or_judged_values(service):
+    client, app, deps, modeling, verdicts = service
+    verdicts['Synthetic failing question'] = 'fail'
+    record = start(client, preparation(client), [('Synthetic passing question', '2'), ('Synthetic failing question', '3')],
+                   'run_modeling_copies')
+    run = settled(client, record['id'])
+    base = f"/evaluation/api/runs/{record['id']}/artifacts/"
+    full, copy = client.get(base + 'report.md'), client.get(base + 'report.modeling.md')
+    assert copy.status_code == 200
+    assert copy.headers['x-artifact-revision'] == full.headers['x-artifact-revision']
+    assert copy.headers['x-artifact-stem'] == run['artifacts']['stem']
+    assert 'Synthetic passing question' in full.text and 'Synthetic passing question' not in copy.text
+    assert '### 1. ' not in copy.text and '### 2. ❌ fail' in copy.text
+    assert '已通过的 1 条用例不列出明细' in copy.text
+    answers = client.get(base + 'answers.modeling.json').json()['answers']
+    assert [item['resultId'] for item in answers] == ['case-2']
+    suggestions = client.get(base + 'suggestions.modeling.md')
+    assert suggestions.status_code == 200 and suggestions.text == client.get(base + 'suggestions.md').text
+
+
+def test_modeling_copies_hide_judged_values_and_agent_findings():
+    from evaluation import modeling_export
+    report = '\n'.join([
+        '# 数据评测报告', '', '## 总览', '', '- 用例：3', '', '## 逐用例明细', '',
+        '### 1. ✅ pass', '', '- **问题**：合成问题一', '', '- **标准答案**：', '', '  > 合成金额 1234.5 万元', '',
+        '### 2. ❌ fail', '', '- **问题**：合成问题二，第 3 季度', '', '- **标准答案**：', '', '  > 合成占比 12.5%', '',
+        '- **判分理由**：', '', '  > 参考答案为 12.5%，回答给出 30%，见用例 2 调用 #2', '',
+        '- **工具失败**：', '', '  - `execute_script` 退出码 2', ''])
+    copy = modeling_export.report(report)
+    assert '合成问题一' not in copy and '1234.5' not in copy
+    assert '> 合成占比 12.5%' in copy
+    assert '参考答案为 〈数值〉，回答给出 〈数值〉，见用例 2 调用 #2' in copy
+    assert '合成问题二，第 3 季度' in copy and '退出码 2' in copy
+    text = '# 建议\n\n## 失分归因与修订建议\n\n| 1 | 2 | B |\n\n## 智能体执行问题（交消费侧，不改知识包）\n\n- 用例 3：合成\n\n## 说明\n\n- 合成说明\n'
+    assert modeling_export.suggestions(text) == '# 建议\n\n## 失分归因与修订建议\n\n| 1 | 2 | B |\n\n## 说明\n\n- 合成说明\n'
+    assert modeling_export.hide_numbers('金额12.5万，用例 12 与调用 #10') == '金额〈数值〉万，用例 12 与调用 #10'

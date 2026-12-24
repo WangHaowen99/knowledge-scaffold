@@ -16,6 +16,7 @@ from . import checks, intake, snapshots, store
 
 COMMAND = '/ontology-evolution {report} --flywheel'
 RECHECK_COMMAND = '/ontology-evolution {report} --flywheel-recheck'
+PATTERN_COMMAND = '/ontology-evolution --pattern {pack}'
 # 助手核对后确认反馈的问题在最新版本都已不存在时写下的结论（.ontology-state 不入库，也不算知识包修改）
 RECHECK_MARK = ('.ontology-state', 'flywheel-recheck.json')
 RESUMABLE = ('optimization_interrupted', 'optimization_failed', 'assistant_unavailable')
@@ -28,6 +29,18 @@ def handoff(pid):
     # 跨用户串行：两个人的飞轮不能同时把命令交给同一个项目会话，也不能在别人开始优化的同时发布或回退
     with _handoff_guard:
         return _handoffs.setdefault(pid, threading.Lock())
+
+
+def _sync_assistant_copy(root, *, sync_patterns: bool) -> None:
+    """Keep the isolated assistant changeset copy aligned with flywheel pattern packs and clean outputs."""
+    from ...kernel.changesets import worktree as changeset_worktree
+
+    copy = changeset_worktree.copy_path(root)
+    if not copy.is_dir():
+        return
+    changeset_worktree.clear_flywheel_outputs(copy)
+    if sync_patterns:
+        changeset_worktree.sync_flywheel_patterns(root, copy)
 
 
 def iteration_label(snapshot):
@@ -43,6 +56,10 @@ def blocker(state, run, linked):
     """Why the run cannot start optimizing now; empty when it can. A busy assistant is checked apart (start)."""
     if not optimizable(run):
         return '本次建议已处理，可在运行记录中查看结果'
+    if run.get('kind') == 'pattern':
+        if store.active(state):
+            return '项目正在执行任务，请等待本次任务完成'
+        return ''
     if run.get('release_id') != linked.get('release_id') and not intake.is_feedback(run):
         return f"该版本与当前建模项目版本 {linked.get('version') or '未发布'} 不一致，不能评测优化"
     if store.active(state):
@@ -54,6 +71,10 @@ def blocker(state, run, linked):
 
 
 def start(caller, run_id, automatic):
+    state = store.load(caller.pid, caller.subject)
+    run = store.find(state, run_id)
+    if run.get('kind') == 'pattern':
+        return start_pattern(caller, run_id, automatic)
     manager, pid = caller.manager, caller.pid
     # 从检查别人的飞轮到记为优化中都持有这把锁：别人飞轮的发布、回退插不进来，读到的版本也不会被它们改掉
     with handoff(pid):
@@ -80,10 +101,12 @@ def start(caller, run_id, automatic):
             # 优化开始前的内容指纹：与上次发布的不同，说明此前另有未发布的修改，会随本次一起发布
             base_inputs = run.get('base_inputs') or hub_packages.workspace_inputs(manager, pid)
             command = RECHECK_COMMAND if earlier else COMMAND
-            # 上一次核对留下的结论不能算到这一次
-            manager.project_root(pid).joinpath(*RECHECK_MARK).unlink(missing_ok=True)
-            session = caller.assistant.start(pid, manager.project_root(pid),
-                                             command.format(report=imported['report']), caller.username)
+            # 上一次核对与逐条处置留下的结论不能算到这一次（主线与助手副本一并清理）
+            root = manager.project_root(pid)
+            root.joinpath(*RECHECK_MARK).unlink(missing_ok=True)
+            package_evaluations.clear_dispositions(root)
+            _sync_assistant_copy(root, sync_patterns=False)
+            session = caller.assistant.start(pid, root, command.format(report=imported['report']), caller.username)
         except Exception:
             # 没能交给助手：飞轮没有修改内容，与“没有修改”同样收尾，否则这次评测优化会一直记为修订中
             end_revision(caller, run, own_release=True)
@@ -109,6 +132,56 @@ def start(caller, run_id, automatic):
             store.note(run, '用户反馈报告与建议已就绪' if feedback else '评测报告与建议已就绪', text)
             store.note(run, '开始修订知识内容', '已交给建模助手执行 /ontology-evolution，过程可在右侧对话中查看。', 'active')
             return run
+
+
+def start_pattern(caller, run_id, automatic):
+    """Start `/ontology-evolution --pattern <pack>` for a `kind='pattern'` candidate run (M-07 / M-08 / M-09)."""
+    from . import candidates, patterns
+
+    manager, pid = caller.manager, caller.pid
+    with handoff(pid):
+        linked = hub_packages.association(pid) or {}
+        state = store.load(pid, caller.subject)
+        run = store.find(state, run_id)
+        reason = blocker(state, run, linked)
+        if reason:
+            raise WorkspaceError(reason, 409, 'flywheel_blocked')
+        if automatic and store.daily_candidates_exhausted(state):
+            raise WorkspaceError('已达到今日候选生成上限', 409, 'daily_candidate_limit')
+        if caller.assistant.busy(pid):
+            raise WorkspaceError('助手正在运行，请等本轮结束后再优化', 409, store.ASSISTANT_BUSY_CODE)
+        if store.others_working(pid, caller.subject):
+            raise store.others_working_error('优化')
+        root = manager.project_root(pid)
+        pattern_id = run.get('pattern_id') or ''
+        if not pattern_id:
+            raise WorkspaceError('缺少失败模式标识', 409, 'flywheel_blocked')
+        pack_rel, pack = patterns.fetch_pack(root, caller.token, pattern_id)
+        taken = snapshots.take(manager, pid, f'chore: 数据飞轮候选 {run_id} 执行前快照')
+        snapshot = run.get('snapshot') or taken
+        candidates.clear_candidate_meta(root)
+        _sync_assistant_copy(root, sync_patterns=True)
+        session = caller.assistant.start(pid, root, PATTERN_COMMAND.format(pack=pack_rel), caller.username)
+        with store.update(pid, caller.subject) as st:
+            cur = store.find(st, run_id)
+            if automatic:
+                store.increment_daily_candidates(st)
+            for key in ('checks', 'error'):
+                cur.pop(key, None)
+            card = patterns.card_view(cur.get('pattern') or {'pattern_id': pattern_id}, pack)
+            cur.update(
+                status='optimizing', reason='', note='', mode='auto' if automatic else 'manual',
+                human_hold=False, step=1, started_at=time.time(), snapshot=snapshot,
+                pack_path=pack_rel, pack_revision=pack.get('pack_revision'),
+                pattern=card, base_release_id=linked.get('release_id'), base_version=linked.get('version'),
+                **session,
+            )
+            store.note(cur, '保存执行前快照', f'已保留 {iteration_label(snapshot)}，候选生成后工作区将恢复原样。')
+            store.note(cur, '导入失败模式材料包',
+                       f"模式「{card['name'] or pattern_id}」材料包 r{pack.get('pack_revision')} 已就绪（仅含训练组）。")
+            store.note(cur, '开始生成候选改动',
+                       '已交给建模助手执行 /ontology-evolution --pattern（一次只改一处）。', 'active')
+            return cur
 
 
 def settle(run, outcome):
@@ -170,14 +243,20 @@ def conclude(state, run, result, hold, resolved=False):
 def check(caller, run, hold):
     """Commit the run's result as an iteration, check it, and record the outcome."""
     manager, pid = caller.manager, caller.pid
+    root = manager.project_root(pid)
     snapshots.take(manager, pid, f"chore: 数据飞轮 {run['id']} 评测优化结果")
     base = (run.get('snapshot') or {}).get('commit') if run.get('kind') != 'rollback' else None
     result = checks.evaluate(manager, pid, base, run.get('report'))
-    resolved = resolved_by_recheck(manager.project_root(pid), run)
+    resolved = resolved_by_recheck(root, run)
+    dispositions = package_evaluations.read_dispositions(root) if run.get('kind') != 'rollback' else []
     with store.update(pid, caller.subject) as state:
         current = store.find(state, run['id'])
+        if dispositions:
+            current['dispositions'] = dispositions
         conclude(state, current, result, hold, resolved)
     if run.get('kind') != 'rollback':
+        if dispositions:
+            package_evaluations.record_dispositions(pid, caller.subject, run.get('eval_run_id'), run['id'], dispositions)
         if result['changed_count'] or current.get('reason') == 'no_changes':
             # 修订结束，此后发布的正式版本才算处理结果；没有修改、条目留给人处理时，只算优化者本人发布的
             end_revision(caller, current, own_release=not result['changed_count'])

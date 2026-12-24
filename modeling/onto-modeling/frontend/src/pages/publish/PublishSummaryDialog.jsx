@@ -7,8 +7,9 @@ export const SUMMARY_MAX_CHARS = 1000;
 export function buildSummaryPayload(mode, text) {
   if (mode === 'ai') return { summary_mode: 'ai' };
   const trimmed = String(text || '').trim();
-  if (mode === 'manual' && trimmed) {
-    return { summary_mode: 'manual', summary_text: trimmed.slice(0, SUMMARY_MAX_CHARS) };
+  if (mode === 'manual') {
+    if (!trimmed || Array.from(trimmed).length > SUMMARY_MAX_CHARS) return null;
+    return { summary_mode: 'manual', summary_text: trimmed };
   }
   return { summary_mode: 'rule' };
 }
@@ -26,11 +27,15 @@ export default function PublishSummaryDialog({
   }, [open]);
 
   const trimmed = text.trim();
-  const canConfirm = mode === 'ai' || (mode === 'manual' && trimmed.length > 0);
+  // 与后端按 Unicode 字符计数保持一致，不截断输入或拆开代理对。
+  const summaryLength = Array.from(trimmed).length;
+  const tooLong = summaryLength > SUMMARY_MAX_CHARS;
+  const canConfirm = mode === 'ai' || (mode === 'manual' && summaryLength > 0 && !tooLong);
   const submit = (overrideMode) => {
     if (busy) return;
     const finalMode = overrideMode || mode;
-    onConfirm?.(buildSummaryPayload(finalMode, text));
+    const payload = buildSummaryPayload(finalMode, text);
+    if (payload) onConfirm?.(payload);
   };
 
   return (
@@ -79,15 +84,21 @@ export default function PublishSummaryDialog({
           <textarea
             className="pb-sum-input"
             rows={5}
-            maxLength={SUMMARY_MAX_CHARS}
+            aria-invalid={tooLong}
+            aria-describedby={tooLong ? 'publish-summary-error' : undefined}
             disabled={busy}
             placeholder="输入本次变更摘要…（确认发布时随版本保存，可立即查询）"
             value={text}
             onChange={(e) => setText(e.target.value)}
           />
+          {tooLong && (
+            <div id="publish-summary-error" role="alert" className="xs">
+              变更摘要最多 {SUMMARY_MAX_CHARS} 个字符，当前 {summaryLength} 个，请缩短后再发布。
+            </div>
+          )}
           <div className="pb-sum-foot xs muted">
             <span>手填内容会随正式版本立即保存并展示在变更总览中；若不填写可直接点击左下角「跳过摘要」。</span>
-            <span className="num">{text.length} / {SUMMARY_MAX_CHARS}</span>
+            <span className="num">{summaryLength} / {SUMMARY_MAX_CHARS}</span>
           </div>
         </div>
       ) : (

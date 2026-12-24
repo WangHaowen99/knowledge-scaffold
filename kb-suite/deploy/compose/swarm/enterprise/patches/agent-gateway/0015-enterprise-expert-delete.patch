@@ -1,0 +1,25 @@
+diff --git a/agent_gateway/common/expert_http_routes.py b/agent_gateway/common/expert_http_routes.py
+index 725de64..7539605 100644
+--- a/agent_gateway/common/expert_http_routes.py
++++ b/agent_gateway/common/expert_http_routes.py
+@@ -24,4 +24,5 @@ EXPERT_TEMPLATE_HTTP_ROUTES: tuple[ExpertHttpRoute, ...] = (
+     ExpertHttpRoute("agent_templates.list", "GET", "/agent-templates"),
+     ExpertHttpRoute("agent_templates.show", "GET", "/agent-templates/{id}"),
++    ExpertHttpRoute("agent_templates.delete", "POST", "/agent-templates/{id}/actions/delete"),
+     ExpertHttpRoute("agent_templates.file.list", "GET", "/agent-templates/{id}/files"),
+     ExpertHttpRoute(
+diff --git a/agent_gateway/enterprise/capabilities/experts/http_routes.py b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+index c4828f3..e98ce7d 100644
+--- a/agent_gateway/enterprise/capabilities/experts/http_routes.py
++++ b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+@@ -57,4 +57,10 @@ _NORTHBOUND: dict[str, dict] = {
+         "accept_body": True,
+     },
++    "agent_templates.delete": {
++        "summary": "删除自己的本地专家",
++        "query_keys": (),
++        "path_to_param": {"id": "id"},
++        "accept_body": False,
++    },
+     "agent_templates.uninstall": {
+         "summary": "卸载专家包",

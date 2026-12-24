@@ -1,0 +1,12 @@
+diff --git a/agent_gateway/channel_manager/web/web_http_routes.py b/agent_gateway/channel_manager/web/web_http_routes.py
+index 2f65852..4363bf8 100644
+--- a/agent_gateway/channel_manager/web/web_http_routes.py
++++ b/agent_gateway/channel_manager/web/web_http_routes.py
+@@ -230,4 +230,7 @@ def _envelope_from_res(
+     details = frame.get("payload") if isinstance(frame.get("payload"), dict) else {}
+     err_code = str(frame.get("code") or "INTERNAL_ERROR")
++    if details.get("code") == "HUB_ASSET_NOT_FOUND" or err_code == "HUB_ASSET_NOT_FOUND":
++        err_code = "NOT_FOUND"
++        frame = {**frame, "error": "资源已下线或不存在，请刷新广场。"}
+     if err_code == "INTERNAL_ERROR" and rpc_method == "agent_templates.install":
+         pending = details.get("pending_connectors")

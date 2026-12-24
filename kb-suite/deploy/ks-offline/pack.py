@@ -3,12 +3,13 @@
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -20,7 +21,8 @@ ROOT = HERE.parents[2]
 COMPOSE = HERE.parent / 'compose'
 ENTERPRISE = COMPOSE / 'swarm/enterprise'
 sys.path.append(str(ENTERPRISE))
-from enterprise_cli import run
+from enterprise_cli import executable, run
+import build_plan
 import skillhub
 import start
 
@@ -32,6 +34,42 @@ def docker(*args, data=None):
     return result.stdout.decode().strip()
 
 
+def check_release(release):
+    refs = release.get('refs', {})
+    if not {'solution', 'core', 'runtime'} <= refs.keys():
+        raise ValueError('Missing build inputs. Deploy from the online checkout before packing.')
+    inputs = build_plan.inputs(refs, authz=True, backends=('dap',))
+    stale = {role for role, digest in inputs.items() if release['inputs'].get(role) != digest}
+    required = set().union(*start.offline_groups())
+    stale.update(required.difference(release['ids']))
+    for name, role in start.enterprise_images.ROLES.items():
+        if role not in stale and name not in stale and not start.releases.qualified(
+                start.docker_path(), release['ids'][name], role, inputs[role]):
+            stale.add(role)
+    if stale:
+        raise ValueError('Rebuild and deploy before packing. Missing or stale: ' + ', '.join(sorted(stale)))
+    return {name: release['ids'][name] for name in sorted(required)}
+
+
+def check_marketplace(hub, revisions):
+    gallery = skillhub.gallery_image()
+    images = start.releases.image_ids(start.docker_path(), [gallery])
+    if images.get(gallery) != hub['hub-frontend']:
+        raise ValueError('Stale hub-frontend. Deploy the current gallery patch before packing.')
+    for name in ('hub-edge', 'hub-backend'):
+        if revisions.get(name) != skillhub.adapter_revision():
+            raise ValueError(f'Stale {name}. Deploy the current marketplace adapter before packing.')
+
+
+def build_info(release):
+    git = str(executable('git.exe' if os.name == 'nt' else 'git'))
+    commit = run(git, 'rev-parse', 'HEAD', cwd=ROOT, capture=True).stdout.decode().strip()
+    dirty = run(git, 'status', '--porcelain', cwd=ROOT, capture=True).stdout
+    return {'commit': commit, 'dirty': bool(dirty), 'release': release['version'],
+            'packed_at': datetime.now(timezone.utc).isoformat(), 'inputs': release['inputs'],
+            'adapter': skillhub.adapter_revision(), 'gallery': skillhub.gallery_image()}
+
+
 def inventory(settings):
     state = settings / 'enterprise'
     release = json.loads((state / 'releases/history.json').read_bytes())['current']
@@ -40,19 +78,24 @@ def inventory(settings):
         raise ValueError('Deploy the managed enterprise marketplace before packing.')
     if release['backends'] != ['dap']:
         raise ValueError('This edition requires the DAP knowledge backend and authorization.')
-    required = set(start.PLATFORM + start.stores_for(('dap',)) + start.ENGINES + start.AUTHORIZATION)
-    main = {service: release['ids'][service] for service in sorted(required)}
+    main = check_release(release)
     project = release['projects'][0] + '-skills'
     if market['project'] != project:
         raise ValueError('SkillHub and platform project names do not match')
     containers = docker('ps', '-a', '-q', '--filter', 'label=com.docker.compose.project=' + project).split()
     if not containers:
         raise ValueError('Managed marketplace containers are missing')
-    fields = '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}}'
+    fields = ('{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} '
+              '{{index .Config.Labels "kbs.adapter-revision"}}')
     rows = docker('inspect', '--format', fields, *containers).splitlines()
-    hub = dict(row.split() for row in rows)
+    hub, revisions = {}, {}
+    for row in rows:
+        name, image, *revision = row.split()
+        hub[name] = image
+        revisions[name] = ''.join(revision)
     if set(hub) != set(skillhub.SERVICES) or len(rows) != len(hub):
         raise ValueError('Incomplete or ambiguous marketplace service inventory')
+    check_marketplace(hub, revisions)
     ids = sorted(set(main.values()) | set(hub.values()))
     if not all(re.fullmatch('sha256:[0-9a-f]{64}', image) for image in ids):
         raise ValueError('Expected immutable image IDs')
@@ -63,7 +106,7 @@ def inventory(settings):
            '/opt/enterprise-migrate-plugins.py', '--check-only')
     spec = state / 'releases' / release['version'] / 'knowledge-service.json'
     json.loads(spec.read_bytes())
-    return {'platform': main, 'hub': hub, 'revision': skillhub.REVISION}, spec
+    return {'platform': main, 'hub': hub, 'revision': skillhub.REVISION, 'build': build_info(release)}, spec
 
 
 WEB_ROOTS = {
@@ -81,15 +124,34 @@ def web_image(service, base, dist):
         for path in dist.rglob('*'):
             if path.is_symlink() or path.name.startswith('.') or path.suffix.lower() in {'.env', '.key', '.pem', '.map'}:
                 raise ValueError(f'{service}: unexpected file in the static build: {path.name}')
-        recipe = f'FROM {start.releases.tag_for(base)}\nRUN rm -rf {root}\nCOPY . {root}/\n'
-        image = docker('build', '--quiet', '--network=none', '--pull=false', '-f', '-',
-                       str(dist.resolve()), data=recipe.encode())
+        result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint', 'diff',
+                     '--mount', f'type=bind,src={dist.resolve()},dst=/check,readonly', '--', image, '-qr',
+                     '/check', root, capture=True, check=False)
+        if result.returncode:
+            raise ValueError(f'{service}: dist does not match the released image. Rebuild and deploy before packing.')
     marker = '/hub-sso/publish' if service == 'user-web' else '/api/v1/auth/workswarm/enter'
     result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint', 'grep',
-                 '--', image, '-rFq', '--', marker, f'{root}/assets', check=False)
+                 '--', image, '-rFq', '--', marker, str(PurePosixPath(root) / 'assets'), check=False)
     if result.returncode:
-        raise ValueError(f'{service}: missing WorkSwarm marketplace sign-in. Rebuild the frontends or pass --{service}-dist.')
+        raise ValueError(f'{service}: missing WorkSwarm marketplace sign-in. Rebuild and deploy the frontends.')
     return image
+
+
+def verify_preset_images(manifest):
+    platform = manifest['platform']
+    checks = [
+        (platform['manager-web'], 'manager-web', ['grep', '-rFq', '--', 'enterpriseMarket.presetAbout',
+                                                str(PurePosixPath(WEB_ROOTS['manager-web']) / 'assets')]),
+        (manifest['hub']['hub-frontend'], 'hub-frontend', ['grep', '-rFq', '--', '/enterprise-presets',
+                                                         '/usr/share/nginx/html']),
+        (platform['manager'], 'manager', ['python', '-B', '-c',
+                                          'from manager_server.schedulers.preset_export import run_preset_export']),
+    ]
+    for image, service, command in checks:
+        result = run(start.docker_path(), 'run', '--rm', '--pull=never', '--network=none', '--entrypoint',
+                     command[0], '--', image, *command[1:], capture=True, check=False)
+        if result.returncode:
+            raise ValueError(f'{service}: preset synchronization missing. Rebuild and deploy before packing.')
 
 
 async def export_images(manifest, output):
@@ -120,7 +182,7 @@ COMPOSE_FILES = (
     'da/prompt-overlay/prompt-assets/clauses/kb-answer-rules/clause.zh.md',
 )
 ENTERPRISE_FILES = (
-    'build_plan.py', 'desktop_tls.py', 'employee.py', 'enterprise_cli.py', 'enterprise_images.py',
+    'build_plan.py', 'desktop_tls.py', 'desktop-nginx.conf', 'employee.py', 'enterprise_cli.py', 'enterprise_images.py',
     'first_install.py', 'pinned_sources.py', 'provision.py', 'releases.py', 'skillhub.py', 'start.py',
     'verify_control_plane.py', 'federation/check_config.py', 'federation/demo_idp.py', 'http-uuid.conf',
     'native/compose.yaml', 'native/init-db.sh', 'native/seed.py', 'compose.authz-env.yaml',
@@ -200,6 +262,7 @@ def main():
     manifest, spec = inventory(args.settings)
     for service, dist in [('user-web', args.user_web_dist), ('manager-web', args.manager_web_dist)]:
         manifest['platform'][service] = web_image(service, manifest['platform'][service], dist)
+    verify_preset_images(manifest)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         directory = Path(scratch) / 'runtime'
         stage(directory, args.settings, manifest, spec)

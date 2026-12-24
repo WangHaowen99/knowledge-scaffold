@@ -189,16 +189,16 @@ def brief(registry: Registry) -> list[dict]:
     return [_entry(b) for b in _listed(registry)]
 
 
-async def _each(registry: Registry, call) -> list[dict]:
+async def _each(registry: Registry, call, *, probe: bool = False) -> list[dict]:
     """``call(backend)`` on every listed backend that declares the feature and is reachable, side by side."""
 
     async def one(backend: Backend) -> dict:
         if not backend.healthy:
             return _entry(backend, error=f"当前不可用：{backend.last_error}")
-        if not backend.has(FEATURE):
+        if not backend.has(FEATURE) and not (probe and backend.enterprise_da):
             return _entry(backend, error="这个后端不使用 MinerU 设置")
         try:
-            return _entry(backend, **await call(backend))
+            return {**_entry(backend, **await call(backend)), "supported": True}
         except UpstreamError as exc:
             return _entry(backend, error=exc.message)
 
@@ -226,7 +226,7 @@ async def test(registry: Registry, url: str) -> list[dict]:
     async def probe(backend: Backend) -> dict:
         return {"status": await backend.json("POST", "/v1/mineru/test", json={"api_url": url}, timeout=TEST_TIMEOUT_S)}
 
-    return await _each(registry, probe)
+    return await _each(registry, probe, probe=True)
 
 
 async def hand_over(store: Store, backend: Backend) -> bool:

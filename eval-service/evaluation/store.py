@@ -1,5 +1,6 @@
 """Serialized SQLite mutations and encrypted secrets; no user tokens on disk."""
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -13,7 +14,12 @@ from .core import Failure, canonical, digest
 # Owner keys of runs built from consumer feedback; their questions, answers and user suggestions are consumer
 # users' content and are kept encrypted, unlike the definitions users enter into the evaluation service itself.
 FEEDBACK_OWNER = 'feedback-'
+GATE_OWNER = 'gate-'
 SEALED = ('cases', 'feedback')
+
+
+def gate_owner(ontology_id):
+    return GATE_OWNER + hashlib.sha256(str(ontology_id).encode()).hexdigest()[:32]
 
 
 class Store:
@@ -78,7 +84,56 @@ class Store:
           first_signal REAL NOT NULL, latest_signal REAL NOT NULL, updated REAL NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS feedback_clusters_fp ON feedback_clusters(ontology_id,package_version,cluster_kind,fingerprint);
         CREATE INDEX IF NOT EXISTS feedback_clusters_status ON feedback_clusters(ontology_id,package_version,status);
+        CREATE TABLE IF NOT EXISTS eval_set_revisions(
+          eval_set_id TEXT NOT NULL, revision INTEGER NOT NULL, owner TEXT NOT NULL,
+          digest TEXT NOT NULL, body TEXT NOT NULL, created_by TEXT NOT NULL, created REAL NOT NULL,
+          PRIMARY KEY(eval_set_id,revision));
+        CREATE TABLE IF NOT EXISTS trials(
+          run_id TEXT NOT NULL, case_index INTEGER NOT NULL, trial INTEGER NOT NULL,
+          case_id TEXT, status TEXT NOT NULL, remote_id TEXT, remote_settled INTEGER NOT NULL DEFAULT 0,
+          category TEXT, verdict TEXT, judgement TEXT, failure_class TEXT,
+          duration_ms INTEGER, tool_names TEXT, answer_digest TEXT, answer TEXT,
+          created REAL NOT NULL, updated REAL NOT NULL,
+          PRIMARY KEY(run_id,case_index,trial));
+        CREATE INDEX IF NOT EXISTS trials_run ON trials(run_id,case_index);
+        CREATE TABLE IF NOT EXISTS case_stats(
+          ontology_id TEXT NOT NULL, eval_set_id TEXT NOT NULL, case_id TEXT NOT NULL,
+          env_key TEXT NOT NULL, passes INTEGER NOT NULL DEFAULT 0, trials INTEGER NOT NULL DEFAULT 0,
+          updated REAL NOT NULL,
+          PRIMARY KEY(ontology_id,eval_set_id,case_id,env_key));
+        CREATE TABLE IF NOT EXISTS suggestion_items(
+          item_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, owner TEXT NOT NULL, ontology_id TEXT NOT NULL,
+          pattern_id TEXT, category TEXT NOT NULL, case_ids TEXT NOT NULL, targets TEXT NOT NULL,
+          evidence TEXT NOT NULL, suggestion TEXT NOT NULL, overfit_flags TEXT NOT NULL,
+          status TEXT NOT NULL, disposition TEXT, candidate_id TEXT,
+          created REAL NOT NULL, updated REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS suggestion_items_run ON suggestion_items(run_id);
+        CREATE INDEX IF NOT EXISTS suggestion_items_pkg ON suggestion_items(ontology_id,status);
+        CREATE TABLE IF NOT EXISTS failure_patterns(
+          pattern_id TEXT PRIMARY KEY, owner TEXT NOT NULL, ontology_id TEXT NOT NULL,
+          name TEXT NOT NULL, scope TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
+          rejected_streak INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+          created_by TEXT NOT NULL, confirmed_by TEXT, created REAL NOT NULL, updated REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS failure_patterns_pkg ON failure_patterns(ontology_id,status);
+        CREATE TABLE IF NOT EXISTS pattern_cases(
+          pattern_id TEXT NOT NULL, case_id TEXT NOT NULL, batch INTEGER NOT NULL DEFAULT 1,
+          split TEXT NOT NULL, frozen INTEGER NOT NULL DEFAULT 0, reproduction TEXT,
+          PRIMARY KEY(pattern_id,case_id));
+        CREATE TABLE IF NOT EXISTS verification_plans(
+          plan_id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, subject_id TEXT NOT NULL,
+          digest TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS verification_plans_subject ON verification_plans(kind,subject_id);
+        CREATE TABLE IF NOT EXISTS lessons(
+          lesson_id TEXT PRIMARY KEY, owner TEXT NOT NULL, ontology_id TEXT NOT NULL,
+          pattern_id TEXT NOT NULL, candidate_id TEXT NOT NULL, outcome TEXT NOT NULL,
+          summary TEXT NOT NULL, rule_lesson TEXT NOT NULL, boundary TEXT NOT NULL,
+          blocked_digest TEXT, status TEXT NOT NULL, reviewed_by TEXT,
+          created REAL NOT NULL, updated REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS lessons_pattern ON lessons(pattern_id,status);
         ''')
+        cols = {row['name'] for row in self.db.execute('PRAGMA table_info(delegations)').fetchall()}
+        if 'auto_adopt' not in cols:
+            self.db.execute('ALTER TABLE delegations ADD COLUMN auto_adopt INTEGER NOT NULL DEFAULT 0')
         self.db.commit()
 
     def close(self):
@@ -98,6 +153,9 @@ class Store:
                 self.db.execute('DELETE FROM settings WHERE key=?', (key,))
             else:
                 self.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?,?)', (key, canonical(body), time.time()))
+
+    def delete_setting(self, key):
+        self.put_setting(key, None)
 
     @contextmanager
     def transaction(self):
@@ -133,11 +191,14 @@ class Store:
             body.update(self.decrypt(body.pop('sealed')))
         return body
 
-    def put_delegation(self, key, owner, ontology_id, expires, login=None):
+    def put_delegation(self, key, owner, ontology_id, expires, login=None, auto_adopt=False):
         now = time.time()
         with self.transaction():
             self._purge_delegations(now)
-            self.db.execute('INSERT OR REPLACE INTO delegations VALUES(?,?,?,?,?)', (key, owner, ontology_id, now, expires))
+            self.db.execute(
+                'INSERT OR REPLACE INTO delegations(key,owner,ontology_id,created,expires,auto_adopt) VALUES(?,?,?,?,?,?)',
+                (key, owner, ontology_id, now, expires, 1 if auto_adopt else 0),
+            )
             if login:
                 self.db.execute('INSERT OR REPLACE INTO delegation_logins VALUES(?,?,?)', (key, self.encrypt(login), now))
 
@@ -325,6 +386,8 @@ class Store:
             self.db.execute('DELETE FROM notifications WHERE run_id=?',(rid,))
             self.db.execute('DELETE FROM evidence WHERE run_id=?',(rid,))
             self.db.execute('DELETE FROM optimizations WHERE run_id=?',(rid,))
+            self.db.execute('DELETE FROM trials WHERE run_id=?',(rid,))
+            self.db.execute('DELETE FROM suggestion_items WHERE run_id=?',(rid,))
             self.db.execute('DELETE FROM settings WHERE key=?',('dataset-run:' + rid,))
 
     def optimization(self, run_id):
@@ -347,7 +410,7 @@ class Store:
     def prune_orphans(self):
         """Drop artifacts, notifications and evidence of runs that no longer exist, e.g. after a restore replayed deletions."""
         with self.transaction():
-            for table in ('artifacts','notifications','evidence','optimizations'):
+            for table in ('artifacts','notifications','evidence','optimizations','trials','suggestion_items'):
                 self.db.execute(f"DELETE FROM {table} WHERE run_id NOT IN (SELECT id FROM records WHERE kind='runs')")
 
     # Runs are grouped by the Hub package they evaluate; evaluation snapshots keep the package ID.
@@ -394,6 +457,8 @@ class Store:
         """Small fields of a package's runs, newest first, without loading their cases."""
         with self.lock:
             rows=self.db.execute(f"SELECT id,json_extract(body,'$.status') AS status,json_extract(body,'$.run_type') AS run_type,"
+                                 f"json_extract(body,'$.comparison.arm') AS comparison_arm,"
+                                 f"json_extract(body,'$.purpose') AS purpose,"
                                  f"json_extract(body,'$.base_ref') AS base_ref,"
                                  f"json_extract(body,'$.package_ref') AS package_ref,json_extract(body,'$.preparation_id') AS preparation_id,"
                                  f"{self.CREATED} AS created_at,json_extract(body,'$.finished_at') AS finished_at "
@@ -401,7 +466,7 @@ class Store:
                                  (owner,package,limit)).fetchall()
             return [dict(id=r['id'],status=r['status'],run_type=r['run_type'] or 'data',base_ref=json.loads(r['base_ref']) if r['base_ref'] else None,
                          package_ref=json.loads(r['package_ref']) if r['package_ref'] else None,preparation_id=r['preparation_id'],
-                         created_at=r['created_at'],finished_at=r['finished_at']) for r in rows]
+                         comparison_arm=r['comparison_arm'],purpose=r['purpose'] or 'explore',created_at=r['created_at'],finished_at=r['finished_at']) for r in rows]
 
     def artifact(self, owner, run_id, name):
         with self.lock:
@@ -450,9 +515,12 @@ class Store:
                 SELECT owner,id FROM records
                 WHERE kind='runs' AND COALESCE(json_extract(body,'$.origin'),'evaluation')!='consumer_feedback'
                     AND json_extract(body,'$.status') IN ('interrupted','waiting_auth')
-                    AND EXISTS (SELECT 1 FROM json_each(body,'$.cases') AS entry
-                                WHERE json_extract(entry.value,'$.status') IN ('executing','unknown')
-                                  AND NOT COALESCE(json_extract(entry.value,'$.remote_settled'),0))
+                    AND (EXISTS (SELECT 1 FROM json_each(body,'$.cases') AS entry
+                                 WHERE json_extract(entry.value,'$.status') IN ('executing','unknown')
+                                   AND NOT COALESCE(json_extract(entry.value,'$.remote_settled'),0))
+                         OR EXISTS (SELECT 1 FROM trials t
+                                    WHERE t.run_id=records.id AND t.status IN ('executing','unknown')
+                                      AND NOT t.remote_settled))
             """).fetchall()
             return [(row['owner'], self.get(row['owner'],row['id'],'runs')) for row in rows]
 
@@ -483,3 +551,447 @@ class Store:
                     self.db.execute('DELETE FROM records WHERE id=?',(row['id'],))
                     removed+=1
             return removed
+
+    # ----- E-27 delegations lookup -----
+
+    def delegation_for_package(self, owner, ontology_id, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            row = self.db.execute(
+                '''SELECT d.* FROM delegations d
+                   JOIN delegation_logins l ON l.key = d.key
+                   WHERE d.owner=? AND d.ontology_id=? AND d.expires>?
+                   ORDER BY d.created DESC LIMIT 1''',
+                (owner, ontology_id, now),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_delegation_auto_adopt(self, key, auto_adopt):
+        with self.transaction():
+            self.db.execute('UPDATE delegations SET auto_adopt=? WHERE key=?', (1 if auto_adopt else 0, key))
+
+    # ----- E-08 eval_set_revisions -----
+
+    def put_eval_set_revision(self, eval_set_id, revision, owner, digest_val, body, created_by):
+        with self.transaction():
+            self.db.execute(
+                'INSERT OR IGNORE INTO eval_set_revisions VALUES(?,?,?,?,?,?,?)',
+                (eval_set_id, int(revision), owner, digest_val, canonical(body), created_by or owner, time.time()),
+            )
+
+    def get_eval_set_revision(self, eval_set_id, revision, owner=None):
+        with self.lock:
+            if owner is not None:
+                row = self.db.execute(
+                    'SELECT * FROM eval_set_revisions WHERE eval_set_id=? AND revision=? AND owner=?',
+                    (eval_set_id, int(revision), owner),
+                ).fetchone()
+            else:
+                row = self.db.execute(
+                    'SELECT * FROM eval_set_revisions WHERE eval_set_id=? AND revision=?',
+                    (eval_set_id, int(revision)),
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            'eval_set_id': row['eval_set_id'],
+            'revision': row['revision'],
+            'owner': row['owner'],
+            'digest': row['digest'],
+            'body': json.loads(row['body']),
+            'created_by': row['created_by'],
+            'created': row['created'],
+        }
+
+    def list_eval_set_revisions(self, eval_set_id, owner=None):
+        with self.lock:
+            if owner is not None:
+                rows = self.db.execute(
+                    'SELECT eval_set_id,revision,owner,digest,created_by,created FROM eval_set_revisions WHERE eval_set_id=? AND owner=? ORDER BY revision DESC',
+                    (eval_set_id, owner),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    'SELECT eval_set_id,revision,owner,digest,created_by,created FROM eval_set_revisions WHERE eval_set_id=? ORDER BY revision DESC',
+                    (eval_set_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ----- E-09 trials -----
+
+    def put_trial(self, run_id, case_index, trial, data):
+        now = time.time()
+        with self.transaction():
+            existing = self.db.execute(
+                'SELECT created FROM trials WHERE run_id=? AND case_index=? AND trial=?',
+                (run_id, int(case_index), int(trial)),
+            ).fetchone()
+            created = existing['created'] if existing else float(data.get('created') or now)
+            judgement = data.get('judgement')
+            tool_names = data.get('tool_names')
+            self.db.execute(
+                '''INSERT OR REPLACE INTO trials
+                   (run_id,case_index,trial,case_id,status,remote_id,remote_settled,category,verdict,
+                    judgement,failure_class,duration_ms,tool_names,answer_digest,answer,created,updated)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    run_id, int(case_index), int(trial),
+                    data.get('case_id'),
+                    data.get('status') or 'pending',
+                    data.get('remote_id'),
+                    1 if data.get('remote_settled') else 0,
+                    data.get('category'),
+                    data.get('verdict'),
+                    canonical(judgement) if judgement is not None else None,
+                    data.get('failure_class'),
+                    int(data['duration_ms']) if data.get('duration_ms') is not None else None,
+                    canonical(tool_names) if tool_names is not None else None,
+                    data.get('answer_digest'),
+                    data.get('answer'),
+                    created, now,
+                ),
+            )
+
+    @staticmethod
+    def _decode_trial(row):
+        return {
+            'run_id': row['run_id'],
+            'case_index': row['case_index'],
+            'trial': row['trial'],
+            'case_id': row['case_id'],
+            'status': row['status'],
+            'remote_id': row['remote_id'],
+            'remote_settled': bool(row['remote_settled']),
+            'category': row['category'],
+            'verdict': row['verdict'],
+            'judgement': json.loads(row['judgement']) if row['judgement'] else None,
+            'failure_class': row['failure_class'],
+            'duration_ms': row['duration_ms'],
+            'tool_names': json.loads(row['tool_names']) if row['tool_names'] else [],
+            'answer_digest': row['answer_digest'],
+            'answer': row['answer'],
+            'created': row['created'],
+            'updated': row['updated'],
+        }
+
+    def get_trial(self, run_id, case_index, trial):
+        with self.lock:
+            row = self.db.execute(
+                'SELECT * FROM trials WHERE run_id=? AND case_index=? AND trial=?',
+                (run_id, int(case_index), int(trial)),
+            ).fetchone()
+        return self._decode_trial(row) if row else None
+
+    def run_trials(self, run_id):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM trials WHERE run_id=? ORDER BY case_index, trial',
+                (run_id,),
+            ).fetchall()
+        return [self._decode_trial(r) for r in rows]
+
+    def case_trials(self, run_id, case_index):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM trials WHERE run_id=? AND case_index=? ORDER BY trial',
+                (run_id, int(case_index)),
+            ).fetchall()
+        return [self._decode_trial(r) for r in rows]
+
+    # ----- E-15 case_stats -----
+
+    def bump_case_stat(self, ontology_id, eval_set_id, case_id, env_key, passes_delta, trials_delta):
+        now = time.time()
+        with self.transaction():
+            self.db.execute(
+                '''INSERT INTO case_stats(ontology_id,eval_set_id,case_id,env_key,passes,trials,updated)
+                   VALUES(?,?,?,?,?,?,?)
+                   ON CONFLICT(ontology_id,eval_set_id,case_id,env_key)
+                   DO UPDATE SET passes=passes+excluded.passes, trials=trials+excluded.trials, updated=excluded.updated''',
+                (ontology_id, eval_set_id, case_id, env_key, int(passes_delta), int(trials_delta), now),
+            )
+
+    def case_stat(self, ontology_id, eval_set_id, case_id, env_key):
+        with self.lock:
+            row = self.db.execute(
+                'SELECT * FROM case_stats WHERE ontology_id=? AND eval_set_id=? AND case_id=? AND env_key=?',
+                (ontology_id, eval_set_id, case_id, env_key),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_case_stats(self, ontology_id, eval_set_id=None, env_key=None):
+        clauses = ['ontology_id=?']
+        args = [ontology_id]
+        if eval_set_id is not None:
+            clauses.append('eval_set_id=?')
+            args.append(eval_set_id)
+        if env_key is not None:
+            clauses.append('env_key=?')
+            args.append(env_key)
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT * FROM case_stats WHERE {' AND '.join(clauses)} ORDER BY case_id",
+                args,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ----- E-20 suggestion_items -----
+
+    def replace_suggestion_items(self, run_id, owner, ontology_id, items):
+        now = time.time()
+        with self.transaction():
+            self.db.execute('DELETE FROM suggestion_items WHERE run_id=?', (run_id,))
+            for item in items:
+                self.db.execute(
+                    '''INSERT OR REPLACE INTO suggestion_items
+                       (item_id,run_id,owner,ontology_id,pattern_id,category,case_ids,targets,evidence,
+                        suggestion,overfit_flags,status,disposition,candidate_id,created,updated)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (
+                        item['item_id'], run_id, owner, ontology_id,
+                        item.get('pattern_id'), item.get('category', 'other'),
+                        canonical(item.get('case_ids') or []),
+                        canonical(item.get('targets') or []),
+                        item.get('evidence') or '',
+                        item.get('suggestion') or '',
+                        canonical(item.get('overfit_flags') or []),
+                        item.get('status') or 'proposed',
+                        item.get('disposition'),
+                        item.get('candidate_id'),
+                        float(item.get('created') or now), now,
+                    ),
+                )
+
+    @staticmethod
+    def _decode_suggestion_item(row):
+        return {
+            'item_id': row['item_id'],
+            'run_id': row['run_id'],
+            'owner': row['owner'],
+            'ontology_id': row['ontology_id'],
+            'pattern_id': row['pattern_id'],
+            'category': row['category'],
+            'case_ids': json.loads(row['case_ids']),
+            'targets': json.loads(row['targets']),
+            'evidence': row['evidence'],
+            'suggestion': row['suggestion'],
+            'overfit_flags': json.loads(row['overfit_flags']),
+            'status': row['status'],
+            'disposition': row['disposition'],
+            'candidate_id': row['candidate_id'],
+            'created': row['created'],
+            'updated': row['updated'],
+        }
+
+    def run_suggestion_items(self, run_id):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM suggestion_items WHERE run_id=? ORDER BY rowid',
+                (run_id,),
+            ).fetchall()
+        return [self._decode_suggestion_item(r) for r in rows]
+
+    def package_suggestion_items(self, ontology_id, status=None):
+        with self.lock:
+            if status:
+                rows = self.db.execute(
+                    'SELECT * FROM suggestion_items WHERE ontology_id=? AND status=? ORDER BY updated DESC',
+                    (ontology_id, status),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    'SELECT * FROM suggestion_items WHERE ontology_id=? ORDER BY updated DESC',
+                    (ontology_id,),
+                ).fetchall()
+        return [self._decode_suggestion_item(r) for r in rows]
+
+    def get_suggestion_item(self, item_id):
+        with self.lock:
+            row = self.db.execute('SELECT * FROM suggestion_items WHERE item_id=?', (item_id,)).fetchone()
+        return self._decode_suggestion_item(row) if row else None
+
+    def pattern_suggestion_items(self, pattern_id):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM suggestion_items WHERE pattern_id=? ORDER BY updated DESC',
+                (pattern_id,),
+            ).fetchall()
+        return [self._decode_suggestion_item(r) for r in rows]
+
+    def update_suggestion_item(self, item_id, **fields):
+        allowed = {'status', 'disposition', 'candidate_id', 'pattern_id'}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return None
+        updates['updated'] = time.time()
+        sets = ','.join(f'{k}=?' for k in updates)
+        with self.transaction():
+            self.db.execute(f'UPDATE suggestion_items SET {sets} WHERE item_id=?', (*updates.values(), item_id))
+            row = self.db.execute('SELECT * FROM suggestion_items WHERE item_id=?', (item_id,)).fetchone()
+        return self._decode_suggestion_item(row) if row else None
+
+    # ----- E-21 / E-22 failure_patterns & pattern_cases -----
+
+    def put_pattern(self, pattern):
+        now = time.time()
+        with self.transaction():
+            self.db.execute(
+                '''INSERT OR REPLACE INTO failure_patterns
+                   (pattern_id,owner,ontology_id,name,scope,category,status,rejected_streak,
+                    content,version,created_by,confirmed_by,created,updated)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    pattern['pattern_id'], pattern['owner'], pattern['ontology_id'],
+                    pattern['name'], pattern.get('scope') or '', pattern.get('category') or 'other',
+                    pattern.get('status') or 'proposed', int(pattern.get('rejected_streak') or 0),
+                    canonical(pattern.get('content') or {}), int(pattern.get('version') or 1),
+                    pattern.get('created_by') or '', pattern.get('confirmed_by'),
+                    float(pattern.get('created') or now), now,
+                ),
+            )
+
+    @staticmethod
+    def _decode_pattern(row):
+        return {
+            'pattern_id': row['pattern_id'],
+            'owner': row['owner'],
+            'ontology_id': row['ontology_id'],
+            'name': row['name'],
+            'scope': row['scope'],
+            'category': row['category'],
+            'status': row['status'],
+            'rejected_streak': row['rejected_streak'],
+            'content': json.loads(row['content']),
+            'version': row['version'],
+            'created_by': row['created_by'],
+            'confirmed_by': row['confirmed_by'],
+            'created': row['created'],
+            'updated': row['updated'],
+        }
+
+    def get_pattern(self, pattern_id):
+        with self.lock:
+            row = self.db.execute('SELECT * FROM failure_patterns WHERE pattern_id=?', (pattern_id,)).fetchone()
+        return self._decode_pattern(row) if row else None
+
+    def list_patterns(self, ontology_id, status=None):
+        with self.lock:
+            if status:
+                rows = self.db.execute(
+                    'SELECT * FROM failure_patterns WHERE ontology_id=? AND status=? ORDER BY updated DESC',
+                    (ontology_id, status),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    'SELECT * FROM failure_patterns WHERE ontology_id=? ORDER BY updated DESC',
+                    (ontology_id,),
+                ).fetchall()
+        return [self._decode_pattern(r) for r in rows]
+
+    def put_pattern_case(self, pattern_id, case_id, batch, split, frozen=False, reproduction=None):
+        with self.transaction():
+            self.db.execute(
+                '''INSERT OR REPLACE INTO pattern_cases(pattern_id,case_id,batch,split,frozen,reproduction)
+                   VALUES(?,?,?,?,?,?)''',
+                (pattern_id, case_id, int(batch), split, 1 if frozen else 0,
+                 canonical(reproduction) if reproduction is not None else None),
+            )
+
+    def pattern_cases_of(self, pattern_id):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM pattern_cases WHERE pattern_id=? ORDER BY batch, case_id',
+                (pattern_id,),
+            ).fetchall()
+        return [{
+            'pattern_id': r['pattern_id'],
+            'case_id': r['case_id'],
+            'batch': r['batch'],
+            'split': r['split'],
+            'frozen': bool(r['frozen']),
+            'reproduction': json.loads(r['reproduction']) if r['reproduction'] else None,
+        } for r in rows]
+
+    # ----- E-24 verification_plans (append-only) -----
+
+    def put_plan(self, plan_id, owner, kind, subject_id, digest_val, body):
+        with self.transaction():
+            self.db.execute(
+                'INSERT INTO verification_plans VALUES(?,?,?,?,?,?,?)',
+                (plan_id, owner, kind, subject_id, digest_val, canonical(body), time.time()),
+            )
+        return self.get_plan(plan_id)
+
+    def get_plan(self, plan_id):
+        with self.lock:
+            row = self.db.execute('SELECT * FROM verification_plans WHERE plan_id=?', (plan_id,)).fetchone()
+        if not row:
+            return None
+        return {
+            'plan_id': row['plan_id'], 'owner': row['owner'], 'kind': row['kind'],
+            'subject_id': row['subject_id'], 'digest': row['digest'],
+            'body': json.loads(row['body']), 'created': row['created'],
+        }
+
+    def plans_for(self, kind, subject_id):
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT * FROM verification_plans WHERE kind=? AND subject_id=? ORDER BY created DESC',
+                (kind, subject_id),
+            ).fetchall()
+        return [{
+            'plan_id': r['plan_id'], 'owner': r['owner'], 'kind': r['kind'],
+            'subject_id': r['subject_id'], 'digest': r['digest'],
+            'body': json.loads(r['body']), 'created': r['created'],
+        } for r in rows]
+
+    # ----- E-25 lessons -----
+
+    def put_lesson(self, lesson):
+        now = time.time()
+        with self.transaction():
+            self.db.execute(
+                '''INSERT OR REPLACE INTO lessons
+                   (lesson_id,owner,ontology_id,pattern_id,candidate_id,outcome,summary,rule_lesson,
+                    boundary,blocked_digest,status,reviewed_by,created,updated)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    lesson['lesson_id'], lesson['owner'], lesson['ontology_id'],
+                    lesson['pattern_id'], lesson['candidate_id'], lesson['outcome'],
+                    lesson.get('summary') or '', lesson.get('rule_lesson') or '',
+                    lesson.get('boundary') or '', lesson.get('blocked_digest'),
+                    lesson.get('status') or 'draft', lesson.get('reviewed_by'),
+                    float(lesson.get('created') or now), now,
+                ),
+            )
+
+    def get_lesson(self, lesson_id):
+        with self.lock:
+            row = self.db.execute('SELECT * FROM lessons WHERE lesson_id=?', (lesson_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_lessons(self, pattern_id=None, ontology_id=None, status=None):
+        clauses, args = [], []
+        if pattern_id is not None:
+            clauses.append('pattern_id=?')
+            args.append(pattern_id)
+        if ontology_id is not None:
+            clauses.append('ontology_id=?')
+            args.append(ontology_id)
+        if status is not None:
+            clauses.append('status=?')
+            args.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+        with self.lock:
+            rows = self.db.execute(f'SELECT * FROM lessons {where} ORDER BY created DESC', args).fetchall()
+        return [dict(r) for r in rows]
+
+    def is_blocked_digest(self, ontology_id, pattern_id, diff_digest):
+        if not diff_digest:
+            return None
+        with self.lock:
+            row = self.db.execute(
+                'SELECT * FROM lessons WHERE ontology_id=? AND pattern_id=? AND blocked_digest=? LIMIT 1',
+                (ontology_id, pattern_id, diff_digest),
+            ).fetchone()
+        return dict(row) if row else None

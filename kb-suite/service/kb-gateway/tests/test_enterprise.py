@@ -468,14 +468,70 @@ def test_ojw_readonly_and_unregistered_kbs_hidden(enterprise):
         assert all(method == "GET" for method, _, _ in providers["ojw"].calls)
 
 
-def test_enterprise_denies_deployment_settings_and_masks_backend_errors(enterprise):
+def test_enterprise_mineru_for_delegated_users(enterprise):
+    build, _, _ = enterprise
+    with build() as client:
+        body = {"enabled": False, "api_url": "", "mode": "pipeline"}
+        assert client.get("/v1/mineru", headers=auth()).status_code == 401
+        assert client.put("/v1/mineru", headers=auth(), json=body).status_code == 401
+        assert client.put("/v1/mineru", headers=delegated(), json=body).status_code == 200
+        assert client.get("/v1/mineru", headers=delegated()).json()["saved"] == body
+        assert client.get("/v1/mineru", headers=delegated("operator_b")).json()["saved"] is None
+        assert client.get("/v1/mineru", headers=delegated(tenant="org_b")).json()["saved"] is None
+        for kind in ("asr", "video"):
+            path = f"/v1/media/{kind}"
+            value = dict(enabled=True, model="demo", api_url="https://media.example.org", api_key=secrets.token_hex(16))
+            saved = client.put(path, headers=delegated(), json=value)
+            assert saved.status_code == 200 and saved.json()["saved"]["api_key"] == "******"
+            assert client.get(path, headers=delegated("operator_b")).json()["saved"] is None
+            assert client.get(f"{path}/status", headers=delegated("operator_b")).status_code == 200
+        path = "/v1/settings?backend=dap"
+        assert client.put(path, headers=delegated(), json={"parse_pdf": False}).status_code == 200
+        assert client.get(path, headers=delegated("operator_b")).json() == {}
+        assert client.put(path, headers=delegated(), json={"user_id": "other"}).status_code == 400
+        assert client.get("/v1/mineru/status", headers=delegated()).status_code == 200
+        for action in ("test", "check"):
+            assert client.post(f"/v1/mineru/{action}", headers=delegated(), json={}).status_code == 400
+
+
+@pytest.mark.parametrize("formats", [None, ["pdf", "png", "docx", "pptx"], ["pdf", "docx", "pptx", "doc", "ppt"]])
+def test_personal_mineru_office_formats_follow_user_and_adapter(enterprise, monkeypatch, formats):
+    build, _, providers = enterprise
+    dap = providers["dap"]
+    original = dap.handle
+
+    def handle(request):
+        response = original(request)
+        if request.url.path == "/v1/capabilities" and formats is not None:
+            return httpx.Response(200, json={**response.json(), "personal_mineru_file_types": formats})
+        return response
+
+    monkeypatch.setattr(dap, "handle", handle)
+    with build() as client:
+        def types(headers, backend="dap"):
+            items = client.get("/v1/backends", headers=headers).json()["items"]
+            return set(next(row["file_types"] for row in items if row["id"] == backend))
+
+        owner = delegated()
+        before = types(owner)
+        setting = {"enabled": True, "api_url": "https://mineru.example.org", "mode": "hybrid"}
+        client.put("/v1/mineru", headers=owner, json=setting).raise_for_status()
+        received = types(owner)
+        assert received == before | set(formats or ["pdf", "jpg", "jpeg", "png", "bmp", "webp", "tiff"])
+        assert types(delegated("operator_b")) == types(delegated(tenant="org_b")) == before
+        assert not {"docx", "pptx"}.intersection(types(owner, "ojw"))
+        assert not dap.mineru["enabled"]
+        client.put("/v1/mineru", headers=owner, json={**setting, "enabled": False}).raise_for_status()
+        assert types(owner) == before
+
+
+def test_enterprise_denies_other_deployment_settings_and_masks_backend_errors(enterprise):
     build, _, providers = enterprise
     with build() as client:
         owner = delegated(roles=["kb-admin"])
         create(client)
         assert client.get("/v1/audit", headers=owner, params={"user": "operator_b"}).status_code == 403
-        assert client.get("/v1/mineru", headers=owner).status_code == 403
-        assert client.get("/v1/media/asr", headers=owner).status_code == 403
+        assert client.get("/v1/media/asr", headers=owner).json()["saved"] is None
         providers["dap"].down = True
         response = client.get("/v1/kbs", headers=owner)
         assert ids(response) == set()

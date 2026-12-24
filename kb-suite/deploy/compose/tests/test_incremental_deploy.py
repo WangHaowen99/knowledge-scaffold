@@ -208,6 +208,24 @@ def test_preloaded_authz_images_are_reused_without_rebuilding(tmp_path):
     assert candidate["ids"] == {"authz": "sha256:authz", "authz-admin": "sha256:admin", "kb-gateway": "sha256:gw"}
 
 
+def test_authz_admin_ui_change_rebuilds_only_its_image(tmp_path, monkeypatch):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "1" * 40)
+    monkeypatch.setattr(build_plan.images, "SUITE", tmp_path)
+    monkeypatch.setattr(build_plan, "SERVICE", tmp_path / "service")
+    monkeypatch.setattr(build_plan.images, "fingerprint", lambda role: role)
+    monkeypatch.setattr(build_plan, "GROUPS", {"build-enterprise": (), "build-gateway": ("authz-admin",)})
+    monkeypatch.setattr(build_plan.images, "input_files", lambda path: sorted(path.rglob("*.js")))
+    asset = build_plan.SERVICE / "authz-admin/frontend/src/ui.js"
+    asset.parent.mkdir(parents=True)
+    asset.write_text("before")
+    previous = build_plan.inputs(refs, authz=True)
+    asset.write_text("after")
+    updated = build_plan.inputs(refs, authz=True)
+    assert {role for role in updated if previous[role] != updated[role]} == {"authz-admin"}
+
+
 def test_offline_sources_skip_network_resolution(tmp_path, monkeypatch):
     import build_plan
     refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}

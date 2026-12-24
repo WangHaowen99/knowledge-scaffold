@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/pip python -m pip install uv==0.12.24
 
 FROM python-base AS management
 COPY federation/demo_idp.py federation/demo_login.html /opt/employee-demo/
+COPY federation/login /opt/employee-demo/login
 COPY --from=manager-sources . /src/agent-runtime
 WORKDIR /src/agent-runtime
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system -e foundation -e service \

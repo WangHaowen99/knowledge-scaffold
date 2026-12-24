@@ -16,6 +16,7 @@ import json
 import os
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..api import deps
 from ..api.errors import ApiError
@@ -100,8 +101,31 @@ def answer(project_id: str, run_id: str, result_id: str, request: Request):
     return package_evaluations.answer(project_id, subject, token, run_id, result_id)
 
 
+class FailureItemBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: str = Field(min_length=1, max_length=128)
+    disposition: str = Field(pattern=r"^(applied|rejected|deferred|resolved)$")
+    reason: str = Field(default="", max_length=500)
+    candidate_id: str | None = Field(default=None, max_length=128)
+    change_units: list[str] = Field(default_factory=list, max_length=20)
+
+
+class FailureBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str = Field(min_length=1, max_length=1000)
+    items: list[FailureItemBody] = Field(default_factory=list, max_length=200)
+
+
 @router.post(f"{_P}/evaluations/{{run_id}}/regenerate")
 def regenerate(project_id: str, run_id: str, request: Request):
     """ES-06"""
     token, subject = _caller(project_id, request)
     return package_evaluations.regenerate(project_id, subject, token, run_id)
+
+
+@router.post(f"{_P}/evaluations/{{run_id}}/failure")
+def report_failure(project_id: str, run_id: str, body: FailureBody, request: Request):
+    """M-10：回写建模处理失败及可选逐条处置（附录 A.9）。"""
+    token, subject = _caller(project_id, request)
+    items = [item.model_dump() for item in body.items] if body.items else None
+    return package_evaluations.report_failure(project_id, subject, token, run_id, body.note, items=items)
