@@ -110,7 +110,7 @@ def startup(tmp_path):
     for name in (
         "start.py", "desktop_tls.py", "employee.py", "skillhub.py", "enterprise_cli.py",
         "first_install.py", "provision.py", "enterprise_images.py", "releases.py",
-        "build_plan.py", "verify_control_plane.py", "pinned_sources.py",
+        "build_plan.py", "verify_control_plane.py", "pinned_sources.py", "setup_wizard.py",
     ):
         shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     shutil.copytree(COMPOSE_ROOT / "swarm/enterprise/federation", enterprise / "federation")
@@ -440,12 +440,14 @@ def test_interactive_prompt_selects_modes(startup, tmp_path, monkeypatch):
     import pty
     import select
     import time
-    for key in ('KBS_AUTH_MODE', 'KBS_KNOWLEDGE_AUTHZ', 'KBS_KNOWLEDGE_BACKENDS'):
+    for key in ('KBS_PUBLIC_HOST', 'KBS_WEB_BIND', 'KBS_AUTH_MODE', 'KBS_KNOWLEDGE_AUTHZ',
+                'KBS_KNOWLEDGE_BACKENDS', 'KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT',
+                'KBS_DEMO_IDP_PORT', 'KBGW_PORT', 'LF_ENGINE_PORT', 'DA_ENGINE_PORT', 'KBS_DEPLOY_CONFIG'):
         monkeypatch.delenv(key, raising=False)
     planner = tmp_path / "deployment/swarm/enterprise/start.py"
     planner.write_text(
         'import json, os\n'
-        'print(json.dumps([os.getenv(k) for k in ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ")]))\n',
+        'print(json.dumps([os.getenv(k) for k in ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ", "KBS_PUBLIC_HOST")]))\n',
         encoding="utf-8",
     )
     master, slave = pty.openpty()
@@ -459,7 +461,16 @@ def test_interactive_prompt_selects_modes(startup, tmp_path, monkeypatch):
     )
     os.close(slave)
     output = ""
-    answers = ["3\n", "2\n"]
+    prompts = [
+        ("[127.0.0.1]: ", "\n"),
+        ("1/2/3", "3\n"),
+        ("1/2（", "2\n"),
+        ("KBS_USER_PORT [15199]: ", "\n"),
+        ("KBS_MANAGER_PORT [15200]: ", "\n"),
+        ("KBS_SKILLHUB_PORT [9002]: ", "\n"),
+        ("KBS_DEMO_IDP_PORT [15198]: ", "\n"),
+        ("[y/N]: ", "n\n"),
+    ]
     sent = 0
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -472,15 +483,60 @@ def test_interactive_prompt_selects_modes(startup, tmp_path, monkeypatch):
             if not chunk:
                 break
             output += chunk.decode("utf-8", "replace")
-            for marker in ("1/2/3", "1/2"):
-                if sent < len(answers) and output.count(marker) > sent and output.endswith("："):
-                    os.write(master, answers[sent].encode())
-                    sent += 1
-                    break
-        if process.poll() is not None and sent == len(answers):
+            if sent < len(prompts) and prompts[sent][0] in output and output.endswith(": "):
+                os.write(master, prompts[sent][1].encode())
+                sent += 1
+        if process.poll() is not None and sent == len(prompts):
             break
     process.wait(timeout=10)
     os.close(master)
     assert process.returncode == 0, output
     assert "模拟企业统一认证" in output
-    assert '"oauth2-demo"' in output and '"off"' in output
+    assert '"oauth2-demo"' in output and '"off"' in output and '"127.0.0.1"' in output
+    deploy_env = (tmp_path / "settings/deploy.env").read_text(encoding="utf-8")
+    assert "KBS_AUTH_MODE=oauth2-demo" in deploy_env
+    assert "KBS_KNOWLEDGE_AUTHZ=off" in deploy_env
+
+
+def test_online_config_file_runs_without_prompt_and_respects_cli_precedence(startup, tmp_path):
+    import json
+    config_file = tmp_path / "my-deploy.env"
+    config_file.write_text(
+        "KBS_PUBLIC_HOST=workswarm.example.org\n"
+        "KBS_AUTH_MODE=local\n"
+        "KBS_KNOWLEDGE_AUTHZ=on\n"
+        "KBS_KNOWLEDGE_BACKENDS=dap\n"
+        "KBS_USER_PORT=16199\n"
+        "KBS_LLM_BASE_URL=https://llm.example.org/v1\n"
+        "KBS_LLM_API_KEY=synthetic-secret-token\n",
+        encoding="utf-8",
+    )
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import json, os\n'
+        'keys = ("KBS_AUTH_MODE", "KBS_KNOWLEDGE_AUTHZ", "KBS_KNOWLEDGE_BACKENDS",\n'
+        '        "KBS_PUBLIC_HOST", "KBS_USER_PORT")\n'
+        'print(json.dumps({k: os.getenv(k) for k in keys}))\n',
+        encoding="utf-8",
+    )
+    result, _ = startup(
+        "--config", str(config_file), "--backends", "dap,weknora", "up",
+        KBS_EDITION="enterprise", PYTHON=sys.executable,
+    )
+    assert result.returncode == 0, result.stderr
+    exported = json.loads(result.stdout)
+    assert exported == {
+        "KBS_AUTH_MODE": "local",
+        "KBS_KNOWLEDGE_AUTHZ": "on",
+        "KBS_KNOWLEDGE_BACKENDS": "dap,weknora",
+        "KBS_PUBLIC_HOST": "workswarm.example.org",
+        "KBS_USER_PORT": "16199",
+    }
+    deploy_env = (tmp_path / "settings/deploy.env").read_text(encoding="utf-8")
+    assert "KBS_LLM_API_KEY" not in deploy_env
+    assert "KBS_LLM_BASE_URL" not in deploy_env
+    secrets_env = (tmp_path / "settings/secrets.env").read_text(encoding="utf-8")
+    assert "KBS_LLM_API_KEY='synthetic-secret-token'" in secrets_env
+    assert "DA_KB_CHAT_MODEL='qwen-plus'" in secrets_env
+    if os.name != "nt":
+        assert (tmp_path / "settings/secrets.env").stat().st_mode & 0o777 == 0o600

@@ -7,37 +7,69 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
-from urllib.parse import urlunsplit
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.append(str(ROOT / 'kb-suite/deploy/compose/swarm/enterprise'))
+ENTERPRISE = ROOT / 'kb-suite/deploy/compose/swarm/enterprise'
+sys.path.append(str(ENTERPRISE))
+import employee
 from enterprise_cli import executable, run
+from first_install import values as read_env_file
+import setup_wizard
 import start
 
 LOG = logging.Logger('ks_offline.verify', level=logging.INFO)
-MANIFEST = json.loads((ROOT / 'images.json').read_bytes())
-STATE = Path(os.environ['KBS_SECRETS_DIR'])
-PORTS = {'KBS_USER_PORT': 15199, 'KBS_MANAGER_PORT': 15200, 'KBS_SKILLHUB_PORT': 9002,
-         'KBGW_PORT': 5195, 'LF_ENGINE_PORT': 5196, 'DA_ENGINE_PORT': 5197}
+MANIFEST = None
+STATE = None
+AUTH_MODES = setup_wizard.AUTH_MODES
+CORE_PORTS = setup_wizard.CORE_PORTS
+DEMO_PORT = setup_wizard.DEMO_PORT
+ADVANCED_PORTS = setup_wizard.ADVANCED_PORTS
+PORTS = setup_wizard.PORTS
+PLATFORM_CORE = (
+    'identity', 'manager', 'manager-web', 'gateway', 'user-web',
+    'web-server', 'agentserver', 'postgres', 'redis', 'minio',
+)
+
+
+def _manifest():
+    if MANIFEST is not None:
+        return MANIFEST
+    return json.loads((ROOT / 'images.json').read_bytes())
+
+
+def _state():
+    if STATE is not None:
+        return STATE
+    return Path(os.environ['KBS_SECRETS_DIR'])
 
 
 def docker(*args):
     program = executable('docker.exe' if os.name == 'nt' else 'docker')
-    return run(str(program), *args, capture=True).stdout.decode().strip()
+    return run(  # NOSONAR(S4721) Resolved Docker executable with explicit argv.
+        str(program), *args, capture=True,
+    ).stdout.decode().strip()
 
 
 def web_origin(host, port):
-    return urlunsplit(('http', f'{host}:{int(port)}', '', '', ''))
+    return setup_wizard.web_origin(host, port)
+
+
+def _packaged_backends(manifest):
+    return setup_wizard.packaged_backends(manifest)
+
+
+def _parse_backends(raw, packaged):
+    return setup_wizard.parse_backends(raw, packaged)
 
 
 def images():
-    expected = set(MANIFEST['platform'].values()) | set(MANIFEST['hub'].values())
+    manifest = _manifest()
+    expected = set(manifest['platform'].values()) | set(manifest['hub'].values())
     template = '{{.Id}} {{.Os}}/{{.Architecture}}'
     installed = docker('image', 'inspect', '--format', template, *sorted(expected)).splitlines()
-    if set(installed) != {image + ' linux/amd64' for image in expected}:
+    if set(installed) != {f'{image} linux/amd64' for image in expected}:
         raise ValueError('Unexpected offline image platform or ID')
 
 
@@ -54,36 +86,9 @@ def desktop_settings(host, port, bind):
 
 def configure():
     images()
-    path = STATE / 'deploy.env'
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.exists():
-        saved = dict(line.split('=', 1) for line in path.read_text().splitlines())
-        origin = desktop_settings(saved['KBS_PUBLIC_HOST'], int(saved['KBS_USER_PORT']), saved['KBS_WEB_BIND'])
-        if origin and origin != saved.get('IDENTITY_DESKTOP_SERVER_ORIGIN'):
-            raise ValueError('Reuse the original IDENTITY_DESKTOP_SERVER_ORIGIN for this installation')
-        return
-    host = os.getenv('KBS_PUBLIC_HOST', '').strip().lower()
-    if not host and sys.stdin.isatty():
-        host = input('HTTP server hostname or IPv4 address [127.0.0.1]: ').strip().lower()
-    host = host or '127.0.0.1'
-    if not re.fullmatch('[a-z0-9][a-z0-9.-]*', host) or host == '0.0.0.0':
-        raise ValueError('Set KBS_PUBLIC_HOST to the browser-visible host without a scheme or port')
-    default_bind = '127.0.0.1' if host in ('localhost', '127.0.0.1') else '0.0.0.0'
-    bind = str(ipaddress.IPv4Address(os.getenv('KBS_WEB_BIND', os.getenv('ENT_WEB_BIND', default_bind))))
-    ports = {key: int(os.getenv(key, default)) for key, default in PORTS.items()}
-    if 'KBS_USER_PORT' not in os.environ and 'ENT_WEB_PORT' in os.environ:
-        ports['KBS_USER_PORT'] = int(os.environ['ENT_WEB_PORT'])
-    if len(set(ports.values())) != len(ports) or not all(1024 <= port <= 65535 for port in ports.values()):
-        raise ValueError('Use distinct ports in the range 1024..65535')
-    values = dict(ports, KBS_PUBLIC_HOST=host, KBS_WEB_BIND=bind, KBS_SKILLHUB_BIND=bind,
-                  KBS_ALLOWED_HOSTS='localhost,127.0.0.1,agentserver,gateway,' + host,
-                  KBS_SKILLHUB_ORIGIN=web_origin(host, ports['KBS_SKILLHUB_PORT']))
-    origin = desktop_settings(host, ports['KBS_USER_PORT'], bind)
-    if origin:
-        values['IDENTITY_DESKTOP_SERVER_ORIGIN'] = origin
-    with path.open('x', encoding='utf-8') as stream:
-        for name, value in values.items():
-            stream.write(f'{name}={value}\n')
+    manifest = _manifest()
+    state = _state()
+    setup_wizard.configure_offline(state, manifest, enterprise_dir=ENTERPRISE)
 
 
 def verify_project(project, expected):
@@ -109,19 +114,52 @@ def verify_project(project, expected):
     return found
 
 
+def _installed_auth_mode(state, config):
+    marker = state / 'enterprise/login-mode'
+    if marker.is_file():
+        saved = marker.read_text(encoding='utf-8').strip()
+        if saved in AUTH_MODES:
+            return saved
+    return config.get('KBS_AUTH_MODE', 'local')
+
+
+def _installed_backends(state, config, manifest):
+    marker = state / 'enterprise/backends-mode'
+    raw = marker.read_text(encoding='utf-8').strip() if marker.is_file() else config.get('KBS_KNOWLEDGE_BACKENDS', '')
+    packaged = _packaged_backends(manifest)
+    return _parse_backends(raw or ','.join(packaged), packaged)
+
+
 def services():
+    manifest = _manifest()
+    state = _state()
+    config = read_env_file(state / 'deploy.env')
+    auth_mode = _installed_auth_mode(state, config)
+    backends = _installed_backends(state, config, manifest)
     project = os.environ['KBS_ENTERPRISE_PROJECT']
-    main = MANIFEST['platform']
-    frontend, knowledge = start.offline_groups()
-    platform = verify_project(project, {name: main[name] for name in frontend})
-    verify_project(os.environ['KBS_PROJECT'], {name: main[name] for name in knowledge})
-    verify_project(project + '-skills', MANIFEST['hub'])
-    start.desktop_tls.wait_ready(STATE / 'desktop-https/compose.https.json', timeout=30)
-    LOG.info('Verified desktop HTTPS and HTTP on the shared workstation port.')
+    main = manifest['platform']
+    platform_expected = {name: main[name] for name in PLATFORM_CORE}
+    if auth_mode == 'oauth2-demo':
+        platform_expected[employee.DEMO_SERVICE] = main['identity']
+    desktop_file = state / 'desktop-https/compose.https.json'
+    has_desktop = (
+        desktop_file.is_file() and 'desktop-https' in json.loads(desktop_file.read_bytes()).get('services', {})
+    )
+    if has_desktop:
+        if 'desktop-https' not in main:
+            raise ValueError('Offline manifest is missing desktop-https image')
+        platform_expected['desktop-https'] = main['desktop-https']
+    knowledge_names = start.stores_for(backends) + start.ENGINES + start.AUTHORIZATION
+    knowledge_expected = {name: main[name] for name in knowledge_names}
+    platform = verify_project(project, platform_expected)
+    verify_project(os.environ['KBS_PROJECT'], knowledge_expected)
+    verify_project(project + '-skills', manifest['hub'])
+    if has_desktop:
+        start.desktop_tls.wait_ready(desktop_file, timeout=30)
+        LOG.info('Verified desktop HTTPS and HTTP on the shared workstation port.')
     for role in ('gateway', 'agentserver'):
         docker('exec', platform[role], 'python', '/opt/enterprise-migrate-plugins.py', '--check-only',
                '--source', '/home/app/.jiuwenswarm/profile/application_plugins')
-    config = dict(line.split('=', 1) for line in (STATE / 'deploy.env').read_text().splitlines())
     bind = ipaddress.IPv4Address(config['KBS_WEB_BIND'])
     probe = '127.0.0.1' if bind.is_unspecified else str(bind)
     for key in ('KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT'):
@@ -139,7 +177,35 @@ def services():
         if key == 'KBS_USER_PORT' and config['KBS_SKILLHUB_ORIGIN'].encode() not in data:
             raise ValueError('User Web is not connected to the bundled marketplace')
         LOG.info('%s: %s', key, web_origin(config['KBS_PUBLIC_HOST'], port))
-    LOG.info('Initial local credentials file: %s', STATE / 'enterprise/enterprise.env')
+    federation_only = config.get('IDENTITY_FEDERATION_ONLY', 'true' if auth_mode == 'oauth2' else 'false').lower()
+    if auth_mode == 'oauth2' and federation_only == 'true':
+        previous_origin = os.environ.get('WORK_ORIGIN')
+        previous_mode = os.environ.get(employee.MODE)
+        os.environ['WORK_ORIGIN'] = config.get('WORK_ORIGIN') or web_origin(
+            config['KBS_PUBLIC_HOST'], config['KBS_USER_PORT']
+        )
+        os.environ[employee.MODE] = 'oauth2'
+        try:
+            entry = employee.read_connection(state / 'federation')
+        finally:
+            if previous_origin is None:
+                os.environ.pop('WORK_ORIGIN', None)
+            else:
+                os.environ['WORK_ORIGIN'] = previous_origin
+            if previous_mode is None:
+                os.environ.pop(employee.MODE, None)
+            else:
+                os.environ[employee.MODE] = previous_mode
+        employee.check_entry(web_origin(probe, config['KBS_USER_PORT']), entry)
+        LOG.info('OAuth 2.0 employee entry verified')
+    if auth_mode == 'oauth2':
+        LOG.info('Manager admin credentials file: %s (employees sign in via enterprise OAuth 2.0)',
+                 state / 'enterprise/enterprise.env')
+    elif auth_mode == 'oauth2-demo':
+        LOG.info('Initial credentials file: %s | Demo employee credentials: %s',
+                 state / 'enterprise/enterprise.env', state / 'enterprise/demo')
+    else:
+        LOG.info('Initial local credentials file: %s', state / 'enterprise/enterprise.env')
 
 
 if __name__ == '__main__':

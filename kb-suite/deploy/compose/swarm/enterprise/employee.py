@@ -69,10 +69,10 @@ BUILTIN_BACKENDS = ("dap", "weknora")
 
 
 def knowledge_backends():
-    """Enabled authorization knowledge backends; the built-in default is DA only."""
+    """Enabled authorization knowledge backends; new built-in installs default to all built-in backends."""
     raw = os.getenv(BACKENDS, "")
     if not raw.strip():
-        return ("dap",)
+        return BUILTIN_BACKENDS
     names = tuple(name.strip() for name in raw.split(","))
     if (not names or any(name not in BUILTIN_BACKENDS for name in names)
             or len(set(names)) != len(names)):
@@ -299,7 +299,8 @@ def read_connection(path):
 def _validate(config):
     try:
         entry, = config["connections"]
-        web = os.getenv("WORK_ORIGIN") or check_config.origin(entry.get("redirect_uri", ""), workbench=True) or ""
+        origin_override = None if demonstration() else os.getenv("WORK_ORIGIN")
+        web = origin_override or check_config.origin(entry.get("redirect_uri", ""), workbench=True) or ""
         errors = check_config.issues(config, web)
         if entry.get("surface", "user") != "user" or entry.get("flow", "server_code") != "server_code":
             errors.append("Expected user surface and server_code flow")

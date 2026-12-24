@@ -1,12 +1,14 @@
 import asyncio
-from pathlib import Path
 import hashlib
+import importlib.util
 import json
 import os
+from pathlib import Path
 import runpy
+import secrets
 import sys
 import tarfile
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -16,6 +18,58 @@ DEPLOY = Path(__file__).resolve().parents[2]
 with patch.object(sys, 'path', [str(DEPLOY / 'ks-offline'), *sys.path]):
     import pack
     from pinned_sources import checked_members
+
+
+def _load_verify(tmp_path, manifest, monkeypatch):
+    monkeypatch.setenv('KBS_SECRETS_DIR', str(tmp_path / 'state'))
+    spec = importlib.util.spec_from_file_location('ks_offline_verify_test', DEPLOY / 'ks-offline/verify.py')
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(sys, 'path', [str(DEPLOY / 'compose/swarm/enterprise'), *sys.path]):
+        spec.loader.exec_module(module)
+    monkeypatch.setattr(module, 'MANIFEST', manifest)
+    monkeypatch.setattr(module, 'STATE', tmp_path / 'state')
+    return module
+
+
+def _full_manifest(backends=('dap', 'weknora'), default_auth_mode='oauth2-demo'):
+    api = pack.start
+    services = tuple(sorted(set().union(*api.offline_groups(backends))))
+    platform = {name: f'sha256:{index:064x}' for index, name in enumerate(services, start=1)}
+    hub = {name: f'sha256:{index + 100:064x}' for index, name in enumerate(api.skillhub.SERVICES, start=1)}
+    return {
+        'platform': platform,
+        'hub': hub,
+        'revision': api.skillhub.REVISION,
+        'backends': list(backends),
+        'default_auth_mode': default_auth_mode,
+    }
+
+
+def _valid_oauth2_config(work_origin='https://workswarm.example.org', secret=None):
+    return {
+        'connections': [{
+            'provider_type': 'oauth2_userinfo',
+            'connection_id': 'staff',
+            'name': '员工统一认证',
+            'issuer': 'https://sso.example.org/saaslogin1/oauth2',
+            'organization_id': 'org_staff',
+            'client_id': 'synthetic-client',
+            'client_secret': secret or secrets.token_urlsafe(24),
+            'redirect_uri': f'{work_origin}/idp/v1/auth/federation/staff/callback',
+            'authorization_endpoint': 'https://sso.example.org/saaslogin1/oauth2/authorize',
+            'token_endpoint': 'https://sso.example.org/saaslogin1/oauth2/accesstoken',
+            'userinfo_endpoint': 'https://sso.example.org/saaslogin1/oauth2/userinfo',
+            'scope': 'base.profile',
+            'display': 'page',
+            'userinfo_auth': 'query',
+            'pkce': False,
+            'handoff_access_token': False,
+            'subject_field': 'uuid',
+            'subject_prefix': 'uuid~',
+            'user_id_strategy': 'external_subject',
+            'name_fields': ['displayName', 'cn'],
+        }]
+    }
 
 
 def test_delivery_contains_only_runtime_and_matches_installer(tmp_path):
@@ -36,6 +90,11 @@ def test_delivery_contains_only_runtime_and_matches_installer(tmp_path):
             assert stream.read(images.stat().st_size + 1) == images.read_bytes()
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     assert digest in (output / 'install.sh').read_text(encoding='utf-8')
+    example = output / 'deploy.example.env'
+    assert example.is_file()
+    assert 'KBS_KNOWLEDGE_BACKENDS=dap,weknora' in example.read_text(encoding='utf-8')
+    if os.name != 'nt':
+        assert example.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.parametrize('role', ['user-web', 'manager-web'])
@@ -188,3 +247,568 @@ def test_browser_host_override_preserves_https(monkeypatch):
     with patch.object(pack.start, 'frontend_url', return_value='https://localhost:443'):
         origin = pack.skillhub.browser_origin(pack.start, {}, 'manager-web')
     assert origin == 'https://workswarm.example.org'
+
+
+def _prepare_pack_settings(tmp_path, backends=('dap', 'weknora'), login_mode='oauth2-demo'):
+    api = pack.start
+    state = tmp_path / 'settings/enterprise'
+    rel_dir = state / 'releases/20261222-test'
+    rel_dir.mkdir(parents=True)
+    services = tuple(sorted(set().union(*api.offline_groups(backends))))
+    ids = {name: f'sha256:{index:064x}' for index, name in enumerate(services, start=1)}
+    if login_mode == 'oauth2-demo':
+        ids['employee-idp'] = ids['identity']
+    refs = {name: {'sha': '1' * 40} for name in ('solution', 'core', 'runtime')}
+    refs['solution']['trees'] = dict.fromkeys(pack.build_plan.TREES, '1' * 40)
+    computed_inputs = pack.build_plan.inputs(refs, authz=True, backends=backends)
+    history = {
+        'current': {
+            'version': '20261222-test',
+            'projects': ['demo-ent', 'demo-kb'],
+            'backends': list(backends),
+            'skillhub_port': 9002,
+            'refs': refs,
+            'inputs': computed_inputs,
+            'ids': ids,
+        }
+    }
+    (state / 'releases/history.json').write_text(json.dumps(history), encoding='utf-8')
+    (rel_dir / 'knowledge-service.json').write_text('{}', encoding='utf-8')
+    hub_dir = state / 'skillhub'
+    hub_dir.mkdir(parents=True)
+    (hub_dir / 'installation.json').write_text(
+        json.dumps({'ready': True, 'project': 'demo-ent-skills'}), encoding='utf-8',
+    )
+    if login_mode:
+        (state / 'login-mode').write_text(login_mode + '\n', encoding='utf-8')
+    return tmp_path / 'settings'
+
+
+def _mock_pack_docker(*args, **kwargs):
+    if args[:2] == ('ps', '-a'):
+        return '\n'.join(f'cid-{idx}' for idx in range(len(pack.skillhub.SERVICES)))
+    if args[0] == 'inspect':
+        rev = pack.skillhub.adapter_revision()
+        rows = []
+        for idx, name in enumerate(pack.skillhub.SERVICES, start=1):
+            label = rev if name in ('hub-edge', 'hub-backend') else ''
+            rows.append(f'{name} sha256:{idx + 200:064x} {label}'.strip())
+        return '\n'.join(rows)
+    if args[:2] == ('image', 'inspect'):
+        count = len(args) - 4
+        return '\n'.join(['linux/amd64'] * count)
+    return ''
+
+
+def test_pack_inventory_supports_all_backends_and_records_default_auth_mode(tmp_path, monkeypatch):
+    settings = _prepare_pack_settings(tmp_path, backends=('dap', 'weknora'), login_mode='oauth2-demo')
+    monkeypatch.setattr(pack, 'docker', _mock_pack_docker)
+    monkeypatch.setattr(pack.start.releases, 'qualified', lambda *a: True)
+    gallery_idx = pack.skillhub.SERVICES.index('hub-frontend') + 1
+    monkeypatch.setattr(
+        pack.start.releases, 'image_ids',
+        lambda _d, names: {names[0]: f'sha256:{gallery_idx + 200:064x}'},
+    )
+    manifest, spec = pack.inventory(settings)
+    assert manifest['backends'] == ['dap', 'weknora']
+    assert manifest['default_auth_mode'] == 'oauth2-demo'
+    assert 'employee-idp' not in manifest['platform']
+    assert 'desktop-https' in manifest['platform']
+    assert {'weknora-app', 'weknora-adapter', 'dap-knowledge', 'dap-adapter'} <= set(manifest['platform'])
+    assert 'build' in manifest and manifest['build']['release'] == '20261222-test'
+    assert spec.name == 'knowledge-service.json'
+
+
+def test_pack_inventory_rejects_partial_backends_unless_explicitly_allowed(tmp_path, monkeypatch):
+    settings = _prepare_pack_settings(tmp_path, backends=('dap',), login_mode='local')
+    monkeypatch.setattr(pack, 'docker', _mock_pack_docker)
+    monkeypatch.setattr(pack.start.releases, 'qualified', lambda *a: True)
+    gallery_idx = pack.skillhub.SERVICES.index('hub-frontend') + 1
+    monkeypatch.setattr(
+        pack.start.releases, 'image_ids',
+        lambda _d, names: {names[0]: f'sha256:{gallery_idx + 200:064x}'},
+    )
+    with pytest.raises(ValueError, match='weknora'):
+        pack.inventory(settings)
+    manifest, _ = pack.inventory(settings, allow_partial_backends=True)
+    assert manifest['backends'] == ['dap']
+    assert manifest['default_auth_mode'] == 'local'
+    assert 'weknora-app' not in manifest['platform']
+
+
+def test_pack_stage_includes_federation_demo_and_weknora_files(tmp_path):
+    settings = tmp_path / 'settings'
+    hub_src = settings / 'enterprise/skillhub' / ('skillhub-' + pack.skillhub.REVISION)
+    for rel in ('docker/compose_credentials.py', 'docker/mysql-credentials.sh', 'docker/mysql-init/01-init.sh',
+                'sql/baseline/openjiuwen_market/DDL/market_assets.sql'):
+        target = hub_src / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('-- synthetic\n', encoding='utf-8')
+    spec = tmp_path / 'knowledge-service.json'
+    spec.write_text('{}', encoding='utf-8')
+    manifest = _full_manifest()
+    staged = tmp_path / 'runtime'
+    pack.stage(staged, settings, manifest, spec)
+    expected_files = (
+        'kb-suite/deploy/compose/deploy.example.env',
+        'kb-suite/deploy/compose/weknora/bootstrap.py',
+        'kb-suite/deploy/compose/swarm/enterprise/setup_wizard.py',
+        'kb-suite/deploy/compose/swarm/enterprise/compose.federation.yaml',
+        'kb-suite/deploy/compose/swarm/enterprise/compose.federation-only.yaml',
+        'kb-suite/deploy/compose/swarm/enterprise/native/compose.demo.yaml',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/connections.example.json',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/demo_login.html',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/employee-login.css',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/employee-login.js',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/login/blueprint.svg',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/login/theme.css',
+        'kb-suite/deploy/compose/swarm/enterprise/federation/oauth_userinfo.py',
+    )
+    for rel in expected_files:
+        assert (staged / rel).is_file(), f'missing staged file: {rel}'
+
+
+@pytest.mark.parametrize('auth_mode,backends', [
+    ('local', ('dap',)),
+    ('oauth2', ('dap', 'weknora')),
+    ('oauth2-demo', ('weknora',)),
+])
+def test_offline_images_and_selection_support_modes_and_backend_subsets(tmp_path, monkeypatch, auth_mode, backends):
+    api = pack.start
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='oauth2-demo')
+    (tmp_path / 'images.json').write_text(json.dumps(manifest), encoding='utf-8')
+    all_ids = manifest['platform'] | manifest['hub']
+    monkeypatch.setenv('KBS_AUTH_MODE', auth_mode)
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', ','.join(backends))
+    with patch.object(api, 'docker_path', return_value='docker'), \
+            patch.object(api.releases, 'image_ids', return_value={v: v for v in all_ids.values()}), \
+            patch.object(api.releases, 'pin') as pin:
+        offline, packaged = api.releases.offline_images(api, tmp_path)
+    assert packaged == ('dap', 'weknora')
+    pin.assert_called_once()
+    groups = api.managed_groups()
+    candidate = {'images': {name: 'synthetic' for group in groups for name in group}}
+    selected_ids = api.releases._select_offline_ids(candidate, offline, packaged)
+    assert set(selected_ids) == set(candidate['images'])
+    if auth_mode == 'oauth2-demo':
+        assert selected_ids['employee-idp'] == offline['identity']
+    if 'weknora' not in backends:
+        assert 'weknora-app' not in selected_ids
+
+
+def test_offline_selection_rejects_unpackaged_backend(monkeypatch):
+    api = pack.start
+    manifest = _full_manifest(('dap',), default_auth_mode='local')
+    monkeypatch.setenv('KBS_AUTH_MODE', 'local')
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', 'dap,weknora')
+    candidate = {'images': dict.fromkeys(manifest['platform'], 'synthetic')}
+    with pytest.raises(ValueError, match='weknora'):
+        api.releases._select_offline_ids(candidate, manifest['platform'], ('dap',))
+
+
+def test_offline_reexecute_matches_selected_ids_without_false_mismatch(tmp_path, monkeypatch):
+    api = pack.start
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='oauth2-demo')
+    bundle = tmp_path / 'bundle'
+    bundle.mkdir()
+    (bundle / 'images.json').write_text(json.dumps(manifest), encoding='utf-8')
+    monkeypatch.setenv('KBS_OFFLINE_BUNDLE', str(bundle))
+    monkeypatch.setenv('KBS_AUTH_MODE', 'oauth2-demo')
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', 'dap')
+    monkeypatch.setenv('KBS_PRIVATE_SKILLHUB', 'on')
+    monkeypatch.setenv('KBS_ENTERPRISE_PROJECT', 'demo-ent')
+    monkeypatch.setenv('KBS_PROJECT', 'demo-kb')
+    root = tmp_path / 'settings/enterprise/releases'
+    (root / 'v1').mkdir(parents=True)
+    (root / 'v1/knowledge-service.json').write_text('{}', encoding='utf-8')
+    for marker in ('prepared', 'projects.json', 'manager.ready', 'dap.ready', 'authz.ready', 'access.ready'):
+        (root.parent / marker).write_text('1\n', encoding='utf-8')
+    groups = api.managed_groups()
+    selected_ids = {}
+    for group in groups:
+        for name in group:
+            selected_ids[name] = (
+                manifest['platform']['identity'] if name == 'employee-idp' else manifest['platform'][name]
+            )
+    current = {
+        'version': 'v1', 'projects': ['demo-ent', 'demo-kb'], 'volumes': {}, 'ids': selected_ids,
+        'images': dict.fromkeys(selected_ids, 'synthetic'), 'config': dict.fromkeys(selected_ids, 'sig'),
+        'skillhub_port': 9002,
+    }
+    api.releases.save(root / 'history.json', {'current': current})
+    all_ids = manifest['platform'] | manifest['hub']
+    fake_configs = [
+        {'name': 'demo-ent', 'volumes': {}, 'services': {n: {'image': 'synthetic'} for n in groups[0]}},
+        {'name': 'demo-kb', 'volumes': {}, 'services': {n: {'image': 'synthetic'} for n in groups[1]}},
+    ]
+
+    def fake_image_ids(_docker, names):
+        return {name: name for name in names if name in set(all_ids.values())}
+
+    with patch.object(api, 'docker_path', return_value='docker'), \
+            patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
+            patch.object(api.releases, 'image_ids', side_effect=fake_image_ids), \
+            patch.object(api.releases, 'pin'), \
+            patch.object(api.releases, 'inventory', return_value={}), \
+            patch.object(api.releases, 'apply') as apply_mock, \
+            patch.object(api.first_install, 'prepare'), \
+            patch.object(api.first_install, 'verify_installation'), \
+            patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
+            patch.object(api.skillhub, 'connect', return_value=['app']), \
+            patch.object(api, 'read_project', side_effect=fake_configs), \
+            patch.object(api, 'check_networks'), \
+            patch.object(api, 'check_authorization'):
+        api.releases.execute(api, tmp_path / 'settings', root, 'up')
+    apply_mock.assert_called_once()
+
+
+def test_offline_configure_weknora_never_pulls_or_builds(tmp_path, monkeypatch):
+    monkeypatch.setenv('KBS_OFFLINE_BUNDLE', str(tmp_path))
+    (tmp_path / 'weknora.env').write_text('WEKNORA_ADMIN_PASSWORD=synthetic\n', encoding='utf-8')
+    (tmp_path / 'secrets.env').write_text('KBS_LLM_BASE_URL=http://127.0.0.1:1/v1\n', encoding='utf-8')
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(pack.start.provision, 'run', record)
+    pack.start.provision.configure_weknora(['compose'], tmp_path)
+    assert len(calls) == 2
+    assert '--pull' in calls[0] and 'never' in calls[0]
+    assert '--no-build' in calls[1] and '--pull' in calls[1] and 'never' in calls[1]
+
+
+def test_verify_configure_interactive_oauth2_imports_and_validates_connections(tmp_path, monkeypatch):
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='oauth2-demo')
+    verify = _load_verify(tmp_path, manifest, monkeypatch)
+    for key in ('KBS_PUBLIC_HOST', 'KBS_WEB_BIND', 'KBS_AUTH_MODE', 'KBS_KNOWLEDGE_BACKENDS',
+                'KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT', 'KBS_DEMO_IDP_PORT',
+                'KBGW_PORT', 'LF_ENGINE_PORT', 'DA_ENGINE_PORT'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(verify, 'images', Mock())
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    bad_dir = tmp_path / 'bad'
+    bad_dir.mkdir()
+    (bad_dir / 'connections.json').write_text('{}', encoding='utf-8')
+    good_dir = tmp_path / 'good'
+    good_dir.mkdir()
+    work_origin = 'http://workswarm.example.org:16199'  # NOSONAR(S5332) Synthetic offline workbench test.
+    (good_dir / 'connections.json').write_text(json.dumps(_valid_oauth2_config(work_origin)), encoding='utf-8')
+    answers = [
+        'workswarm.example.org',
+        '2',
+        'dap',
+        '16199',
+        '16200',
+        '9102',
+        'n',
+        str(bad_dir),
+        str(good_dir),
+    ]
+    monkeypatch.setattr('builtins.input', Mock(side_effect=answers))
+    verify.configure()
+    env_values = verify.read_env_file(tmp_path / 'state/deploy.env')
+    assert env_values['KBS_PUBLIC_HOST'] == 'workswarm.example.org'
+    assert env_values['KBS_WEB_BIND'] == '0.0.0.0'
+    assert env_values['KBS_AUTH_MODE'] == 'oauth2'
+    assert env_values['KBS_KNOWLEDGE_BACKENDS'] == 'dap'
+    assert env_values['KBS_USER_PORT'] == '16199'
+    assert env_values['WORK_ORIGIN'] == work_origin
+    copied = tmp_path / 'state/federation/connections.json'
+    assert copied.is_file()
+    if os.name != 'nt':
+        assert copied.stat().st_mode & 0o777 == 0o600
+
+
+def test_verify_configure_interactive_oauth2_runs_wizard_on_blank_path(tmp_path, monkeypatch):
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='local')
+    verify = _load_verify(tmp_path, manifest, monkeypatch)
+    for key in ('KBS_PUBLIC_HOST', 'KBS_WEB_BIND', 'KBS_AUTH_MODE', 'KBS_KNOWLEDGE_BACKENDS',
+                'KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT', 'KBS_DEMO_IDP_PORT',
+                'KBGW_PORT', 'LF_ENGINE_PORT', 'DA_ENGINE_PORT'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(verify, 'images', Mock())
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    captured = {}
+
+    def fake_wizard(state):
+        captured['state'] = state
+        captured['work_origin'] = os.environ.get('WORK_ORIGIN')
+        (state / 'federation').mkdir(parents=True, exist_ok=True)
+        (state / 'federation/connections.json').write_text('{}', encoding='utf-8')
+
+    monkeypatch.setattr(verify.employee, '_wizard', fake_wizard)
+    answers = ['', '2', '', '', '', '', 'n', '']
+    monkeypatch.setattr('builtins.input', Mock(side_effect=answers))
+    verify.configure()
+    assert captured.get('state') == tmp_path / 'state'
+    assert captured.get('work_origin') == 'http://127.0.0.1:15199'
+    env_values = verify.read_env_file(tmp_path / 'state/deploy.env')
+    assert env_values['KBS_KNOWLEDGE_BACKENDS'] == 'dap,weknora'
+    assert env_values['KBS_AUTH_MODE'] == 'oauth2'
+
+
+def test_verify_configure_interactive_demo_prompts_demo_and_advanced_ports(tmp_path, monkeypatch):
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='oauth2-demo')
+    verify = _load_verify(tmp_path, manifest, monkeypatch)
+    for key in ('KBS_PUBLIC_HOST', 'KBS_WEB_BIND', 'KBS_AUTH_MODE', 'KBS_KNOWLEDGE_BACKENDS',
+                'KBS_USER_PORT', 'KBS_MANAGER_PORT', 'KBS_SKILLHUB_PORT', 'KBS_DEMO_IDP_PORT',
+                'KBGW_PORT', 'LF_ENGINE_PORT', 'DA_ENGINE_PORT'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(verify, 'images', Mock())
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    answers = ['', '', '', '', '', '', '8770', '15298', 'y', '5295', '5296', '5297']
+    monkeypatch.setattr('builtins.input', Mock(side_effect=answers))
+    verify.configure()
+    env_values = verify.read_env_file(tmp_path / 'state/deploy.env')
+    assert env_values['KBS_AUTH_MODE'] == 'oauth2-demo'
+    assert env_values['KBS_DEMO_IDP_PORT'] == '15298'
+    assert env_values['KBGW_PORT'] == '5295'
+    assert env_values['LF_ENGINE_PORT'] == '5296'
+    assert env_values['DA_ENGINE_PORT'] == '5297'
+
+
+@pytest.mark.parametrize('auth_mode,backends', [
+    ('oauth2', ('dap',)),
+    ('oauth2-demo', ('dap', 'weknora')),
+    ('local', ('weknora',)),
+])
+def test_verify_services_matches_selected_mode_and_backends(tmp_path, monkeypatch, auth_mode, backends):
+    manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='oauth2-demo')
+    verify = _load_verify(tmp_path, manifest, monkeypatch)
+    state = tmp_path / 'state'
+    (state / 'enterprise').mkdir(parents=True)
+    (state / 'enterprise/login-mode').write_text(auth_mode + '\n', encoding='utf-8')
+    (state / 'enterprise/backends-mode').write_text(','.join(backends) + '\n', encoding='utf-8')
+    (state / 'deploy.env').write_text(
+        'KBS_PUBLIC_HOST=127.0.0.1\nKBS_WEB_BIND=127.0.0.1\n'
+        'KBS_USER_PORT=15199\nKBS_MANAGER_PORT=15200\nKBS_SKILLHUB_PORT=9002\n'
+        'KBS_SKILLHUB_ORIGIN=http://127.0.0.1:9002\nWORK_ORIGIN=http://127.0.0.1:15199\n',
+        encoding='utf-8',
+    )
+    if auth_mode == 'oauth2':
+        (state / 'federation').mkdir()
+        (state / 'federation/connections.json').write_text(
+            json.dumps(_valid_oauth2_config('http://127.0.0.1:15199')), encoding='utf-8',
+        )
+    monkeypatch.setenv('KBS_ENTERPRISE_PROJECT', 'demo-ent')
+    monkeypatch.setenv('KBS_PROJECT', 'demo-kb')
+    checked = {}
+
+    def fake_verify_project(project, expected):
+        checked[project] = expected
+        return {name: f'cid-{name}' for name in expected}
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, _limit):
+            return b'/workswarm-http-uuid.js http://127.0.0.1:9002'
+
+    fake_http = MagicMock()
+    fake_http.getresponse.return_value = FakeResponse()
+    monkeypatch.setattr(verify, 'verify_project', fake_verify_project)
+    monkeypatch.setattr(verify, 'docker', Mock())
+    monkeypatch.setattr(verify, 'HTTPConnection', Mock(return_value=fake_http))
+    entry_check = Mock()
+    monkeypatch.setattr(verify.employee, 'check_entry', entry_check)
+    verify.services()
+    ent_services = checked.get('demo-ent', {})
+    kb_services = checked.get('demo-kb', {})
+    assert ('employee-idp' in ent_services) == (auth_mode == 'oauth2-demo')
+    assert ('weknora-app' in kb_services) == ('weknora' in backends)
+    assert ('dap-knowledge' in kb_services) == ('dap' in backends)
+    assert entry_check.call_count == (1 if auth_mode == 'oauth2' else 0)
+
+
+@pytest.mark.parametrize('auth_mode', ['local', 'oauth2', 'oauth2-demo'])
+def test_first_install_interactive_model_prompt_supports_placeholder_and_real(tmp_path, monkeypatch, capsys, auth_mode):
+    first = pack.start.first_install
+    monkeypatch.setenv('KBS_AUTH_MODE', auth_mode)
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', 'dap,weknora')
+    for key in ('KBS_LLM_BASE_URL', 'KBS_LLM_API_KEY', 'DA_KB_CHAT_MODEL', 'DA_KB_EMBED_MODEL',
+                'DA_MODEL_NAME', 'LF_MODEL_NAME', 'WEKNORA_CHAT_MODEL', 'WEKNORA_EMBED_MODEL'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', Mock(side_effect=['', '', '']))
+    monkeypatch.setattr(first.getpass, 'getpass', Mock(return_value=''))
+    first.model_settings(tmp_path)
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert 'KBS_LLM_BASE_URL' in captured.err and 'DA_KB_CHAT_MODEL' in captured.err
+    saved = first.values(tmp_path / 'secrets.env')
+    assert saved['KBS_LLM_BASE_URL'] == first.DEMO_OFFLINE
+    assert saved['KBS_LLM_API_KEY'] and saved['KBS_LLM_API_KEY'] not in captured.err
+    assert saved['DA_KB_CHAT_MODEL'] == 'login-only'
+    assert saved['DA_KB_EMBED_MODEL'] == 'login-only'
+    assert saved['WEKNORA_CHAT_MODEL'] == 'login-only'
+    assert saved['WEKNORA_EMBED_MODEL'] == 'login-only'
+
+
+def test_first_install_interactive_real_url_requires_nonempty_key_and_syncs_models(tmp_path, monkeypatch):
+    first = pack.start.first_install
+    monkeypatch.setenv('KBS_AUTH_MODE', 'oauth2-demo')
+    monkeypatch.setenv('KBS_KNOWLEDGE_AUTHZ', 'on')
+    monkeypatch.setenv('KBS_KNOWLEDGE_BACKENDS', 'dap,weknora')
+    for key in ('KBS_LLM_BASE_URL', 'KBS_LLM_API_KEY', 'DA_KB_CHAT_MODEL', 'DA_KB_EMBED_MODEL',
+                'DA_MODEL_NAME', 'LF_MODEL_NAME', 'WEKNORA_CHAT_MODEL', 'WEKNORA_EMBED_MODEL'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', Mock(side_effect=['https://llm.example.org/v1']))
+    monkeypatch.setattr(first.getpass, 'getpass', Mock(return_value=''))
+    with pytest.raises(ValueError, match='KBS_LLM_API_KEY'):
+        first.model_settings(tmp_path)
+    api_key = secrets.token_urlsafe(24)
+    monkeypatch.setattr('builtins.input', Mock(side_effect=[
+        'https://llm.example.org/v1', 'custom-chat', 'custom-embed',
+    ]))
+    monkeypatch.setattr(first.getpass, 'getpass', Mock(return_value=api_key))
+    first.model_settings(tmp_path)
+    saved = first.values(tmp_path / 'secrets.env')
+    assert saved['KBS_LLM_BASE_URL'] == 'https://llm.example.org/v1'
+    assert saved['KBS_LLM_API_KEY'] == api_key
+    assert saved['DA_KB_CHAT_MODEL'] == 'custom-chat'
+    assert saved['DA_MODEL_NAME'] == 'custom-chat'
+    assert saved['LF_MODEL_NAME'] == 'custom-chat'
+    assert saved['WEKNORA_CHAT_MODEL'] == 'custom-chat'
+    assert saved['DA_KB_EMBED_MODEL'] == 'custom-embed'
+    assert saved['WEKNORA_EMBED_MODEL'] == 'custom-embed'
+
+
+def test_user_web_nginx_sub_filters_use_distinct_anchors():
+    enterprise = DEPLOY / 'compose/swarm/enterprise'
+    gallery = (enterprise / 'private-hub/gallery.conf').read_text(encoding='utf-8')
+    fed_only = (enterprise / 'compose.federation-only.yaml').read_text(encoding='utf-8')
+    http_uuid = (enterprise / 'http-uuid.conf').read_text(encoding='utf-8')
+    import re
+    anchors = []
+    for text in (gallery, fed_only, http_uuid):
+        match = re.search(r"sub_filter\s+'([^']+)'", text)
+        assert match is not None
+        anchors.append(match.group(1))
+    assert len(set(anchors)) == len(anchors)
+
+
+def test_pack_progress_logs_during_export_and_assemble(tmp_path, monkeypatch):
+    records = []
+
+    class CaptureHandler(pack.logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = CaptureHandler()
+    pack.LOG.addHandler(handler)
+    try:
+        monkeypatch.setattr(pack, 'PROGRESS_INTERVAL_SECONDS', 0.0)
+        images_gz = tmp_path / 'images.tar.gz'
+
+        async def run_export():
+            stream = asyncio.StreamReader()
+            stream.feed_data(b'a' * 4096)
+            stream.feed_data(b'b' * 4096)
+            stream.feed_eof()
+            process = AsyncMock(stdout=stream)
+            process.wait.return_value = 0
+            with patch.object(pack.start, 'docker_path', return_value=sys.executable), \
+                    patch.object(pack, '_estimate_images_bytes', return_value=8192), \
+                    patch.object(asyncio, 'create_subprocess_exec', return_value=process):
+                await pack.export_images({'platform': {'gateway': 'sha256:' + '1' * 64}, 'hub': {}}, images_gz)
+
+        asyncio.run(run_export())
+        stage_dir = tmp_path / 'scratch/runtime'
+        stage_dir.mkdir(parents=True)
+        (stage_dir / 'images.json').write_text('{}', encoding='utf-8')
+        out_dir = tmp_path / 'out'
+        out_dir.mkdir()
+        pack.assemble(stage_dir, images_gz, out_dir)
+    finally:
+        pack.LOG.removeHandler(handler)
+    joined = '\n'.join(records)
+    assert '[3/5] Exporting and compressing' in joined
+    assert 'Export progress:' in joined
+    assert '[4/5] Assembling workswarm-amd64.tar' in joined
+    assert 'Archive write progress:' in joined
+    assert '[5/5] Calculating SHA-256' in joined
+    assert 'SHA-256 progress:' in joined
+    assert (out_dir / 'workswarm-amd64.tar').is_file()
+    assert (out_dir / 'install.sh').is_file()
+
+
+def test_pack_runtime_files_cover_all_federation_compose_and_hub_runtime_assets():
+    staged = {path.resolve() for path in pack.runtime_files()}
+    enterprise = DEPLOY / 'compose/swarm/enterprise'
+    # Every compose*.yaml, federation/* asset, and non-test private-hub runtime file must be collected automatically.
+    for path in enterprise.glob('compose*.yaml'):
+        assert path.resolve() in staged, f'missing enterprise compose file: {path.name}'
+    for path in (enterprise / 'federation').rglob('*'):
+        if path.is_file() and '__pycache__' not in path.parts and not path.name.endswith('.pyc'):
+            assert path.resolve() in staged, f'missing federation runtime file: {path}'
+    for path in (enterprise / 'private-hub').rglob('*'):
+        is_runtime = path.is_file() and '__pycache__' not in path.parts and not path.name.endswith('.pyc')
+        is_excluded = path.name in pack.MARKET_EXCLUDED_FILES or path.name.startswith('test_')
+        if is_runtime and not is_excluded:
+            assert path.resolve() in staged, f'missing private-hub runtime file: {path}'
+    # Tests and docs must remain excluded.
+    assert (enterprise / 'private-hub/README.md').resolve() not in staged
+    assert (enterprise / 'private-hub/test_enterprise_sso.py').resolve() not in staged
+
+
+def test_pack_export_logs_heartbeat_while_waiting_for_first_byte(tmp_path, monkeypatch):
+    records = []
+
+    class CaptureHandler(pack.logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = CaptureHandler()
+    pack.LOG.addHandler(handler)
+    try:
+        monkeypatch.setattr(pack, 'PROGRESS_INTERVAL_SECONDS', 0.05)
+
+        class DelayedStream:
+            def __init__(self):
+                self._calls = 0
+
+            async def read(self, _n):
+                self._calls += 1
+                if self._calls == 1:
+                    await asyncio.sleep(0.15)
+                    return b'chunk'
+                return b''
+
+            def at_eof(self):
+                return self._calls > 1
+
+        async def run_export():
+            process = AsyncMock(stdout=DelayedStream())
+            process.returncode = 0
+            process.wait.return_value = 0
+            real_wait = asyncio.wait
+
+            async def short_wait(tasks, timeout=None):
+                return await real_wait(tasks, timeout=0.05)
+
+            with patch.object(pack.start, 'docker_path', return_value=sys.executable), \
+                    patch.object(pack, '_estimate_images_bytes', return_value=0), \
+                    patch.object(asyncio, 'wait', side_effect=short_wait), \
+                    patch.object(asyncio, 'create_subprocess_exec', return_value=process):
+                await pack.export_images({'platform': {'gateway': 'sha256:' + '1' * 64}, 'hub': {}},
+                                         tmp_path / 'delayed.tar.gz')
+
+        asyncio.run(run_export())
+    finally:
+        pack.LOG.removeHandler(handler)
+    joined = '\n'.join(records)
+    assert 'Waiting for Docker daemon to prepare image layers' in joined
+
+

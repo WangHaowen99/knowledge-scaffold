@@ -75,6 +75,16 @@ docker_host_path() {
   if command -v cygpath >/dev/null; then cygpath -am "$1"; else printf '%s\n' "$1"; fi
 }
 
+# Optional input-fingerprint labels for kb-suite/* builds when invoked from build_plan.py.
+build_input_labels() {
+  local role="$1" key value
+  key="KBS_BUILD_INPUT_$(printf '%s' "$role" | tr 'a-z-' 'A-Z_')"
+  value="${!key:-}"
+  if [ -n "$value" ]; then
+    printf '%s\n' "--label" "org.workswarm.build.inputs=$value" "--label" "org.workswarm.build.role=$role"
+  fi
+}
+
 # Docker Desktop can ship Buildx beside the CLI without registering the plugin.
 image_build() {
   local cli standalone dockerfile arg previous

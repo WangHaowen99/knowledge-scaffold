@@ -126,7 +126,7 @@ def test_demo_requires_opt_in_and_reuses_private_files(tmp_path, monkeypatch):
     if os.name != "nt":
         assert all(p.stat().st_mode & 0o777 == 0o600 for p in directory.iterdir())
     os.environ.pop(employee.MODE)
-    enter(monkeypatch, [])
+    enter(monkeypatch, ["", "", ""], key="")
     login(tmp_path)
     assert employee.demonstration()
     assert files == {p.name: p.read_bytes() for p in directory.iterdir()}
@@ -374,10 +374,11 @@ def test_real_builtin_compose_routes_identity_and_knowledge(tmp_path, monkeypatc
     projects = [start.read_project(cmd, names) for cmd, names in zip(start.projects(tmp_path), groups)]
     app, kb = projects
     start.check_networks(app, kb)
-    start.check_authorization(app, kb, ("dap",))
+    start.check_authorization(app, kb, ("dap", "weknora"))
     assert "authz-migrate" in kb["services"] and "authz-migrate" not in groups[1]
     assert set(start.AUTHORIZATION) <= set(groups[1])
-    assert not {"ojw-knora", "weknora-app"}.intersection(groups[1])
+    assert "ojw-knora" not in groups[1]
+    assert {"dap-knowledge", "weknora-app"} <= set(groups[1])
     assert (employee.DEMO_SERVICE in groups[0]) == (mode == "oauth2-demo")
     assert (employee.DEMO_SERVICE in app["services"]) == (mode == "oauth2-demo")
     identity = app["services"]["identity"]
@@ -399,7 +400,8 @@ def test_real_builtin_compose_routes_identity_and_knowledge(tmp_path, monkeypatc
     target = app["services"]["manager-web"]["environment"]["MANAGER_WEB_AUTHZ_ADMIN_TARGET"]
     assert target == "http://authz-admin:8080"  # NOSONAR(S5332) Rendered Compose-internal upstream, no request.
     assert kb["services"]["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] == "enforce"
-    assert json.loads(kb["configs"]["enterprise-backends"]["content"])["backends"][0]["id"] == "dap"
+    backend_ids = [item["id"] for item in json.loads(kb["configs"]["enterprise-backends"]["content"])["backends"]]
+    assert backend_ids == ["dap", "weknora"]
 
 
 @pytest.mark.skipif(not shutil.which("docker"), reason="Docker Compose required to render profiles")
@@ -426,7 +428,8 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     spec.write_text("{}")
     groups = start.managed_groups()
     release = {"images": {name: "synthetic" for group in groups for name in group},
-               "ids": {name: "sha256:" + "0" * 64 for group in groups for name in group}}
+               "ids": {name: "sha256:" + "0" * 64 for group in groups for name in group},
+               "backends": ["dap", "weknora"] if authz == "on" else []}
     steps = []
     if mode == "oauth2":
         # Include the default private gallery overlay in this rendering.
@@ -467,10 +470,12 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     expected = (["employee-idp"] if mode == "oauth2-demo" else []) + list(start.PLATFORM[:5])
     if authz == "on":
         expected += ["authz-postgres", "authz-migrate", "openfga", "authz", "authz-admin"]
+        expected += ["weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app",
+                     "configure_weknora", "weknora-adapter"]
     expected += ["manager-web", "dap-postgres", "configure_dap"]
     if authz == "off":
         expected += ["weknora-postgres", "weknora-redis", "weknora-docreader", "weknora-app", "configure_weknora"]
-    expected += list(start.stores_for(("dap",) if authz == "on" else ()))
+    expected += list(start.stores_for(("dap", "weknora") if authz == "on" else ()))
     expected += list(start.ENGINES) + ["seed_plugins:agentserver", "seed_plugins:gateway"]
     expected += list(start.PLATFORM[6:]) + ["check_ports"]
     if authz == "on":
@@ -500,7 +505,7 @@ def test_explicit_customer_settings_override_enterprise_defaults(tmp_path, monke
     login(tmp_path)
     first_install.prepare(tmp_path)
     app, kb = [start.read_project(cmd, names) for cmd, names in zip(start.projects(tmp_path), start.managed_groups())]
-    start.check_authorization(app, kb, ("dap",))
+    start.check_authorization(app, kb, ("dap", "weknora"))
     assert kb["services"]["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] == mode
     assert "employee_login_script" not in app.get("configs", {})
     assert "IDENTITY_FEDERATION_CONFIG_FILE" in app["services"]["identity"]["environment"]
@@ -529,7 +534,7 @@ def test_snapshot_can_be_read_again_and_keeps_private_connection(tmp_path, monke
     commands = releases.release_commands(start, tmp_path, record)
     app, kb = [start.read_project(cmd, names) for cmd, names in zip(commands, groups)]
     start.check_networks(app, kb)
-    start.check_authorization(app, kb, ("dap",))
+    start.check_authorization(app, kb, ("dap", "weknora"))
     assert kb["services"]["authz-migrate"]["image"] == kb["services"]["openfga"]["image"]
     assert kb["services"]["da-engine"]["entrypoint"] == configs[1]["services"]["da-engine"]["entrypoint"]
     assert app["services"]["web-server"]["environment"] == configs[0]["services"]["web-server"]["environment"]
@@ -609,10 +614,10 @@ def test_independent_modes_render_and_preserve_desktop(tmp_path, monkeypatch, mo
     first_install.prepare(tmp_path)
     fields = first_install.values(tmp_path / "enterprise/enterprise.env")
     assert ("USER_PASSWORD" in fields) == (mode != "oauth2")
-    assert (tmp_path / "weknora.env").exists() == (authz == "off")
+    assert (tmp_path / "weknora.env").exists()
     assert (tmp_path / "enterprise-authz.env").exists() == (authz == "on")
     keys = first_install.values(tmp_path / "gateway.env")
-    assert len(keys) == (1 if authz == "on" else 3)
+    assert len(keys) == (2 if authz == "on" else 3)
     if not shutil.which("docker"):
         pytest.skip("Docker Compose is required for offline rendering")
     app, kb = start.projects(tmp_path)
@@ -620,12 +625,12 @@ def test_independent_modes_render_and_preserve_desktop(tmp_path, monkeypatch, mo
     platform, knowledge = [start.read_project(cmd, names) for cmd, names in zip((app, kb), groups, strict=True)]
     start.check_networks(platform, knowledge)
     assert ("authz" in knowledge["services"]) == (authz == "on")
-    assert ("weknora-app" in knowledge["services"]) == (authz == "off")
+    assert "weknora-app" in knowledge["services"]
     assert ("ojw-knora" in knowledge["services"]) == (authz == "off")
     identity = platform["services"]["identity"]["environment"]
     assert ("IDENTITY_FEDERATION_CONFIG_FILE" in identity) == (mode != "local")
     if authz == "on":
-        start.check_authorization(platform, knowledge, ("dap",))
+        start.check_authorization(platform, knowledge, ("dap", "weknora"))
     assert platform["services"]["manager"]["image"].startswith("workswarm-enterprise/management:")
     assert platform["services"]["manager-web"]["image"].endswith(":local")
     if mode == "local":
@@ -701,6 +706,7 @@ def test_legacy_authz_ready_is_respected(tmp_path, monkeypatch):
     (base / "authz.ready").write_text("workswarm")
     login(tmp_path, "plan")
     assert employee.authz_enabled()
+    assert employee.knowledge_backends() == ("dap",)
     monkeypatch.setenv(employee.AUTHZ_MODE, "off")
     with pytest.raises(ValueError, match="KBS_KNOWLEDGE_AUTHZ"):
         login(tmp_path)
@@ -833,7 +839,8 @@ def test_fresh_default_locks_local_and_authorization_without_prompt(tmp_path, mo
     assert employee.authz_enabled()
     assert (tmp_path / "enterprise/login-mode").read_text().strip() == "local"
     assert (tmp_path / "enterprise/knowledge-mode").read_text().strip() == "on"
-    assert start.options_for(tmp_path) == {"knowledge_backends": ("dap",)}
+    assert (tmp_path / "enterprise/backends-mode").read_text().strip() == "dap,weknora"
+    assert start.options_for(tmp_path) == {"knowledge_backends": ("dap", "weknora")}
     monkeypatch.setenv(employee.AUTHZ_MODE, "off")
     with pytest.raises(ValueError, match="KBS_KNOWLEDGE_AUTHZ"):
         login(tmp_path)
