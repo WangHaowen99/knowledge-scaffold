@@ -501,6 +501,7 @@ def test_interactive_prompt_selects_modes(startup, tmp_path, monkeypatch):
 def test_online_config_file_runs_without_prompt_and_respects_cli_precedence(startup, tmp_path):
     import json
     config_file = tmp_path / "my-deploy.env"
+    llm_token = secrets.token_urlsafe(16)
     config_file.write_text(
         "KBS_PUBLIC_HOST=workswarm.example.org\n"
         "KBS_AUTH_MODE=local\n"
@@ -508,7 +509,7 @@ def test_online_config_file_runs_without_prompt_and_respects_cli_precedence(star
         "KBS_KNOWLEDGE_BACKENDS=dap\n"
         "KBS_USER_PORT=16199\n"
         "KBS_LLM_BASE_URL=https://llm.example.org/v1\n"
-        "KBS_LLM_API_KEY=synthetic-secret-token\n",
+        f"KBS_LLM_API_KEY={llm_token}\n",
         encoding="utf-8",
     )
     planner = tmp_path / "deployment/swarm/enterprise/start.py"
@@ -536,7 +537,7 @@ def test_online_config_file_runs_without_prompt_and_respects_cli_precedence(star
     assert "KBS_LLM_API_KEY" not in deploy_env
     assert "KBS_LLM_BASE_URL" not in deploy_env
     secrets_env = (tmp_path / "settings/secrets.env").read_text(encoding="utf-8")
-    assert "KBS_LLM_API_KEY='synthetic-secret-token'" in secrets_env
+    assert f"KBS_LLM_API_KEY='{llm_token}'" in secrets_env
     assert "DA_KB_CHAT_MODEL='qwen-plus'" in secrets_env
     if os.name != "nt":
         assert (tmp_path / "settings/secrets.env").stat().st_mode & 0o777 == 0o600

@@ -467,7 +467,8 @@ def test_offline_reexecute_matches_selected_ids_without_false_mismatch(tmp_path,
 
 def test_offline_configure_weknora_never_pulls_or_builds(tmp_path, monkeypatch):
     monkeypatch.setenv('KBS_OFFLINE_BUNDLE', str(tmp_path))
-    (tmp_path / 'weknora.env').write_text('WEKNORA_ADMIN_PASSWORD=synthetic\n', encoding='utf-8')
+    weknora_secret = secrets.token_hex(12)
+    (tmp_path / 'weknora.env').write_text(f'WEKNORA_ADMIN_PASSWORD={weknora_secret}\n', encoding='utf-8')
     (tmp_path / 'secrets.env').write_text('KBS_LLM_BASE_URL=http://127.0.0.1:1/v1\n', encoding='utf-8')
     calls = []
 
