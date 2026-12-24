@@ -814,6 +814,8 @@ def test_pack_export_logs_heartbeat_while_waiting_for_first_byte(tmp_path, monke
 
 
 def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id):
+    from types import SimpleNamespace
+
     api = pack.start
     old_manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='local')
     new_manifest = json.loads(json.dumps(old_manifest))
@@ -856,18 +858,20 @@ def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id):
     all_ids = set(old_manifest['platform'].values()) | set(new_manifest['platform'].values()) | set(
         new_manifest['hub'].values()
     )
-    return api, root, current, new_manifest, new_spec, all_ids, fake_configs
+    return SimpleNamespace(
+        api=api, root=root, current=current, manifest=new_manifest,
+        new_spec=new_spec, all_ids=all_ids, fake_configs=fake_configs,
+    )
 
 
 def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path, monkeypatch):
     new_gateway_id = 'sha256:' + 'f' * 64
-    api, root, current, _manifest, new_spec, all_ids, fake_configs = _setup_offline_upgrade_fixture(
-        tmp_path, monkeypatch, new_gateway_id=new_gateway_id,
-    )
+    ctx = _setup_offline_upgrade_fixture(tmp_path, monkeypatch, new_gateway_id=new_gateway_id)
+    api, root, current = ctx.api, ctx.root, ctx.current
     monkeypatch.delenv('KBS_OFFLINE_UPGRADE', raising=False)
 
     def fake_image_ids(_docker, names):
-        return {name: name for name in names if name in all_ids}
+        return {name: name for name in names if name in ctx.all_ids}
 
     with patch.object(api, 'docker_path', return_value='docker'), \
             patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
@@ -878,7 +882,7 @@ def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path
             patch.object(api.first_install, 'verify_installation'), \
             patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
             patch.object(api.skillhub, 'connect', return_value=['app']), \
-            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'read_project', side_effect=[dict(ctx.fake_configs[0]), dict(ctx.fake_configs[1])]), \
             patch.object(api, 'check_networks'), \
             patch.object(api, 'check_authorization'):
         with pytest.raises(ValueError, match='install.sh --upgrade'):
@@ -905,7 +909,7 @@ def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path
             patch.object(api.first_install, 'verify_installation'), \
             patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
             patch.object(api.skillhub, 'connect', return_value=['app']), \
-            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'read_project', side_effect=[dict(ctx.fake_configs[0]), dict(ctx.fake_configs[1])]), \
             patch.object(api, 'check_networks'), \
             patch.object(api, 'check_authorization'):
         api.releases.execute(api, tmp_path / 'settings', root, 'up')
@@ -913,14 +917,13 @@ def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path
     assert switched.get('old', {}).get('version') == 'v1'
     assert switched.get('new', {}).get('ids', {}).get('gateway') == new_gateway_id
     assert switched.get('targets') == {'gateway'}
-    assert snapshot_mock.call_args.args[4] == new_spec
+    assert snapshot_mock.call_args.args[4] == ctx.new_spec
 
 
 def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_path, monkeypatch):
     new_gateway_id = 'sha256:' + 'e' * 64
-    api, root, current, _manifest, _new_spec, all_ids, fake_configs = _setup_offline_upgrade_fixture(
-        tmp_path, monkeypatch, new_gateway_id=new_gateway_id,
-    )
+    ctx = _setup_offline_upgrade_fixture(tmp_path, monkeypatch, new_gateway_id=new_gateway_id)
+    api, root, current = ctx.api, ctx.root, ctx.current
     monkeypatch.setenv('KBS_OFFLINE_UPGRADE', '1')
     running = {name: (image, 'running') for name, image in current['ids'].items()}
     activated = []
@@ -931,7 +934,7 @@ def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_pa
             raise ValueError('simulated health failure')
 
     def fake_image_ids(_docker, names):
-        return {name: name for name in names if name in all_ids}
+        return {name: name for name in names if name in ctx.all_ids}
 
     with patch.object(api, 'docker_path', return_value='docker'), \
             patch.object(api.releases, 'run', return_value=Mock(stdout=b'')), \
@@ -944,7 +947,7 @@ def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_pa
             patch.object(api.first_install, 'verify_installation'), \
             patch.object(api, 'projects', return_value=(['app'], ['kb'])), \
             patch.object(api.skillhub, 'connect', return_value=['app']), \
-            patch.object(api, 'read_project', side_effect=[dict(fake_configs[0]), dict(fake_configs[1])]), \
+            patch.object(api, 'read_project', side_effect=[dict(ctx.fake_configs[0]), dict(ctx.fake_configs[1])]), \
             patch.object(api, 'check_networks'), \
             patch.object(api, 'check_authorization'):
         with pytest.raises(ValueError, match='previous release restored and verified'):
