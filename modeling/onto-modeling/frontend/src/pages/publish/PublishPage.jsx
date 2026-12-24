@@ -22,7 +22,7 @@ import PublishProblems from './PublishProblems.jsx';
 import PublishSummaryDialog from './PublishSummaryDialog.jsx';
 import PublishedVersions from './PublishedVersions.jsx';
 import KnowledgeSharing from './KnowledgeSharing.jsx';
-import { PUBLISH_FAILED_WARNING } from './sharingModel.js';
+import { publishSharingWarning } from './sharingModel.js';
 import {
   gateMark, iterationOptions, problemGates, proceedState, publishVerdict, publishedText, writebackText,
 } from './publishCheckModel.js';
@@ -277,7 +277,8 @@ export default function PublishPage() {
       const writeback = writebackText(r);
       if (writeback) setTimeout(() => toast(writeback.text, writeback.tone === 'warning' ? 'alert' : 'check'), 2500);
       // 共享用户的 Hub 授权同步失败（develop !590）：发布照常成功，去表头「共享」重试
-      if (r.hub_members?.status === 'failed') setTimeout(() => toast(PUBLISH_FAILED_WARNING, 'alert'), writeback ? 5000 : 2500);
+      const sharingWarning = publishSharingWarning(r.hub_members);
+      if (sharingWarning) setTimeout(() => toast(sharingWarning, 'alert'), writeback ? 5000 : 2500);
       if (r.local_record_pending) loadRecords();
       else setRecords((list) => mergeRelease(list, r));
       setReleasesTick((n) => n + 1);

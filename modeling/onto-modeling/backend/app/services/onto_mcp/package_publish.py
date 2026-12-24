@@ -233,7 +233,7 @@ def start(manager, principal, args):
             if any(previewed.get(key) != payload.get(key) for key in intent_fields) or not same_summary:
                 raise McpError("PUBLISH_REQUEST_CONFLICT", "相同 request_id 的发布内容发生变化，请使用新的 request_id", 409)
             if existing.get("status") != "failed":
-                return public(existing)
+                return _current_public(existing)
         # 与网页发布同一规则：求解能力未验证时须明确确认；重查已有任务不必重复确认
         acknowledged = args.get("solver_unverified_acknowledged") is True
         if payload.get("solver_revision") and not payload.get("solver_verified") and not acknowledged:
@@ -315,7 +315,19 @@ def _run(manager, job_id):
 
 
 def status(manager, principal, args):
-    return public(_load_job(manager, args["job_id"], principal))
+    return _current_public(_load_job(manager, args["job_id"], principal))
+
+
+def _current_public(job):
+    """Publication is immutable; sharing can be completed by a later direct-user retry."""
+    receipt = job.get("receipt") or {}
+    if job.get("status") != "committed" or not receipt.get("hub_members"):
+        return public(job)
+    try:
+        sharing = hub_members.overview(job["project_id"])
+    except (OSError, ValueError, WorkspaceError):
+        sharing = {"status": "failed", "error": "共享授权状态暂不可用，请在知识包共享中核对"}
+    return public({**job, "receipt": {**receipt, "hub_members": sharing}})
 
 
 def public(job):
@@ -330,6 +342,11 @@ def public(job):
         "知识包新版本发布成功，AI 变更摘要正在后台生成" if mode == "ai"
         else ("知识包新版本发布成功，已保存手填变更摘要" if mode == "manual" else "知识包新版本发布成功")
     )
+    sharing = job.get("receipt", {}).get("hub_members", {})
+    if sharing.get("status") == "awaiting_user":
+        committed_text += "；共享授权待登录用户处理，请在知识包共享中重试授权"
+    elif sharing.get("status") == "failed":
+        committed_text += "；共享授权同步失败，请在知识包共享中重试"
     result["display"] = {"text": {"queued": "发布任务已排队", "running": "正在发布知识包版本",
                                   "committed": committed_text, "failed": "知识包版本发布失败"}.get(
                                       job.get("status"), "发布任务状态未知")}

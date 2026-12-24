@@ -171,6 +171,7 @@ export function RoundChangesCard({ card, scope }) {
           </>
         )}
       >
+        {card.save_receipt ? <div className="sm muted mb8">平台保存结果：{card.save_receipt.text}；Hub 发布另行确认。</div> : null}
         <div className="wx-chg">
           {rows.map((r, i) => {
             // 「另有 N 处改动」那一行没有动词标签（change 为空）

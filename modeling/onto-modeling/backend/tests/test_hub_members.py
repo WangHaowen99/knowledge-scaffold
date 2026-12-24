@@ -59,7 +59,7 @@ class _Owner:
 def test_incremental_retry_supersedes_failed_grant(sharing):
     users, calls = sharing
     members.queue('project_demo', [], ['operator_b'], 'operator_a')
-    assert members.sync(None, 'project_demo', '')['status'] == 'failed'
+    assert members.sync(None, 'project_demo', '')['status'] == 'awaiting_user'
     members.queue('project_demo', ['operator_b'], [], 'operator_a')
     assert members.sync(None, 'project_demo', synthetic.token('access'))['status'] == 'synced'
     assert not users
@@ -138,7 +138,7 @@ def test_sharing_route_preserves_local_success_on_hub_failure(project):
     _, pid = project
     result = TestClient(app).put(f'/api/v1/projects/{pid}/hub/sharing', json={'users': ['operator_b']}).json()
     assert result['users'] == ['operator_b']
-    assert result['hub_sync']['status'] == 'failed'
+    assert result['hub_sync']['status'] == 'awaiting_user'
     assert members.status(pid)['pending'] == {'operator_b': 'grant'}
     assert TestClient(app).get(f'/api/v1/projects/{pid}/hub/sharing').json()['users'] == ['operator_b']
 
@@ -237,7 +237,69 @@ def test_reading_sharing_reports_the_sync_status(project):
     client = TestClient(app)
     assert client.get(f'/api/v1/projects/{pid}/hub/sharing').json()['hub_sync']['status'] == 'synced'
     client.put(f'/api/v1/projects/{pid}/hub/sharing', json={'users': ['operator_b']})
-    assert client.get(f'/api/v1/projects/{pid}/hub/sharing').json()['hub_sync']['status'] == 'failed'
+    assert client.get(f'/api/v1/projects/{pid}/hub/sharing').json()['hub_sync']['status'] == 'awaiting_user'
+
+
+def _delegated(monkeypatch, *, available=True):
+    checks = []
+
+    def check(token_id, pid, issuer, sub):
+        checks.append((pid, sub))
+        if not available:
+            raise WorkspaceError('Synthetic authorization revoked', 403)
+        return {'active': True, 'ontology_id': hub_packages.ontology_id(pid)}
+
+    monkeypatch.setattr(hub_packages, 'check_delegation', check)
+    return {'token_id': 'synthetic_delegation', 'issuer': auth.ISSUER, 'sub': 'operator_a'}, checks
+
+
+def test_mcp_first_publish_verifies_owner_without_direct_authorization_write(sharing, monkeypatch):
+    _users, calls = sharing
+    delegated, checks = _delegated(monkeypatch)
+    result = members.after_publish(_Owner(), 'project_demo', '', True, delegated=delegated)
+    assert result['status'] == 'synced' and result['pending'] == {}
+    assert checks == [('project_demo', 'operator_a')]
+    assert calls == []
+
+
+def test_mcp_shared_members_wait_for_direct_user_and_retry_only_pending(sharing, monkeypatch):
+    users, calls = sharing
+    delegated, _checks = _delegated(monkeypatch)
+    _preset_shared('project_demo', ['operator_b'])
+    result = members.after_publish(_Owner(), 'project_demo', '', True, delegated=delegated)
+    assert result['status'] == 'awaiting_user'
+    assert result['pending'] == {'operator_b': 'grant'}
+    assert calls == []
+    assert members.overview('project_demo')['status'] == 'awaiting_user'
+    # Retry the original publication after initialization; only pending grants run.
+    recovered = members.after_publish(_Owner(), 'project_demo', synthetic.token('access'), True)
+    assert recovered['status'] == 'synced' and set(users) == {'operator_b'}
+    calls.clear()
+    users.clear()  # A subsequent external revoke must not be undone by publication.
+    members.after_publish(_Owner(), 'project_demo', synthetic.token('access'), False)
+    members.after_publish(_Owner(), 'project_demo', '', True, delegated=delegated)
+    assert calls == [] and not users
+
+
+def test_old_failed_mcp_owner_recovers_only_after_current_access_check(sharing, monkeypatch):
+    _users, calls = sharing
+    members.queue('project_demo', [], [], 'operator_a', initialize=True)
+    delegated, checks = _delegated(monkeypatch, available=False)
+    blocked = members.after_publish(_Owner(), 'project_demo', '', True, delegated=delegated)
+    assert blocked['status'] == 'failed' and blocked['pending'] == {'operator_a': 'grant'}
+    assert calls == [] and checks
+    delegated, _ = _delegated(monkeypatch)
+    recovered = members.after_publish(_Owner(), 'project_demo', '', False, delegated=delegated)
+    assert recovered['status'] == 'synced' and not recovered['pending']
+
+
+def test_different_publisher_cannot_mark_current_owner_authorized(sharing, monkeypatch):
+    _, calls = sharing
+    delegated, checks = _delegated(monkeypatch)
+    result = members.after_publish(_Owner('operator_c'), 'project_demo', '', True, delegated=delegated)
+    assert result['status'] == 'awaiting_user'
+    assert result['pending'] == {'operator_c': 'grant'}
+    assert not checks and not calls
 
 
 def test_resolve_hub_member_needs_directory_credentials(monkeypatch):

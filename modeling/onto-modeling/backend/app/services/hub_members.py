@@ -12,6 +12,7 @@ from . import auth, hub_packages, knowledge_hub as transport
 from .workspace import WorkspaceError
 
 DELETING_TEXT = 'Hub 知识包删除处理中或已删除，请完成项目删除'
+AWAITING_USER_TEXT = '知识包已发布，共享授权待登录用户处理，请在知识包共享中重试授权'
 
 
 def state_path(pid):
@@ -137,7 +138,18 @@ def overview(pid):
 
 
 def _result(value):
-    return {**value, 'status': 'failed' if value['pending'] else 'synced'}
+    pending = value['pending']
+    waiting = pending and all(value['results'].get(name, {}).get('status') == 'awaiting_user'
+                              for name in pending)
+    state = 'awaiting_user' if waiting else 'failed' if pending else 'synced'
+    return {**value, 'status': state}
+
+
+def _await_user(pid, value):
+    for name, action in value['pending'].items():
+        value['results'][name] = {'action': action, 'status': 'awaiting_user', 'error': AWAITING_USER_TEXT}
+    transport.save(state_path(pid), value)
+    return _result(value)
 
 
 def sync(manager, pid, token, username=None):
@@ -147,6 +159,8 @@ def sync(manager, pid, token, username=None):
     if not linked:
         return {**status(pid), 'status': 'not_published'}
     value = status(pid)
+    if not token:
+        return _await_user(pid, value)
     ontology = linked['ontology_id']
     ordered = sorted(value['pending'].items(), key=lambda item: item[1] != 'grant')
     for name, action in ordered:
@@ -165,17 +179,37 @@ def sync(manager, pid, token, username=None):
     return _result(value)
 
 
-def _after_publish(manager, pid, token, first):
+def _after_publish(manager, pid, token, first, delegated):
     if first and not status(pid)['initialized']:
         owner = str(manager.get_project(pid).get('owner') or '')
         queue(pid, [], shared_users(pid), owner, initialize=True)
+    value = status(pid)
+    if not value['pending']:
+        return _result(value)
+    if token:
         return sync(manager, pid, token)
-    return _result(status(pid))
+    _await_user(pid, value)
+    owner = str(manager.get_project(pid).get('owner') or '')
+    # A live delegation lookup checks current package access, unlike a historical
+    # publication receipt. It cannot grant access or restore an external revoke.
+    owner_pending = value['pending'].get(owner) == 'grant'
+    delegated_owner = delegated and delegated.get('issuer') == auth.ISSUER and delegated.get('sub') == owner
+    if owner_pending and delegated_owner:
+        try:
+            checked = hub_packages.check_delegation(delegated['token_id'], pid, delegated['issuer'], owner)
+            if checked.get('active') is not True or checked.get('ontology_id') != hub_packages.ontology_id(pid):
+                raise WorkspaceError('Hub 当前授权核验失败', 502)
+            value['pending'].pop(owner)
+            value['results'][owner] = {'action': 'grant', 'status': 'synced'}
+        except (WorkspaceError, OSError, ValueError, KeyError) as exc:
+            value['results'][owner] = {'action': 'grant', 'status': 'failed', 'error': _failure_text(exc)}
+        transport.save(state_path(pid), value)
+    return _result(value)
 
 
-def after_publish(manager, pid, token, first):
+def after_publish(manager, pid, token, first, *, delegated=None):
     try:
-        return _after_publish(manager, pid, token, first)
+        return _after_publish(manager, pid, token, first, delegated)
     except (OSError, ValueError, WorkspaceError):
         return {'status': 'failed', 'error': '知识包已发布，共享用户授权状态保存失败，请重试原发布请求'}
 
