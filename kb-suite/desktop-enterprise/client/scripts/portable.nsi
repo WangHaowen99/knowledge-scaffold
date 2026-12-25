@@ -1,5 +1,6 @@
 ; Keep the payload beside the portable EXE until Electron exits the tray.
 Unicode true
+!addplugindir /x86-unicode "${PLUGIN_DIR}"
 RequestExecutionLevel user
 !include "FileFunc.nsh"
 !include "WinMessages.nsh"
@@ -14,7 +15,7 @@ VIAddVersionKey "FileDescription" "${PRODUCT} Portable"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026"
-SetCompressor zlib
+SetCompress off
 CRCCheck on
 AutoCloseWindow true
 ShowInstDetails nevershow
@@ -72,7 +73,20 @@ Function .onInstFailed
   Call cleanup
 FunctionEnd
 
+!macro unpackPart archive index total
+  SetDetailsPrint textonly
+  DetailPrint "正在解压工作台和本地主 Agent（${index}/${total}）"
+  SetDetailsPrint none
+  ClearErrors
+  File /oname=$PLUGINSDIR\part.7z "${archive}"
+  IfErrors failed
+  Nsis7z::Extract "$PLUGINSDIR\part.7z"
+  Delete "$PLUGINSDIR\part.7z"
+  IfErrors failed
+!macroend
+
 Section
+  InitPluginsDir
   System::Call 'ole32::CoCreateGuid(g .r0) i .r1'
   StrCmp $1 0 0 failed
   StrCpy $0 $0 8 1
@@ -90,16 +104,7 @@ Section
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors failed
-  SetOverwrite on
-  SetDetailsPrint textonly
-  DetailPrint "正在将工作台和本地主 Agent 解压到程序所在目录…"
-  SetDetailsPrint none
-  ClearErrors
-  !include "${FILE_LIST}"
-  IfErrors failed
-  IfFileExists "$INSTDIR\resources\app.asar" 0 failed
-  IfFileExists "$INSTDIR\resources\swarm-backend\workswarm.exe" 0 failed
-  IfFileExists "$INSTDIR\${PRODUCT}.exe" 0 failed
+  !include "${PART_LIST}"
   System::Call 'kernel32::SetEnvironmentVariableW(w "PORTABLE_EXECUTABLE_DIR", w "$EXEDIR")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "WORKSWARM_PORTABLE_WINDOW_TITLE", w "${PORTABLE_TITLE}")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "PORTABLE_EXECUTABLE_FILE", w "$EXEPATH")'

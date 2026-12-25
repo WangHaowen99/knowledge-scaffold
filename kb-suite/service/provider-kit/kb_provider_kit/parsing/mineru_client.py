@@ -120,13 +120,21 @@ class _Session:
             f"MinerU 在 {self.timeout_s:g} 秒内没有完成识别（KBS_MINERU_TIMEOUT_S），文档较大时可调大后重新解析",
         )
 
-    async def call(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
+    async def _request(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise self.timed_out()
         timeout = httpx.Timeout(min(cap_s, remaining), connect=min(_CONNECT_TIMEOUT_S, remaining))
+        return await self.client.request(method, self.base + path, timeout=timeout, **kwargs)
+
+    async def call(self, method: str, path: str, cap_s: float, **kwargs) -> httpx.Response:
         try:
-            return await self.client.request(method, self.base + path, timeout=timeout, **kwargs)
+            if method == "GET":
+                try:
+                    return await self._request(method, path, cap_s, **kwargs)
+                except (httpx.ReadError, httpx.RemoteProtocolError):
+                    logger.info("MinerU 查询连接中断，在原任务时限内重试一次")
+            return await self._request(method, path, cap_s, **kwargs)
         except httpx.TimeoutException as exc:
             if time.monotonic() >= self.deadline:
                 raise self.timed_out() from exc

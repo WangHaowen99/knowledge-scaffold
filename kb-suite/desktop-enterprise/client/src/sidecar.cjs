@@ -7,8 +7,8 @@
  * 1. Enterprise identity, console, knowledge plugins, DA analyst, and MCP requests are routed
  *    to the central Web Enterprise server (`enterpriseUrl`, e.g. http://127.0.0.1:5299).
  * 2. Captures the signed-in employee's short-lived JWT from `/idp/v1/auth/token` and `/refresh`
- *    (and clears it on `/logout`) in memory so local Swarm MCP calls to `/mcp/*` automatically
- *    receive `Authorization: Bearer <user JWT>` without storing any shared server keys on PC.
+ *    (and clears it on logout) in memory. The local knowledge tools call the enterprise
+ *    knowledge plugin as the signed-in user without storing shared server keys on the PC.
  * 3. When a local Swarm engine (`localSwarmUrl`, e.g. http://127.0.0.1:5173) is configured and
  *    running in hybrid mode (`mode === 'hybrid'`), main-agent `/ws`, `/api/*`, `/gateway-api/*`,
  *    `/file-api/*`, and `/share-api/*` are routed to the local `workswarm.exe` so the main agent
@@ -30,6 +30,7 @@ const {
   desktopChoices, registerChoice, restoreCloudModelParams, PRIMARY_MODEL_ID,
 } = require('./enterpriseModel.cjs');
 const { createKnowledgeLookup, CONTEXT_PATH } = require('./enterpriseKnowledge.cjs');
+const { KNOWLEDGE_TOOLS_PATH, handleKnowledgeTools } = require('./knowledgeTools.cjs');
 const {
   workspaceRoute, connectWorkspaceRpc,
   connectRpc, isEnterpriseCapability, isModelWrite, reconcileSkills, reconcileConnectors,
@@ -334,6 +335,7 @@ function createSidecarProxy(options) {
       const url = String(patch.localSwarmUrl || '').trim().replace(/\/+$/, '');
       if (url !== config.localSwarmUrl) {
         accountGeneration += 1;
+        knowledge.clear();
         registrations.clear();
         registeredConnectors.clear();
       }
@@ -591,17 +593,33 @@ function createSidecarProxy(options) {
       return;
     }
     // 1. Every request from a local worker must belong to the selected workspace.
-    const knowledgeTool = pathname === '/mcp' || pathname.startsWith('/mcp/');
-    if (knowledgeTool || pathname === '/desktop/v1/chat/completions' || pathname === '/desktop/v1/skills' ||
+    const knowledgeTool = pathname === KNOWLEDGE_TOOLS_PATH;
+    const remoteMcp = pathname === '/mcp' || pathname.startsWith('/mcp/');
+    if (knowledgeTool || remoteMcp || pathname === '/desktop/v1/chat/completions' || pathname === '/desktop/v1/skills' ||
         pathname.startsWith('/desktop/v1/connectors/')) {
       const workerReady = config.mode === 'hybrid' && localSwarmAlive && activeRoute && cachedAccessToken && config.enterpriseUrl;
-      const validMethod = knowledgeTool || req.method === 'POST';
+      const validMethod = knowledgeTool || remoteMcp || req.method === 'POST';
       if (!workerReady || !validMethod || req.headers.authorization !== 'Bearer ' + modelSecret) {
         res.writeHead(401).end();
         return;
       }
-      proxyHttpRequest(req, res, config.enterpriseUrl, knowledgeTool ? rawUrl : pathname,
-        { workerRequest: true, modelRequest: !knowledgeTool });
+      if (knowledgeTool) {
+        const generation = accountGeneration;
+        const controller = new AbortController();
+        workerRequests.add(controller);
+        res.once('close', () => {
+          workerRequests.delete(controller);
+          controller.abort();
+        });
+        void handleKnowledgeTools(req, res, (name, args) => knowledge.invoke(name, args, {
+          origin: config.enterpriseUrl, token: cachedAccessToken, trust,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+          current: () => generation === accountGeneration && localSwarmAlive && config.mode === 'hybrid',
+        }));
+        return;
+      }
+      proxyHttpRequest(req, res, config.enterpriseUrl, remoteMcp ? rawUrl : pathname,
+        { workerRequest: true, modelRequest: !remoteMcp });
       return;
     }
 
@@ -1074,6 +1092,7 @@ function createSidecarProxy(options) {
         try { frame = JSON.parse(data); } catch {}
         if (frame?.type === 'req' && typeof frame.id === 'string') {
           const params = frame.params || {};
+          if (frame.method === 'session.delete') knowledge.drop(params.session_id);
           const expert = expertFor(params);
           if (isModelWrite(frame.method)) {
             fail(frame.id, '模型由企业管理平面配置。', 'FORBIDDEN');

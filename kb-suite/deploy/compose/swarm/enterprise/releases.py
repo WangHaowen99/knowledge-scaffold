@@ -225,7 +225,12 @@ def verify(api, release):
 def update_group(command, names, targets, timeout):
     selected = [name for name in names if name in targets]
     if selected:
-        run(*command, "up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", str(timeout), *selected)
+        flags = ["--no-deps", "--force-recreate"]
+        if os.getenv("KBS_OFFLINE_BUNDLE"):
+            flags.extend(["--no-build", "--pull", "never"])
+        run(  # NOSONAR(S4721) Explicit Compose argv and validated service list.
+            *command, "up", "-d", *flags, "--wait", "--wait-timeout", str(timeout), *selected,
+        )
 
 
 def platform_names(api, release):
@@ -289,8 +294,9 @@ def activate(api, root, release, targets):
         if names == api.PLATFORM[6:]:
             api.seed_plugins(app)
         if names == ("openfga",) and "openfga" in targets:
+            migrate_flags = ["--pull", "never"] if os.getenv("KBS_OFFLINE_BUNDLE") else []
             run(  # NOSONAR(S4721) Fixed migration service and explicit Compose argv.
-                *kb, "run", "--rm", "--no-deps", "authz-migrate",
+                *kb, "run", "--rm", "--no-deps", *migrate_flags, "authz-migrate",
             )
         update_group(command, names, targets, timeout)
         api.run_up(command, names, timeout)
@@ -449,18 +455,26 @@ def materialize(api, candidate, targets, directory, spec):
         api.check_storage(30 if heavy else 18 if targets.intersection(build_plan.GROUPS["build-enterprise"]) else 3)
         output = directory / "knowledge-service.json"
         try:
-            build_plan.build(targets, candidate["refs"], tag, output)
+            build_plan.build(targets, candidate["refs"], tag, output, input_hashes=candidate.get("inputs"))
         finally:
             record_built_images(docker, root, candidate, tag, targets)
         if "deepanalyze-java" in targets:
             spec = output
     names = {}
+    pull_queue = []
     for name, image in candidate["images"].items():
         if role_of(image) in targets:
             names[name] = image.rsplit(":", 1)[0] + ":" + tag
         elif name not in candidate["ids"]:
-            run(docker, "pull", image)
+            pull_queue.append((name, image))
             names[name] = image
+    if pull_queue:
+        unique_pulls = list(dict.fromkeys(image for _, image in pull_queue))
+        for idx, image in enumerate(unique_pulls, start=1):
+            api.LOG.info("[拉取镜像 %d/%d] 正在拉取 %s ...", idx, len(unique_pulls), image)
+            run(  # NOSONAR(S4721) Resolved Docker executable pulling manifest-defined image.
+                docker, "pull", image,
+            )
     ids = image_ids(docker, names.values())
     for name, ref in names.items():
         if ref not in ids:
@@ -555,7 +569,13 @@ def offline_images(api, directory):
     manifest = load(directory / 'images.json')
     if manifest.get('revision') != api.skillhub.REVISION:
         raise ValueError('Missing or incompatible offline image manifest')
-    expected = set().union(*api.offline_groups())
+    builtin = employee.BUILTIN_BACKENDS
+    raw_backends = tuple(manifest.get('backends') or ('dap',))
+    if (not raw_backends or any(name not in builtin for name in raw_backends)
+            or len(set(raw_backends)) != len(raw_backends)):
+        raise ValueError('Invalid knowledge backends in offline image manifest')
+    packaged_backends = tuple(name for name in builtin if name in raw_backends)
+    expected = set().union(*api.offline_groups(packaged_backends))
     main, hub = manifest['platform'], manifest['hub']
     check_inventory('platform', expected, main)
     check_inventory('SkillHub', set(api.skillhub.SERVICES), hub)
@@ -567,7 +587,28 @@ def offline_images(api, directory):
     pin(api.docker_path(), ids)
     os.environ['KBS_POSTGRES_IMAGE'] = tag_for(main['postgres'])
     os.environ['KBS_BOOTSTRAP_REDIS_IMAGE'] = tag_for(main['kbs-redis'])
-    return main
+    return main, packaged_backends
+
+
+def _select_offline_ids(candidate, offline, packaged_backends):
+    if not employee.authz_enabled():
+        raise ValueError('Offline mode requires knowledge authorization (KBS_KNOWLEDGE_AUTHZ=on)')
+    selected_backends = employee.knowledge_backends()
+    if not selected_backends or not set(selected_backends) <= set(packaged_backends):
+        missing = ','.join(name for name in selected_backends if name not in packaged_backends)
+        raise ValueError(
+            f'Offline package does not include knowledge backend(s): {missing} '
+            f'(packaged: {",".join(packaged_backends)})'
+        )
+    selected_ids = {}
+    for service in candidate['images']:
+        if service in offline:
+            selected_ids[service] = offline[service]
+        elif service == employee.DEMO_SERVICE and 'identity' in offline:
+            selected_ids[service] = offline['identity']
+        else:
+            raise ValueError(f'Offline package does not contain image for service: {service}')
+    return selected_ids
 
 
 def check_inventory(group, expected, actual):
@@ -575,6 +616,10 @@ def check_inventory(group, expected, actual):
     unexpected = sorted(set(actual).difference(expected))
     if missing or unexpected:
         raise ValueError(f'Offline {group} service mismatch: missing={missing}, unexpected={unexpected}')
+
+
+def _offline_upgrade_enabled():
+    return os.getenv("KBS_OFFLINE_UPGRADE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def execute(api, settings, root, action):
@@ -591,13 +636,15 @@ def execute(api, settings, root, action):
     elif action == "rollback":
         raise ValueError("No successful release to restore")
     knowledge_ready = "authz.ready" if employee.authz_enabled() else "weknora.ready"
-    markers = ("prepared", "projects.json", "manager.ready", "dap.ready", knowledge_ready, "access.ready")
+    markers = ["prepared", "projects.json", "manager.ready", knowledge_ready, "access.ready"]
+    if not employee.authz_enabled() or "dap" in employee.knowledge_backends():
+        markers.append("dap.ready")
+    if employee.authz_enabled() and "weknora" in employee.knowledge_backends():
+        markers.append("weknora.ready")
     if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
     directory = os.getenv('KBS_OFFLINE_BUNDLE')
-    offline = offline_images(api, Path(directory)) if directory else None
-    if offline and current and current['ids'] != offline:
-        raise ValueError('This installation belongs to a different release. Use its original offline package.')
+    offline, packaged_backends = offline_images(api, Path(directory)) if directory else (None, ())
     first_install.prepare(settings)
     app, knowledge = api.projects(settings, action=action)
     staged = load(root / "initial.json") if not current else {}
@@ -616,11 +663,16 @@ def execute(api, settings, root, action):
         api.check_authorization(*configs, employee.knowledge_backends())
     first_install.verify_installation(settings, *configs, existing)
     if offline:
-        candidate = describe(api, configs, {}, offline=offline)
         if not port:
-            raise ValueError('Offline mode requires managed SkillHub')
-        check_inventory('deployment', candidate['images'], offline)
-        candidate['ids'] = offline
+            raise ValueError('Offline mode requires managed SkillHub (KBS_PRIVATE_SKILLHUB=on)')
+        candidate = describe(api, configs, {}, offline=offline)
+        selected_ids = _select_offline_ids(candidate, offline, packaged_backends)
+        if current and current['ids'] != selected_ids and not _offline_upgrade_enabled():
+            raise ValueError(
+                'This installation belongs to a different release. '
+                'Use its original offline package or run install.sh --upgrade to upgrade in place.'
+            )
+        candidate['ids'] = selected_ids
     else:
         refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG, authz=employee.authz_enabled())
         candidate = describe(api, configs, refs)
@@ -637,7 +689,10 @@ def execute(api, settings, root, action):
     if adopting:
         adopt(api, root, configs, candidate, running, existing, action)
         return
-    spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    if offline and current and _offline_upgrade_enabled():
+        spec = api.DA_SPEC
+    else:
+        spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
     if offline:
         api.required(spec)
         report(api.LOG, current, candidate, set(), running)
@@ -654,6 +709,14 @@ def execute(api, settings, root, action):
             ref = next(candidate["images"][name] for name, kind in images.ROLES.items() if kind == role)
             if ref not in local or not qualified(docker, ref, role, candidate["inputs"][role]):
                 targets.add(role)
+        trust_local = os.getenv("KBS_TRUST_LOCAL_IMAGES", "").strip().lower() in ("1", "true", "yes", "on")
+        if not trust_local:
+            for name, ref in candidate["images"].items():
+                role = role_of(ref)
+                if not role or role in build_plan.GROUPS["build-enterprise"] or role not in candidate["inputs"]:
+                    continue
+                if name in candidate["ids"] and not build_qualified(docker, ref, role, candidate["inputs"][role]):
+                    targets.add(role)
     report(api.LOG, current, candidate, targets, running)
     if action != "plan":
         apply(api, settings, root, current, candidate, targets, commands, configs, running, spec)
@@ -665,8 +728,16 @@ def qualified(docker, ref, role, fingerprint):
     return not result.returncode and result.stdout.decode().strip() == fingerprint + " " + role
 
 
+def build_qualified(docker, ref, role, fingerprint):
+    fmt = '{{index .Config.Labels "org.workswarm.build.inputs"}} {{index .Config.Labels "org.workswarm.build.role"}}'
+    result = run(  # NOSONAR(S4721) Resolved Docker executable inspecting image input labels.
+        docker, "image", "inspect", "--format", fmt, "--", ref, capture=True, check=False,
+    )
+    return not result.returncode and result.stdout.decode().strip() == fingerprint + " " + role
+
+
 def apply(api, settings, root, current, candidate, targets, commands, configs, running, spec):
-    same_config = all(candidate.get(key) == current.get(key) for key in ("config", "skillhub_port"))
+    same_config = all(candidate.get(key) == current.get(key) for key in ("config", "skillhub_port", "ids"))
     if current and not targets and same_config:
         pin(api.docker_path(), current["ids"])
         activate(api, root, current, changed(current, current, running))

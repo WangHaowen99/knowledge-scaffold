@@ -106,7 +106,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
       // the file types a backend takes follow this setting (audio and video once speech to text is on)
       await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
-      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置，仅用于本人后续上传', failed.length > 0);
+      notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存个人配置', failed.length > 0);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -133,7 +133,6 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
         </>
       }
     >
-      <div className="field-hint">仅用于你后续上传的文件，不会修改其他用户的解析配置。</div>
       {error ? <div className="field-hint field-error">{error}</div> : null}
       {!overview && !error ? <Spinner /> : null}
       {overview ? (

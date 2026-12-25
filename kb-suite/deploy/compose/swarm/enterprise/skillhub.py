@@ -226,6 +226,7 @@ def prepare(api, directory, platform, port):
                                'user_origin': user_origin, 'site': hub['origin'], 'bind': hub['bind']})
     if os.getenv('KBS_OFFLINE_BUNDLE'):
         command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
+        api.LOG.info('[企业广场] 正在使用离线镜像启动托管企业广场（SkillHub）并等待就绪 ...')
         run(*command, 'up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout',
             str(api.start_timeout(True)), env=env)
     else:
@@ -252,15 +253,18 @@ def build_gallery(command, env, directory):
 
 
 def start_online(api, directory, project, port, origin, user_origin, hub):
+    api.LOG.info('[企业广场] 正在准备 SkillHub 源码与配置 ...')
     source(directory)
     command, env = stack(api, directory, project, port, origin, user_origin, hub['origin'], hub['bind'])
     for role, image in (('hub-init', 'HUB_BACKEND_IMAGE'), ('hub-frontend', 'HUB_FRONTEND_IMAGE')):
         if run(api.docker_path(), 'image', 'inspect', '--format', '{{.Id}}', '--', env[image],
                capture=True, check=False).returncode:
+            api.LOG.info('[企业广场] 正在构建 %s 镜像（%s）...', role, env[image])
             if role == 'hub-frontend':
                 build_gallery(command, env, directory)
             else:
                 run(*command, 'build', role, env=env)
+    api.LOG.info('[企业广场] 正在启动托管企业广场服务并等待就绪 ...')
     run(*command, 'up', '-d', '--no-build', '--wait', '--wait-timeout', str(api.start_timeout(True)), env=env)
 
 

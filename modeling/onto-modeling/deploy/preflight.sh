@@ -30,6 +30,20 @@ else
     ok "非 x86_64 架构（${MACHINE}），无 AVX 限制"
 fi
 
+if [[ "${MACHINE}" != x86_64 && "${MACHINE}" != aarch64 && "${MACHINE}" != riscv64 ]]; then
+    warn "当前架构不支持项目文件隔离，项目命令将以 126 退出"
+elif ! LANDLOCK_ABI="$(python3 -I -c 'import ctypes; print(ctypes.CDLL(None).syscall(444, None, 0, 1))' 2>/dev/null)"; then
+    warn "无法探测宿主机 Landlock ABI，请检查 Python 3 并在容器内确认 ABI ≥ 1"
+elif [ "${LANDLOCK_ABI}" -lt 1 ]; then
+    warn "宿主机未检测到可用的 Landlock；若容器内也无法启用，项目命令将以 126 退出。请检查内核配置和容器安全策略"
+elif [ "${LANDLOCK_ABI}" -eq 1 ]; then
+    warn "宿主机 Landlock ABI 1：禁止跨目录重命名和跨目录创建硬链接，无法限制文件截断；建议升级至 ABI ≥ 3"
+elif [ "${LANDLOCK_ABI}" -eq 2 ]; then
+    warn "宿主机 Landlock ABI 2：无法限制文件截断；建议升级至 ABI ≥ 3"
+else
+    ok "宿主机 Landlock ABI ${LANDLOCK_ABI}，项目隔离仍需容器允许 Landlock 系统调用"
+fi
+
 # 2. docker 与 compose
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ok "docker 可用"

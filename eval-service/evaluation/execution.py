@@ -729,16 +729,40 @@ class Consumer:
         return [model_choice(item) for item in value.get('profiles') or [] if selectable_model(item)][:100]
 
     def profile(self,token,ws,requested=''):
-        value=self.call('GET','/model-profiles',token,ws)
-        profiles=value.get('profiles') or []
-        if requested and not any(selectable_model(item) and item['id']==requested for item in profiles):
-            raise Failure('model_unavailable','所选问答模型已不在全局模型池或个人模型池，或已停用，请重新选择后创建新轮次',
-                          409,'preparing')
-        selected=requested or value.get('default_profile_id')
-        if not selected:
-            raise Failure('model_unconfigured','尚未配置默认问答模型',503,'preparing')
-        selected_item = next((item for item in profiles if isinstance(item, dict) and item.get('id') == selected), {'id': selected})
-        return dict(id=selected,revision=digest(value),profile_digest=digest(selected_item),profiles=value)
+        try:
+            value = self.call('POST', '/internal/evaluation/model-snapshot', token, ws,
+                              headers=self.traffic(), json={'model_profile_id': requested})
+        except Failure as exc:
+            if exc.upstream_code == 'MODEL_UNAVAILABLE':
+                if not requested:
+                    raise Failure('model_unconfigured', '尚未配置可用的默认问答模型', 503, 'preparing') from exc
+                raise Failure('model_unavailable', '所选问答模型不可用，请重新选择后创建新轮次', 409, 'preparing') from exc
+            raise
+        return checked_model_snapshot(value, requested)
+
+    def run_profile(self, token, ws, run):
+        """Keep the original revision contract when resuming a pre-snapshot run."""
+        saved = run.get('model')
+        requested = run.get('model_profile_id', '')
+        if saved and 'parameters' not in saved and 'revision' in saved:
+            value = self.call('GET', '/model-profiles', token, ws)
+            profiles = value.get('profiles') or []
+            if requested and not any(selectable_model(item) and item['id'] == requested for item in profiles):
+                raise Failure('model_unavailable', '所选问答模型不可用，请重新选择后创建新轮次', 409, 'preparing')
+            selected = requested or value.get('default_profile_id')
+            if saved.get('profile_digest'):
+                item = next((entry for entry in profiles if isinstance(entry, dict) and entry.get('id') == selected),
+                            {'id': selected})
+                matches = digest(item) == saved['profile_digest']
+            else:
+                matches = digest(value) == saved['revision']
+            if selected and selected == saved.get('id') and matches:
+                return saved
+        else:
+            current = self.profile(token, ws, requested)
+            if not saved or current == saved:
+                return current
+        raise Failure('configuration_changed', '问答模型配置已变化，请创建新轮次', 409)
 
     def runtime_info(self,token):
         """Read consumer build_revision and evaluation isolation flags (A.2); None when unsupported."""
@@ -862,6 +886,29 @@ class Consumer:
         if isinstance(count,int) and not isinstance(count,bool):
             return {'candidate_count':count}
         return {'candidate_count':None,'candidate_results_error':'candidate_count_missing'}
+
+
+def checked_model_snapshot(value, requested):
+    invalid = Failure('model_unavailable', '问答模型快照不完整或与选择不符，请检查消费服务版本', 409, 'preparing')
+    if not isinstance(value, dict) or not isinstance(value.get('parameters'), dict):
+        raise invalid
+    snapshot = {key: value.get(key) for key in ('id', 'provider', 'model')}
+    if not all(isinstance(item, str) and item for item in snapshot.values()):
+        raise invalid
+    if requested and snapshot['id'] != requested:
+        raise invalid
+    parameters = value['parameters']
+    fields = ('temperature', 'max_tokens', 'timeout', 'top_p', 'seed', 'frequency_penalty', 'presence_penalty')
+    safe = {key: parameters[key] for key in fields if key in parameters}
+    if any(type(safe.get(key)) not in (int, float) for key in ('temperature', 'max_tokens', 'timeout')):
+        raise invalid
+    if any(item is not None and type(item) not in (int, float) for item in safe.values()):
+        raise invalid
+    snapshot['parameters'] = safe
+    revision = digest(snapshot)
+    if revision != value.get('revision'):
+        raise invalid
+    return dict(snapshot, revision=revision)
 
 
 def final_answer(remote):
@@ -1626,16 +1673,14 @@ class Engine:
             else:
                 run=self.update(owner,rid,workspace=self.consumer.ensure(token,rid),managed_workspace=True,status='preparing')
         ws=run['workspace']
-        profile=self.consumer.profile(token,ws,run.get('model_profile_id',''))
-        if run.get('model') and not same_model_profile(run['model'], profile):
-            raise Failure('configuration_changed','问答模型配置已变化，请创建新轮次',409)
+        profile = self.consumer.run_profile(token, ws, run)
         c_runtime = (run.get('fingerprint') or {}).get('consumer_runtime')
         if c_runtime is None:
             c_runtime = self.consumer.runtime_info(token)
         fp = dict(run.get('fingerprint') or {})
         fp.update({
             'model_profile_id': profile.get('id'),
-            'model_profile_digest': profile.get('profile_digest'),
+            'model_profile_digest': profile.get('revision' if 'parameters' in profile else 'profile_digest'),
             'judge_model': (run.get('judge') or {}).get('model'),
             'judge_revision': (run.get('judge') or {}).get('revision'),
             'rubric_digest': (run.get('judge_meta') or {}).get('rubric_digest'),
@@ -1734,9 +1779,7 @@ class Engine:
         if not case.get('answer'):
             while True:
                 if not case.get('remote_id'):
-                    profile=self.remote(owner,rid,lambda t: self.consumer.profile(t,ws,run.get('model_profile_id','')))
-                    if not same_model_profile(run['model'], profile):
-                        raise Failure('configuration_changed','问答模型发生变化',409)
+                    self.remote(owner, rid, lambda token: self.consumer.run_profile(token, ws, run))
                     case['status']='unknown'
                     self.save_case(owner,rid,index,case)
                     case['remote_id']=self.remote(owner,rid,lambda t: self.submit(t,rid,run,index,case))
@@ -2185,9 +2228,7 @@ class Engine:
         if not work_item.get('answer'):
             while True:
                 if not work_item.get('remote_id'):
-                    profile = self.remote(owner, rid, lambda t: self.consumer.profile(t, ws, run.get('model_profile_id', '')))
-                    if not same_model_profile(run['model'], profile):
-                        raise Failure('configuration_changed', '问答模型发生变化', 409)
+                    self.remote(owner, rid, lambda token: self.consumer.run_profile(token, ws, run))
                     work_item['status'] = 'unknown'
                     self._record_trial_row(rid, index, trial, work_item)
                     work_item['remote_id'] = self.remote(owner, rid, lambda t: self.submit(t, rid, run, index, work_item, trial=trial))

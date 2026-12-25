@@ -8,11 +8,14 @@ import time
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from da_kb_adapter import mapping
+from da_kb_adapter import mapping, office, personal_parsers
 from fastapi.testclient import TestClient
+from kb_provider_kit import ProviderError
+from kb_provider_kit.parsing import ParseResult, mineru_client
 
 from da_kb_adapter import app as app_mod
 from da_kb_adapter.app import DaKb, create_app
@@ -694,6 +697,111 @@ def _file_part(raw: bytes) -> tuple[str, bytes]:
 
 def _uploads(fake: FakeDa) -> list[dict]:
     return [c[2] for c in fake.calls if c[1] == "/kbs/k1/upload"]
+
+
+@pytest.mark.parametrize("converter", [False, True])
+def test_personal_mineru_formats_are_separate_from_deployment(client, monkeypatch, converter):
+    monkeypatch.setattr(office.shutil, "which", lambda name: name if converter else None)
+    caps = client.get("/v1/capabilities").json()
+    types = set(caps["personal_mineru_file_types"])
+    assert {"docx", "pptx", "pdf", "png"} <= types
+    assert types.intersection({"doc", "ppt"}) == ({"doc", "ppt"} if converter else set())
+    assert not types.intersection(caps["file_types"])
+
+
+@pytest.mark.parametrize(("name", "chunked"), [("demo.DOCX", False), ("demo.pptx", True),
+                                             ("demo.doc", True), ("demo.PPT", False)])
+def test_office_uses_personal_pipeline_and_forwards_markdown(client, fake, tmp_path, monkeypatch, name, chunked):
+    monkeypatch.setenv("DA_KB_UPLOAD_DIR", str(tmp_path))
+    app_mod.get_settings.cache_clear()
+    personal = {"mineru": {"enabled": True, "mode": "vlm", "api_url": "https://mineru.example.org"},
+                "options": {"parse_pdf": False, "parse_images": False}}
+    form = {"personal_parsers": json.dumps(personal)}
+    legacy = Path(name).suffix.lower() in {".doc", ".ppt"}
+    expected = name.lower() + "x" if legacy else name
+
+    async def convert(filename, content):
+        assert legacy and filename == name and content == b"office"
+        return expected, b"converted"
+
+    def parse(request):
+        assert request.url.host == "mineru.example.org"
+        if request.url.path == "/tasks":
+            assert b'name="backend"\r\n\r\npipeline' in request.content
+            assert f'filename="{expected}"'.encode() in request.content
+            assert (b"converted" if legacy else b"office") in request.content
+            return httpx.Response(200, json={"task_id": "demo"})
+        if request.url.path == "/tasks/demo":
+            return httpx.Response(200, json={"status": "done"})
+        assert request.url.path == "/tasks/demo/result"
+        return httpx.Response(200, json={"md_content": "# Extracted text"})
+
+    monkeypatch.setattr(office, "convert", convert)
+    monkeypatch.setattr(mineru_client, "_transport", httpx.MockTransport(parse))
+    if chunked:
+        begin = client.post("/v1/uploads", json={"kb_id": "da_k1", "file_name": name, "file_size": 6}).json()
+        upload_id = begin["upload_id"]
+        client.put(f"/v1/uploads/{upload_id}/parts/0", content=b"office").raise_for_status()
+        response = client.post(f"/v1/uploads/{upload_id}/complete", data=form)
+    else:
+        response = client.post("/v1/kbs/da_k1/documents", files={"file": (name, b"office")}, data=form)
+    assert response.status_code == 201
+    assert _file_part(_uploads(fake)[-1]["raw"]) == (name + ".md", b"# Extracted text")
+
+
+def test_personal_office_with_no_converter_does_not_fall_back_to_da(client, fake, monkeypatch):
+    monkeypatch.setattr(office.shutil, "which", lambda name: None)
+    config = {"mineru": {"enabled": True, "mode": "pipeline", "api_url": "https://mineru.example.org"}}
+    response = client.post("/v1/kbs/da_k1/documents", files={"file": ("demo.doc", b"office")},
+                           data={"personal_parsers": json.dumps(config)})
+    assert response.status_code == 422 and response.json()["error"]["code"] == "converter_unavailable"
+    assert not _uploads(fake)
+
+
+async def test_empty_legacy_office_fails_before_conversion(monkeypatch):
+    monkeypatch.setattr(office.shutil, "which", lambda name: name)
+    with pytest.raises(ProviderError) as failure:
+        await office.convert("empty.doc", b"")
+    assert failure.value.status == 422 and failure.value.code == "conversion_failed"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+async def test_office_conversion_requires_output_and_cleans_workspace(monkeypatch, exit_code):
+    workspaces = []
+
+    async def start(*args, **options):
+        directory = Path(options["cwd"])
+        workspaces.append(directory)
+        assert (directory / "source.ppt").read_bytes() == b"slides"
+        assert "demo.ppt" not in args and "pptx" in args
+        assert options["env"]["HOME"] == str(directory)
+        return AsyncMock(returncode=exit_code)
+
+    monkeypatch.setattr(office.shutil, "which", lambda name: name)
+    monkeypatch.setattr(office.asyncio, "create_subprocess_exec", start)
+    with pytest.raises(ProviderError) as failure:
+        await office.convert("demo.ppt", b"slides")
+    assert failure.value.code == "conversion_failed"
+    assert len(workspaces) == 1 and not workspaces[0].exists()
+
+
+@pytest.mark.parametrize("extension", ["pdf", "png"])
+async def test_office_override_does_not_change_other_mineru_modes(extension, monkeypatch):
+    parse = AsyncMock(return_value=ParseResult(markdown="demo", engine="mineru"))
+    monkeypatch.setattr(mineru_client, "parse_document", parse)
+    config = {"mineru": {"enabled": True, "api_url": "https://mineru.example.org", "mode": "vlm"}}
+    await personal_parsers.parse_upload(f"sample.{extension}", b"demo", json.dumps(config))
+    assert parse.await_args.args[2].backend == "vlm-auto-engine"
+    assert parse.await_args.kwargs["with_pages"] == (extension == "pdf")
+
+
+@pytest.mark.parametrize(("name", "enabled"), [("demo.docx", False), ("demo.ppt", False), ("demo.xlsx", True)])
+def test_disabled_or_native_office_keeps_original_upload(client, fake, name, enabled):
+    config = {"mineru": {"enabled": enabled, "mode": "pipeline", "api_url": "https://mineru.example.org"}}
+    response = client.post("/v1/kbs/da_k1/documents", files={"file": (name, b"demo")},
+                           data={"personal_parsers": json.dumps(config)})
+    assert response.status_code == 201
+    assert _file_part(_uploads(fake)[-1]["raw"]) == (name, b"demo")
 
 
 def test_long_file_names_keep_up_to_255_characters(client, fake):

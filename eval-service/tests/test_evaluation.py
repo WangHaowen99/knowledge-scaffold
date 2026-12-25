@@ -133,6 +133,16 @@ class Dependencies:
             if found is None: raise Failure('dependency_rejected','Not found',404,'dependency',upstream_status=404)
             return found
         if path=='/agentic/model-profiles': return {'default_profile_id':'global:synthetic','profiles':self.profiles}
+        if path == '/agentic/internal/evaluation/model-snapshot':
+            assert kwargs['headers'].get('X-Evaluation-Service-Token')
+            selected = kwargs['json']['model_profile_id'] or 'global:synthetic'
+            item = next((profile for profile in self.profiles if profile['id'] == selected), None)
+            if not item:
+                raise Failure('dependency_rejected', 'Unavailable', 409, upstream_code='MODEL_UNAVAILABLE')
+            params = dict(temperature=item.get('temperature', 0.7), max_tokens=item.get('max_tokens', 512),
+                          timeout=180.0, top_p=None, seed=None)
+            snapshot = dict(id=selected, model=item['model'], provider=item['provider'], parameters=params)
+            return dict(snapshot, revision=digest(snapshot))
         if path=='/agentic/internal/evaluation/runtime':
             if getattr(self, 'consumer_runtime_missing', False):
                 raise Failure('not_found','Not found',404)

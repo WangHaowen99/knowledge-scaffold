@@ -6,7 +6,7 @@
  * When a local WorkSwarm executable (`workswarm.exe`) is available on the machine
  * (bundled under resources/swarm-backend/ or installed under Program Files),
  * this module can launch it using Swarm's public desktop CLI flags and register
- * the local sidecar MCP endpoint (`http://127.0.0.1:<sidecarPort>/mcp/`) via
+ * the desktop's local knowledge tools via
  * Swarm's public WebSocket RPC — zero Swarm source patches required.
  */
 
@@ -16,6 +16,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
 const { prepareEnterpriseModel } = require('./enterpriseModel.cjs');
+const { KNOWLEDGE_TOOLS_PATH } = require('./knowledgeTools.cjs');
 
 const DEFAULT_CANDIDATES = [
   'C:\\Program Files\\WorkSwarm\\workswarm.exe',
@@ -93,7 +94,7 @@ async function waitForPort(port, timeoutMs, failed) {
 
 async function provisionSidecarMcp(localSwarmBaseUrl, sidecarPort, connect, signal, modelSecret) {
   const wsUrl = localSwarmBaseUrl.replace(/^http/, 'ws') + '/ws';
-  const mcpUrl = `http://127.0.0.1:${sidecarPort}/mcp/`;
+  const mcpUrl = `http://127.0.0.1:${sidecarPort}${KNOWLEDGE_TOOLS_PATH}`;
   return new Promise((resolve) => {
     let settled = false;
     const finish = (ok, detail) => {

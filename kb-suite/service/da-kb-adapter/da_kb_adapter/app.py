@@ -589,6 +589,7 @@ def _router() -> APIRouter:
             "provider": {"type": "deepanalyze", "version": __version__, "label": s.label},
             "features": features,
             "file_types": offering.file_types(await da().parsers(found), extra),
+            "personal_mineru_file_types": personal_parsers.mineru_file_types(),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": None,
             "actions": offer["actions"],
