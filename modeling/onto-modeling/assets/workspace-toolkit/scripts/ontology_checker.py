@@ -24,7 +24,9 @@ from script_descriptor import descriptor_issues
 from operation_relations import (
     called_operation_stems as _called_operation_stems,
     caller_operation_stems as _caller_operation_stems,
+    entry_operations,
     link_stems as _stems_in_section,
+    output_objects,
     parse_relation,
     standalone_flag,
     stops_before_call,
@@ -1740,25 +1742,27 @@ def check_derived_tags(doc: OntologyDoc, all_docs: dict, mode: dict) -> list:
     return issues
 
 
+def operation_object_outputs(all_docs: dict) -> tuple[dict[str, set[str]], set[str]]:
+    """汇总全图的对象生产者和最终输出。任一业务入口对外输出，即使子操作也写它，仍是最终结果。"""
+    operations = {key: doc.sections for key, doc in all_docs.items() if doc.doc_type == 'operation'}
+    objects = {key for key, doc in all_docs.items() if doc.doc_type == 'object'}
+    entries = entry_operations(operations)
+    produced: dict[str, set[str]] = {}
+    for stem, sections in operations.items():
+        for target in output_objects(sections, objects):
+            produced.setdefault(target, set()).add(stem)
+    final = {target for target, makers in produced.items() if makers & entries}
+    return produced, final
+
+
 def check_intermediate_objects(all_docs: dict, check_docs: dict, tables: dict, missing_text: list,
                                mode: dict) -> list:
-    """没有数据表的对象出现在某个操作的「输出」里：中间态对象，不进本体，写在操作的「输出」里。
-
-    「数据来源」写「无」的直接算；没写或对不上表的，只在数据表都读到了时才算（项目里还没有表时无从判断）。"""
-    produced: dict = {}
-    for stem, doc in all_docs.items():
-        if doc.doc_type != 'operation':
-            continue
-        # 「与object的关联」里的「输出数据的对象」一行和「输出」章节同义
-        associated = '\n'.join(line for line in doc.sections.get('与object的关联', '').splitlines()
-                               if line.strip().lstrip('-* ').startswith('输出数据的对象'))
-        for link in mm.parse_links(doc.sections.get('输出', '') + '\n' + associated):
-            target = _resolve_link(link.full_name, all_docs)
-            if target and all_docs[target].doc_type == 'object' and stem not in produced.setdefault(target, []):
-                produced[target].append(stem)
+    """只检查未作为最终结果输出的无表对象。没写来源或对不上表时，等数据表读全再判。"""
+    produced, final = operation_object_outputs(all_docs)
     readable = bool(tables) and not missing_text
     issues = []
-    for target, operations in produced.items():
+    for target in sorted(produced.keys() - final):
+        operations = produced[target]
         if target not in check_docs and not any(stem in check_docs for stem in operations):
             continue
         doc = all_docs[target]
@@ -1769,10 +1773,11 @@ def check_intermediate_objects(all_docs: dict, check_docs: dict, tables: dict, m
             continue
         else:
             reason = f'数据来源「{first[:40]}」对不上任何数据表' if first else '没写数据来源'
-        listed = '、'.join(f'[[{stem}]]' for stem in operations[:5]) + ('…' if len(operations) > 5 else '')
+        listed = '、'.join(f'[[{stem}]]' for stem in sorted(operations)[:5]) + ('…' if len(operations) > 5 else '')
         issues.append(Issue(_rel(doc), _mode_severity(mode), '中间态对象',
-                            f'对象没有数据表（{reason}），却是操作 {listed} 的输出：操作算出来的结果写进操作的「输出」，'
-                            '不建对象；业务上要记录的对象就补上数据表', '规则检查'))
+                            f'对象没有数据表（{reason}），由 {listed} 输出，未见业务入口声明为最终输出。'
+                            '内部临时结果只写进操作的「输出」。若是最终业务结果，请核对调用关系和入口操作的'
+                            '「输出数据的对象」或「输出」声明。', '规则检查'))
     return issues
 
 

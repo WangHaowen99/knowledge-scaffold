@@ -27,6 +27,20 @@ def _draft(title: str, name: str, confidence: float, options: list[str], *, cons
     return item
 
 
+def test_repeated_registered_question_is_suspended_once(monkeypatch):
+    from app.services.autobuild import decide, store
+
+    run = {"run_id": "demo", "policy": {"advanced": {"below_threshold": "suspend"}}}
+    monkeypatch.setattr(store, "update", lambda _pid, _rid, change: change(run))
+    options = [{"id": "1", "label": "范围甲"}, {"id": "2", "label": "范围乙"}]
+    question = {"title": "合成范围如何选择？", "options": options}
+    raw = {"question": question["title"], question_gate.META_KEY: {"question_id": "q1", "confidence": 0.3}}
+    for step in ("one", "two"):
+        answers, _, _ = decide.record("project_alpha", "demo", [question], [raw], step)
+        assert answers[question["title"]] == decide.SUSPEND_ANSWER
+    assert len(run.get("suspensions", [])) == 1
+
+
 def test_autobuild_answers_registered_questions_into_the_ledger(ab_registered):
     client, _workspaces, project_id, root = ab_registered
     answers: list = []

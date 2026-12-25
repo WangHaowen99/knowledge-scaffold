@@ -224,7 +224,7 @@ def test_lifecycle_without_table_or_producer(cli, project):
     lifecycle = {item["file"]: item for item in merged if item["category"] == "生命周期缺陷"}
     assert "审批状态" in lifecycle["object/合成审批.md"]["message"]
     assert lifecycle["object/合成库存.md"]["message"].startswith("[[合成补货]] 用到这个对象")
-    assert lifecycle["object/合成补货单.md"]["severity"] == "建议"
+    assert "object/合成补货单.md" not in lifecycle  # 业务入口直接交付，无需下游操作读取
     assert "object/合成门店.md" not in lifecycle and "object/合成区域.md" not in lifecycle
 
 
@@ -324,6 +324,9 @@ def test_scan_marks_the_script_part_done(cli, project):
 
 
 def test_change_mode_records_only_new_issues(cli, project):
+    # 作为内部步骤时，新增的输出仍应检查是否有其他条目使用。
+    (project / "ontology" / "operation" / "合成汇总.md").write_text(
+        "# 与operation的关联\n- 调用operation > [[合成补货]]\n# 逻辑描述\n调用[[合成补货]]逻辑文档。", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
                                                  "commit", "-qm", "base"]):
         subprocess.run([shutil.which("git"), *args], cwd=project, check=True, capture_output=True, shell=False, timeout=60)

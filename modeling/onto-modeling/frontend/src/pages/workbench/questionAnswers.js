@@ -1,11 +1,20 @@
 // 决策卡（契约 S-11、EC-33、EC-34）的纯逻辑：答复体、回答后的只读回显、失效时保留的草稿。界面在 questions.jsx
 
-// 单选传 option_id，多选题（q.multi）传 option_ids；选了「其他，我来说」要带上文字，没填不能提交
+// 兼容旧卡片的「其他」占位项，显式限制选项的节点仍然只允许点选。
+export function answerChoices(question, fallback = false) {
+  const all = question.options || [];
+  const options = all.filter((option) => !option.custom);
+  return { options, allowCustom: question.allow_custom ?? (options.length !== all.length || fallback) };
+}
+
+// 自填文字可以单独提交，多选时还可以随正常选项一起提交。保留旧草稿里的「其他」编号。
 export function decisionAnswer(q, picks, custom) {
   const chosen = q.options.filter((o) => picks.includes(o.id));
   const needsText = chosen.some((o) => o.custom);
-  if (!chosen.length || (needsText && !custom.trim())) return null;
-  const custom_text = needsText ? custom.trim() : undefined;
+  const custom_text = answerChoices(q).allowCustom ? custom?.trim() || undefined : undefined;
+  if (needsText && !custom_text) return null;
+  if (!chosen.length) return custom_text ? { custom_text } : null;
+  if (!q.multi && custom_text && !needsText) return { custom_text };
   return q.multi ? { option_ids: chosen.map((o) => o.id), custom_text } : { option_id: chosen[0].id, custom_text };
 }
 

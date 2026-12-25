@@ -128,6 +128,14 @@ def test_terms_and_answers_go_into_the_brief():
     assert answered["terms"]["ambiguous"][0]["chosen"] == "临期" and {k: answered["questions"][0]["answer"][k] for k in ("option_id", "by")} == {"option_id": "A", "by": "user"}
     assert module.terms_line(answered) == "统一叫法：临期（不用 近效期）"
     assert module.brief(answered, "all") == "全量模式：按全部资料建模。\n统一叫法：临期（不用 近效期）"
+    # 同一草稿反复生成，选项调序也不能把已答项重新变成待办。
+    draft = {"terms": {"ambiguous": [["近效期", "临期"]]},
+             "questions": [{**DRAFT["questions"][0], "options": ["不要", "要"]}]}
+    again = module.from_draft(draft, answered)
+    assert again["terms"]["ambiguous"][0]["chosen"] == "临期"
+    assert module.full(previous=again)["questions"] == answered["questions"]
+    draft["questions"][0]["background"] = "合成范围变化"
+    assert not module.from_draft(draft, again)["questions"][0]["answer"]
     adjusted = module.apply_edit(answered, {"mode": "adjust", "term_choices": [{"term_id": "t1", "chosen": "近效期"}]})
     assert adjusted["version_no"] == 2 and module.terms_line(adjusted) == "统一叫法：近效期（不用 临期）"
     assert module.view(module.confirm(adjusted))["version_label"] == "v2"
@@ -337,6 +345,54 @@ def _research_turn(manager, project_id, root):
         await manager.shutdown()
 
     asyncio.run(turn())
+
+
+def test_synthetic_chat_enquiry_keeps_blueprint_question_pending(env):
+    client, _, manager, project_id, root = env
+    draft = {"questions": [{"title": "合成示例统一用哪个名称？", "options": ["叫法甲", "叫法乙"]}]}
+    _write_mainline(root, bp().from_draft(draft))
+    FakeEngine.scripts = [[result()]]
+    text = "决定 1：这两个选项有什么区别？"
+
+    async def turn():
+        await manager.send(project_id, root, text, username="operator_a", meta={"display_text": text})
+        await settle(manager, project_id, until=lambda session: session.state == "idle", rounds=1000)
+        await manager.shutdown()
+
+    asyncio.run(turn())
+    assert text in FakeEngine.sent
+    assert not bp().load(root)["questions"][0]["answer"]
+    saved = client.get(f"/api/v1/projects/{project_id}/blueprint").json()
+    assert not saved["questions"][0]["answer"]
+
+
+def test_synthetic_explicit_chat_choice_updates_current_blueprint(env):
+    client, _, manager, project_id, root = env
+    draft = {"terms": {"ambiguous": [["叫法甲", "叫法乙"]]},
+             "questions": [{"title": "合成示例统一用哪个名称？", "options": ["叫法甲", "叫法乙"]}]}
+    _write_mainline(root, bp().from_draft(draft))
+    FakeEngine.scripts = [[result()]]
+
+    async def turn():
+        await manager.send(project_id, root, "我选叫法乙", username="operator_a", meta={"display_text": "我选叫法乙"})
+        await settle(manager, project_id, until=lambda session: session.state == "idle", rounds=1000)
+        await manager.shutdown()
+
+    asyncio.run(turn())
+    saved = client.get(f"/api/v1/projects/{project_id}/blueprint").json()
+    assert saved["questions"][0]["answer"]["option_id"] == "B"
+    assert saved["terms"]["ambiguous"][0]["chosen"] == "叫法乙"
+    changed = client.put(f"/api/v1/projects/{project_id}/blueprint", json={
+        "mode": "draft", "base_revision": saved["revision"], "term_choices": [{"term_id": "t1", "chosen": "叫法甲"}]})
+    assert changed.status_code == 200 and bp().load(root)["questions"][0]["answer"]["option_id"] == "A"
+    custom = client.put(f"/api/v1/projects/{project_id}/blueprint", json={
+        "mode": "draft", "base_revision": changed.json()["revision"],
+        "term_choices": [{"term_id": "t1", "chosen": "合成新叫法"}],
+        "answers": [{"question_id": "q1", "custom_text": "合成新叫法"}]})
+    assert custom.status_code == 200
+    updated = custom.json()
+    assert updated["questions"][0]["answer"]["custom_text"] == "合成新叫法"
+    assert updated["terms"]["ambiguous"][0]["chosen"] == "合成新叫法"
 
 
 def test_blueprint_from_the_research_turn_is_on_mainline_and_confirm_only_marks_it(env):

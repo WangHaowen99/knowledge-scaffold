@@ -94,6 +94,19 @@ function mergeSubagent(prev, sub, ts) {
   };
 }
 
+// 同一对话中的蓝图卡都指向当前蓝图。保留每张卡的首次出现位置和原来的变更集。
+function refreshBlueprintCards(state, latest) {
+  if (latest?.card_type !== 'blueprint') return state;
+  const items = { ...state.items };
+  for (const key of state.order) {
+    const item = items[key];
+    if (item?.card?.card_type !== 'blueprint' || item.card === latest) continue;
+    const { changeset_id, card_id } = item.card;
+    items[key] = { ...item, card: { ...latest, card_id, changeset_id } };
+  }
+  return { ...state, items };
+}
+
 // 一个事件 → 新状态
 export function applyEvent(state, env) {
   if (!env || !env.type) return state;
@@ -228,9 +241,13 @@ export function applyEvent(state, env) {
       }
       const cur = state.items[key];
       // 整体替换内容，位置和首次出现时间不变
+      if (!cur && env.type === 'card.updated' && d.card_type === 'blueprint'
+        && state.order.some((k) => state.items[k]?.card?.card_type === 'blueprint')) {
+        return refreshBlueprintCards(state, d);
+      }
       const next = { kind: 'card', ts: cur?.ts || ts, seq: cur?.seq ?? seq, card: d };
-      if (!cur) return upsert(state, key, next);
-      return { ...state, items: { ...state.items, [key]: next } };
+      const updated = cur ? { ...state, items: { ...state.items, [key]: next } } : upsert(state, key, next);
+      return refreshBlueprintCards(updated, d);
     }
 
     case 'turn.completed':
@@ -275,7 +292,7 @@ export function prependHistory(state, olderEvents) {
     }
   });
   const moved = new Set(older.order);
-  return {
+  const merged = {
     ...state,
     lastTurnEndSeq: Math.max(state.lastTurnEndSeq || 0, older.lastTurnEndSeq || 0),
     order: [...older.order, ...state.order.filter((k) => !moved.has(k))],
@@ -285,6 +302,8 @@ export function prependHistory(state, olderEvents) {
     prependedKeys: fresh,
     historyGen: (state.historyGen || 0) + 1,
   };
+  const latest = state.order.find((key) => state.items[key]?.card?.card_type === 'blueprint');
+  return refreshBlueprintCards(merged, state.items[latest]?.card);
 }
 
 // 本地气泡：点发送立刻显示，不等服务端经对话流回传（S-07 返回 message_id 后用它对上）

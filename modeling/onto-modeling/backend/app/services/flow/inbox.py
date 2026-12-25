@@ -191,8 +191,8 @@ def _human_nodes(root: Path, flow: dict) -> list[dict]:
 def _blueprint_questions(manager, project_id: str) -> list[dict]:
     """建模蓝图里还没回答的问题（契约 BP-03「没答的问题留在待处理」）：编号 `decision:bq-<问题>`。"""
     from . import blueprint
-    from .. import agent_sessions, conversation_store
-    from ..session_host.question_gate import history_decision
+    from .. import agent_sessions
+    from ..session_host import question_gate
 
     doc = blueprint.effective_doc(manager, project_id)
     pending = [question for question in (doc or {}).get("questions") or [] if not question.get("answer")]
@@ -205,13 +205,12 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
     try:
         root = manager.project_root(project_id)
         session = agent_sessions.manager.get(project_id)
-        histories = []
-        for conversation in conversation_store.list_conversations(project_id):
-            if conversation.get("kind") == "plugin":
-                continue
-            events = (list(session.events) if session is not None and session.conversation_id == conversation["id"]
-                      else agent_sessions.load_history(project_id, conversation["id"]))
-            histories.append(events)
+        histories = question_gate.project_history(project_id)
+        resolved = question_gate.recover_answers(root, doc, histories, project_id=project_id)
+        questions = resolved["questions"]
+        if (resolved.get("terms") or {}).get("ambiguous"):
+            questions = blueprint.script(root).view(resolved)["questions"]
+        pending = [q for q in questions if not q.get("answer")]
         live = set()
         for request in session.pending_permissions.values() if session else ():
             if request.future is None or request.future.done():
@@ -221,21 +220,26 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
         root, histories, live = None, [], set()
     items = []
     for question in pending:
-        if root is not None:
-            states = [history_decision(root, question, events) for events in histories]
-            if any(state and (state["state"] == "answered" or
-                              state["state"] == "open" and state.get("question_id") in live) for state in states):
-                # 同一业务问题已在会话中展示或回答时不再列蓝图副本。
+        if root is not None and live and question.get("kind") != "goal":
+            states = [question_gate.history_decision(root, question, events) for events in histories]
+            if any(state and state["state"] == "open" and state.get("question_id") in live for state in states):
                 continue
         source_id = f"bq-{question['id']}"
         options = [{"id": option["id"], "key": option["id"], "label": option["label"],
                     "consequence": option.get("effect") or "", "recommended": option["id"] == question.get("recommended"),
                     "preview": None, "custom": False} for option in question.get("options") or []]
+        goal = question.get("kind") == "goal"
+        placeholder, limit = "", 500
+        if goal:
+            placeholder, limit = "填写新的建模目标，提交后将更新项目目标", 2000
+        elif question.get("term_id"):
+            placeholder, limit = "也可以直接填写统一叫法（最多 40 字）", 40
         detail = {"question_id": source_id, "kind": "decision", "conversation_id": None, "exec_id": None,
                   "step_label": question.get("origin") or "建模蓝图", "eyebrow": "",
                   "title": question.get("title") or "",
                   "background_md": question.get("background") or "", "anchors": [], "options": options,
-                  "multi": False, "allow_custom": True, "custom_placeholder": "", "state": "open", "answer": None,
+                  "multi": False, "allow_custom": True, "state": "open", "answer": None,
+                  "custom_placeholder": placeholder, "custom_max_length": limit,
                   "inbox_item_id": f"decision:{source_id}", "affected": []}
         items.append(_item("decision", source_id, question.get("title") or "建模蓝图的问题",
                            source="assistant", batchable=False,

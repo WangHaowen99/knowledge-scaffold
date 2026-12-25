@@ -75,17 +75,36 @@ def _short(text: str) -> str:
     return text if len(text) <= 24 else text[:24] + "…"
 
 
-def check(root: Path, tool_input: dict, *, events: list[dict] | None = None) -> Gate | None:
+def record_chat_reply(root: Path, text: str) -> bool:
+    """只在助手的建模副本中写入明确答复，随本轮走正常合入流程。"""
+    from ...kernel.changesets import worktree
+
+    if not text.strip().startswith(('决定', '统一', '我选', '选')) or not worktree.is_copy(root):
+        return False
+    module = ledger(root)
+    if not module or not hasattr(module, 'record_chat_reply'):
+        return False
+    # 存量项目可能锁定旧版脚本。旧版按编号直接写入自由文本，不能让它自动处理带编号的消息。
+    if text.lstrip().startswith('决定') and not getattr(module, 'CHAT_CHOICE_ONLY', False):
+        return False
+    try:
+        return module.record_chat_reply(root, text)
+    except (OSError, ValueError):
+        _log.warning("本轮文字答复未自动写入蓝图，保留助手处理", exc_info=True)
+        return False
+
+
+def check(root: Path, tool_input: dict, *, events: list[dict] | None = None, session=None) -> Gate | None:
     """核对一张决策卡；不设门槛（老 core、读不出）时 None。"""
-    return _check(root, tool_input, required=True, events=events)
+    return _check(root, tool_input, required=True, events=events, session=session)
 
 
-def registered(root: Path, tool_input: dict, *, events: list[dict] | None = None) -> Gate | None:
+def registered(root: Path, tool_input: dict, *, events: list[dict] | None = None, session=None) -> Gate | None:
     """其他步骤关联完全匹配的已登记问题，答过的沿用答案；不要求普通问题先登记。"""
-    return _check(root, tool_input, required=False, events=events)
+    return _check(root, tool_input, required=False, events=events, session=session)
 
 
-def history_decision(root: Path, question: dict, events: list[dict]) -> dict | None:
+def history_decision(root: Path, question: dict, events: list[dict], *, require_ticket=False) -> dict | None:
     """同一决定编号、题目和选项完全匹配时，只返回最新状态供 Inbox 去重。"""
     module = ledger(root)
     if module is None:
@@ -98,14 +117,17 @@ def history_decision(root: Path, question: dict, events: list[dict]) -> dict | N
         payload = event.get("payload") or {}
         kind = event.get("type")
         if kind == "question_asked":
+            if event.get("auto") or str(payload.get("question_id")).startswith("node-"):
+                continue
             options = [option for option in payload.get("options") or [] if not option.get("custom")]
             asked_labels = sorted(module.plain_label(option.get("label")) for option in options)
             ticket = event.get("decision_id") or module.ticket_of(payload.get("background_md"))
-            same_decision = (not ticket or ticket == question.get("id")) and (
+            same_decision = (ticket == question.get("id") or (not ticket and not require_ticket)) and (
                 payload.get("title") == title and asked_labels == labels)
             if same_decision and payload.get("question_id"):
                 question_id = payload["question_id"]
-                by_id[question_id] = {"state": "open", "question_id": question_id, "asked": payload}
+                by_id[question_id] = {"state": "open", "question_id": question_id, "asked": payload,
+                                      "ts": _time(event)}
                 latest = by_id[question_id]
         elif kind in ("question_answered", "question_withdrawn"):
             previous = by_id.get(payload.get("question_id"))
@@ -113,12 +135,92 @@ def history_decision(root: Path, question: dict, events: list[dict]) -> dict | N
                 previous["state"] = "answered" if kind == "question_answered" else "withdrawn"
                 if kind == "question_answered":
                     previous["answer"] = payload.get("answer") or {}
+                    previous["by"] = payload.get("by")
+                    previous["answered_at"] = payload.get("answered_at")
+                    previous["answer_ts"] = _time(event)
     if latest is None:
         return None
     return dict(latest)
 
 
-def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] | None = None) -> Gate | None:
+def _time(event: dict) -> float:
+    try:
+        return float(event.get("ts") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ambiguous_ticket(questions, question):
+    """同文字和选项有多个落点时，只有带原登记号的历史才能复用。"""
+    def signature(item):
+        return item.get('title'), sorted(option.get('label') or '' for option in item.get('options') or [])
+    if question.get('recheck'):
+        return True
+    key = signature(question)
+    return any(other is not question and signature(other) == key for other in questions)
+
+
+def project_history(project_id: str, session=None):
+    from .. import agent_sessions, conversation_store
+
+    def questions(events):
+        kinds = ("question_asked", "question_answered", "question_withdrawn")
+        return [event for event in events if event.get("type") in kinds]
+
+    session = session or agent_sessions.manager.get(project_id)
+    histories = [questions(list(session.events))] if session and getattr(session, "kind", None) != "plugin" else []
+    try:
+        for conversation in conversation_store.list_conversations(project_id):
+            if conversation.get("kind") == "plugin" or (session and session.conversation_id == conversation["id"]):
+                continue
+            histories.append(questions(agent_sessions.load_history(project_id, conversation["id"])))
+    except Exception:  # noqa: BLE001 - 保留当前会话里能核对的答复
+        _log.warning("无法读取全部会话的回答", exc_info=True)
+    return [events for events in histories if events]
+
+
+def recover_answers(root: Path, doc: dict, histories: list, *, project_id: str = "") -> dict:
+    """按原编号、题目及选项恢复人工回答，保留清单中已有的人工决定。"""
+    from ..autobuild import decide
+    from .views import iso
+
+    questions = doc.get("questions") or []
+    if not any((q.get("answer") or {}).get("by") != "user" and q.get("kind") != "goal" for q in questions):
+        return doc
+    module = ledger(root)
+    if not module:
+        return doc
+    reviews = decide.reviewed_answers(project_id) if project_id else {}
+    result = copy.deepcopy(doc)
+    for original, item in zip(questions, result.get('questions') or []):
+        if item.get("kind") == "goal" or (item.get("answer") and item["answer"].get("by") != "auto"):
+            continue
+        reviewed = reviews.get(decide.decision_key(item["id"], item))
+        text, at = "", None
+        if not item.get("answer") and histories:
+            require_ticket = _ambiguous_ticket(questions, original)
+            states = [history_decision(root, item, events, require_ticket=require_ticket) for events in histories]
+            latest = max(filter(None, states), key=lambda state: state["ts"], default=None)
+            if latest and latest["state"] == "answered" and latest.get("by") in (None, "user"):
+                text, at = _historical_answer(module, latest), latest.get("answered_at")
+                if reviewed and latest.get("answer_ts", 0) > reviewed[0]:
+                    reviewed = None
+        if reviewed:
+            text, at = module.plain_label(reviewed[1]), iso(reviewed[0])
+        if not text:
+            continue
+        options = [o['id'] for o in item.get('options') or [] if module.plain_label(o['label']) == text]
+        answer = {'option_id': options[0]} if len(options) == 1 else {'custom_text': text}
+        item["answer"] = {**answer, "by": "user", "at": at}
+        item.pop("assumption", None)
+        if module.answer_text(original) != text:
+            item["applied"] = False
+    if hasattr(module.blueprint, 'sync_terms'):
+        module.blueprint.sync_terms(result)
+    return result
+
+
+def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] | None, session) -> Gate | None:
     module = ledger(root)
     if module is None:
         return None
@@ -126,7 +228,15 @@ def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] |
         doc = module.blueprint.load(Path(root)) or {}
     except Exception:  # noqa: BLE001 - 清单文件坏了：和没登记一样退回，助手重新登记时脚本会报
         doc = {}
-    by_id = {item.get("id"): item for item in doc.get("questions") or [] if isinstance(item, dict)}
+    from ...kernel.changesets import worktree
+
+    original = {item.get("id"): item for item in doc.get("questions") or [] if isinstance(item, dict)}
+    project_id = session.project_id if session else worktree.project_id_of(root)
+    histories = [events] if events else []
+    if session and any(not q.get("answer") for q in original.values()):
+        histories = project_history(project_id, session)
+    resolved = recover_answers(root, doc, histories, project_id=project_id)
+    by_id = {item.get("id"): item for item in resolved.get("questions") or [] if isinstance(item, dict)}
     gate, kept, problems = Gate(), [], []
     for raw in tool_input.get("questions") or []:
         raw = raw if isinstance(raw, dict) else {"question": str(raw)}
@@ -159,6 +269,9 @@ def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] |
         if question is None:
             problems.append(f"{module.ticket(question_id)}不在决定清单里")
             continue
+        if question.get("kind") == "goal" and not question.get("answer"):
+            problems.append("建模目标需由用户在蓝图中确认")
+            continue
         if text != question.get("title"):
             problems.append(f"{module.ticket(question_id)}的问题文字要和登记时一样")
             continue
@@ -166,24 +279,20 @@ def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] |
             problems.append(f"{module.ticket(question_id)}的选项要和登记时一样")
             continue
         if question.get("answer"):
-            gate.preset[text] = module.answer_text(question)
-            continue
-        historical = history_decision(root, question, events or []) if events else None
-        if historical and historical.get("state") == "answered":
-            answer = _historical_answer(module, historical)
-            if answer:
+            answer = module.answer_text(question)
+            if question["answer"] != original[question_id].get("answer"):
                 try:
                     recorded = module.record_answer(Path(root), question_id, label=answer)
                     if not recorded:
                         refreshed = module.blueprint.load(Path(root)) or {}
                         saved = next((item for item in refreshed.get("questions") or []
                                       if item.get("id") == question_id), None)
-                        if saved and saved.get("answer"):
+                        if saved and (saved.get("answer") or {}).get("by") == "user":
                             answer = module.answer_text(saved)
                 except Exception:  # noqa: BLE001 - 已回答的历史仍可沿用，写回失败不要求用户重新回答
                     _log.warning("决定 %s 的历史回答没写进清单", question_id, exc_info=True)
-                gate.preset[text] = answer
-                continue
+            gate.preset[text] = answer
+            continue
         recommended = next((option["label"] for option in question.get("options") or []
                             if option["id"] == question.get("recommended")), "")
         shown = copy.deepcopy(raw)

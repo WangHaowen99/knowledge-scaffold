@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,20 @@ def test_entry_and_unhashed_files_revalidate(client, path):
     r = _get(client, path, "gzip, br")
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-cache"
+
+
+def test_entry_replaced_with_same_size_and_timestamp(client, tmp_path):
+    """入口脚本换名但首页大小、时间戳相同时，旧缓存必须拿到新首页。"""
+    index = tmp_path / "index.html"
+    index.write_bytes(b'<script src="/assets/main-old.js"></script>')
+    os.utime(index, (0, 0))
+    old = client.get("/")
+
+    new_body = b'<script src="/assets/main-new.js"></script>'
+    index.write_bytes(new_body)
+    os.utime(index, (0, 0))
+    assert client.get("/", headers={"If-None-Match": old.headers["etag"]}).content == new_body
+    assert client.get("/", headers={"If-Modified-Since": "Thu, 01 Jan 1970 00:00:00 GMT"}).content == new_body
 
 
 def test_not_modified_keeps_encoding_headers(client):

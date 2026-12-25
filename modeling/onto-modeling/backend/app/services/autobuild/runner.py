@@ -128,6 +128,8 @@ def _blueprint_unanswered(ws, project_id: str) -> int:
 
     try:
         doc = blueprint.effective_doc(ws, project_id)
+        if doc:
+            doc = blueprint.with_answers(ws.project_root(project_id), project_id, doc)
     except Exception:  # noqa: BLE001 - 预览的提示是增强信息
         return 0
     return sum(1 for question in (doc or {}).get("questions") or [] if not question.get("answer"))
@@ -244,7 +246,11 @@ class AutobuildRunner:
     async def resume_after_blueprint_answers(self, project_id: str) -> None:
         """蓝图回答已保存：只重试仍在等接续的资料分析，不重放已取消或历史执行。"""
         from ..session_host import exec_records
+        from . import review
 
+        for run, changed in await asyncio.to_thread(review.sync_blueprint_answers, project_id):
+            self.refresh_review_cards(run, changed)
+            self._updated(run)
         records = await asyncio.to_thread(exec_records.all_records, project_id)
         for record in records:
             if record.get("autobuild_handoff_pending"):
@@ -1064,8 +1070,7 @@ class AutobuildRunner:
         self._updated(run)
         return "merged"
 
-    @staticmethod
-    def _consume_carried(project_id: str, run_id: str, unit: dict) -> None:
+    def _consume_carried(self, project_id: str, run_id: str, unit: dict) -> None:
         """之前留到这一次的挂起问题：这个单元做完（带着回答补做过）就算回答过，待处理里不再列（审查 I）。"""
         for ref in unit.get("carried") or []:
             def change(record: dict, ref=ref) -> None:
@@ -1073,7 +1078,10 @@ class AutobuildRunner:
                     if item.get("id") == ref["id"] and item.get("state") == "deferred":
                         item.update(state="answered", consumed_by=run_id)
 
-            store.update(project_id, ref["run_id"], change)
+            previous = store.update(project_id, ref["run_id"], change)
+            if previous:
+                self.refresh_review_cards(previous, {ref["id"]})
+                self._updated(previous)
 
     async def _safe_point(self, project_id: str, run_id: str, unit: dict) -> str:
         """一个单元合入之后：EP-15；暂停、停在安全点、转为陪伴、在安全点暂停（维护）在这里生效。"""
@@ -1464,6 +1472,18 @@ class AutobuildRunner:
     def _unit_card(self, run: dict | None, unit: dict) -> None:
         if run is not None:
             self._post_card(run, views.unit_card(run, unit))
+
+    def refresh_review_cards(self, run: dict, changed: set[str]) -> None:
+        """只更新已发出的相关进展卡和报告卡，不新增消息。"""
+        posted = set(run.get("cards") or [])
+        for unit in run.get("units") or []:
+            info = store.unit_info(run, unit["id"])
+            if (f"ab{run['run_no']}-{unit['id']}" in posted and
+                    (changed.intersection(info.get("decisions") or []) or
+                     changed.intersection(info.get("suspensions") or []))):
+                self._unit_card(run, unit)
+        if f"ab{run['run_no']}-report" in posted:
+            self._post_card(run, views.report_card(run))
 
     def _updated(self, run: dict | None) -> None:
         if run is not None:

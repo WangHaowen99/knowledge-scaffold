@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ..api import deps
-from ..services import project_events, research_view
+from ..services import research_view
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/materials", tags=["materials"])
 
@@ -38,6 +38,7 @@ async def promote(project_id: str, problem_id: str, request: Request):
     body = await deps.json_body(request)
     result = research_view.promote(deps.workspaces, project_id, problem_id, str(body.get("as") or ""),
                                    actor=deps.username(request))
-    # 问题进了蓝图的「待你回答」，待处理跟着重算
-    project_events.schedule_flow_refresh(project_id)
+    # 转成蓝图问题后，同时更新已显示的蓝图卡和待处理。
+    from .blueprint import announce
+    await announce(project_id)
     return result

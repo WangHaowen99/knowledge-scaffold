@@ -71,11 +71,16 @@
 .en-bp-sec>h4 .n{font-size:11px;font-weight:600;color:var(--ink3)}
 .chip.en-chip-x{height:28px;cursor:default}
 .en-chip-x svg{cursor:pointer}
-.en-term{display:inline-flex;align-items:center;gap:6px;padding:6px 8px 6px 10px;border-radius:11px;border:1px solid var(--a100);background:var(--a50);font-size:12.5px}
+.en-term{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:6px 8px 6px 10px;border-radius:11px;border:1px solid var(--a100);background:var(--a50);font-size:12.5px}
+.en-term-input{min-width:0;width:150px;max-width:100%;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:#fff}
+.en-term-input:focus,.en-bp-reply:focus{outline:2px solid var(--blue3);outline-offset:1px}
 .en-term .o{height:24px;padding:0 9px;border-radius:7px;border:1px solid var(--line2);background:#fff;font-size:11.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center}
 .en-term .o.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 .en-q{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff}
 .en-q .os{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
-.en-q .os span{min-height:26px;height:auto;box-sizing:border-box;max-width:100%;min-width:0;padding:5px 10px;border-radius:8px;border:1px solid var(--line2);font-size:12px;font-weight:600;display:inline-flex;align-items:flex-start;gap:5px;cursor:pointer;background:#fff;color:var(--ink2);white-space:normal;overflow-wrap:anywhere;line-height:1.5}
-.en-q .os span b{flex:none}
-.en-q .os span.on{border-color:var(--blue3);background:var(--b50);color:var(--blue2)}
+.en-q .os :is(span,button){min-height:26px;height:auto;box-sizing:border-box;max-width:100%;min-width:0;padding:5px 10px;border-radius:8px;border:1px solid var(--line2);font-size:12px;font-weight:600;display:inline-flex;align-items:flex-start;gap:5px;cursor:pointer;background:#fff;color:var(--ink2);white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.en-q .os :is(span,button) b{flex:none}
+.en-q .os span.on,.en-q .os button[aria-pressed=true]{border-color:var(--blue3);background:var(--b50);color:var(--blue2)}
+.en-bp-answered{margin-top:14px}
+.en-bp-answered summary{color:var(--blue);cursor:pointer;font-size:13px;margin-bottom:8px}
+.en-bp-reply{display:block;margin-top:8px;width:100%;padding:6px 8px;resize:vertical;border:1px solid var(--line2);border-radius:8px;font-size:13px;line-height:1.5}

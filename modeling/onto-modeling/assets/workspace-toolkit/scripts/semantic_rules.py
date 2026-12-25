@@ -341,15 +341,11 @@ def check_style(doc) -> list[dict]:
 # ---- 跨文档：对象生命周期 ----
 
 
-def _operation_object_use(docs: dict) -> tuple[dict, dict]:
-    """(对象 → 输出它的操作, 对象 → 读它的条目)。读：操作的输入、支撑对象与逻辑描述里的链接，规则、指标里的链接。"""
-    produced: dict[str, set] = defaultdict(set)
+def _object_readers(docs: dict) -> dict[str, set]:
+    """对象 → 读它的条目。读包括操作的输入、支撑对象与逻辑描述里的链接，规则、指标里的链接。"""
     read: dict[str, set] = defaultdict(set)
     for stem, doc in docs.items():
         if doc.doc_type == 'operation':
-            outputs = _relation_line(doc, '输出') + '\n' + doc.sections.get('输出', '')
-            for target in _linked_objects(outputs, docs):
-                produced[target].add(stem)
             reads = '\n'.join((_relation_line(doc, '输入'), _relation_line(doc, '支撑'),
                                doc.sections.get('输入', ''), _logic(doc)))
             for target in _linked_objects(reads, docs):
@@ -357,7 +353,7 @@ def _operation_object_use(docs: dict) -> tuple[dict, dict]:
         elif doc.doc_type in ('rule', 'metric'):
             for target in _linked_objects(doc.raw, docs):
                 read[target].add(stem)
-    return produced, read
+    return read
 
 
 def _lifecycle_scope(docs: dict, scope: set | None) -> set[str]:
@@ -373,8 +369,9 @@ def _lifecycle_scope(docs: dict, scope: set | None) -> set[str]:
 
 
 def check_lifecycle(docs: dict, scope: set | None) -> list[dict]:
-    """没有数据表、也没有操作输出的对象：有人用或有状态属性时报；有操作输出却没人用的对象给建议。"""
-    produced, read = _operation_object_use(docs)
+    """检查对象来源和内部产出的去向。最终输出面向业务使用者，无需再有下游条目读取。"""
+    produced, final = oc.operation_object_outputs(docs)
+    read = _object_readers(docs)
     issues = []
     for stem in sorted(_lifecycle_scope(docs, scope)):
         doc, file = docs[stem], oc._rel(docs[stem])
@@ -392,7 +389,7 @@ def check_lifecycle(docs: dict, scope: set | None) -> list[dict]:
                 issues.append(_issue('警告', '生命周期缺陷', file,
                                      f'{users} 用到这个对象，但它没有数据表，也没有操作输出它', 'medium',
                                      '所有操作的「输出数据的对象」与「输出」里都没有它', key='没有来源'))
-        elif creators and not readers - creators:
+        elif creators and stem not in final and not readers - creators:
             makers = '、'.join(f'[[{name}]]' for name in sorted(creators)[:EXAMPLE_LIMIT])
             issues.append(_issue('建议', '生命周期缺陷', file,
                                  f'{makers} 输出这个对象，但没有别的操作、规则、指标用到它', 'low', key='没人用'))

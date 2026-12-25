@@ -162,9 +162,22 @@ export function blueprintTermCounts(terms = {}) {
 
 export function blueprintPayload(bp, edit) {
   const body = { base_revision: bp.revision, mode: 'draft' };
-  const terms = (bp.terms?.ambiguous || []).filter((t) => edit.terms[t.id] && edit.terms[t.id] !== t.chosen).map((t) => ({ term_id: t.id, chosen: edit.terms[t.id] }));
+  const terms = [];
+  for (const term of bp.terms?.ambiguous || []) {
+    const chosen = edit.terms[term.id]?.trim();
+    if (chosen && chosen !== term.chosen) terms.push({ term_id: term.id, chosen });
+  }
   if (terms.length) body.term_choices = terms;
-  const answers = (bp.questions || []).filter((q) => edit.answers[q.id] && edit.answers[q.id] !== q.answer?.option_id).map((q) => ({ question_id: q.id, option_id: edit.answers[q.id] }));
+  const answers = [];
+  for (const q of bp.questions || []) {
+    const selected = edit.answers[q.id];
+    const custom = edit.custom?.[q.id]?.trim();
+    if (selected && selected !== q.answer?.option_id) {
+      answers.push({ question_id: q.id, option_id: selected });
+    } else if (!selected && custom && custom !== q.answer?.custom_text) {
+      answers.push({ question_id: q.id, custom_text: custom });
+    }
+  }
   if (answers.length) body.answers = answers;
   return body;
 }
@@ -172,5 +185,70 @@ export function blueprintPayload(bp, edit) {
 export const isDirty = (body) => ['term_choices', 'answers'].some((k) => body[k] !== undefined);
 
 // 资料和建模目标对不上时的那个问题（kind=goal）：不挡建模，没答之前按原目标建（F8）
-export const goalQuestion = (questions = []) => questions.find((q) => q.kind === 'goal') || null;
+export const goalQuestion = (questions = []) => questions.find((q) => q.kind === 'goal' && !q.answer)
+  || questions.find((q) => q.kind === 'goal') || null;
 export const goalPending = (card) => Boolean(card?.goal_question && !card.goal_question.answered);
+
+export function blueprintGroups(bp) {
+  const all = bp?.questions || [];
+  const goal = goalQuestion(all);
+  const others = all.filter((question) => question !== goal);
+  return { goal, pending: others.filter((q) => !q.answer), answered: others.filter((q) => q.answer) };
+}
+
+export function blueprintEdit(bp) {
+  const questions = bp.questions || [];
+  const terms = bp.terms?.ambiguous || [];
+  return {
+    terms: Object.fromEntries(terms.map((t) => [t.id, t.chosen])),
+    typedTerms: Object.fromEntries(terms.map((t) => [t.id, !!t.chosen && !t.variants.includes(t.chosen)])),
+    answers: Object.fromEntries(questions.map((q) => [q.id, q.answer?.option_id || null])),
+    custom: Object.fromEntries(questions.map((q) => [q.id, q.answer?.custom_text || ''])),
+  };
+}
+
+export function chooseTerm(bp, edit, termId, value, typed = false) {
+  // 手填名称中途可能与候选项相同，不能在继续输入时清空输入框。
+  const next = { ...edit, terms: { ...edit.terms, [termId]: value },
+    typedTerms: { ...edit.typedTerms, [termId]: typed } };
+  const q = bp.questions.find((question) => question.term_id === termId);
+  if (!q) return next;
+  const option = !typed && q.options.find((item) => item.label === value);
+  next.answers = { ...edit.answers, [q.id]: option?.id || null };
+  next.custom = { ...edit.custom, [q.id]: option ? '' : value };
+  return next;
+}
+
+export function chooseAnswer(edit, question, option, custom = '') {
+  const next = { ...edit, answers: { ...edit.answers, [question.id]: option },
+    custom: { ...edit.custom, [question.id]: custom } };
+  const label = question.options.find((o) => o.id === option)?.label;
+  if (question.term_id) {
+    next.terms = { ...edit.terms, [question.term_id]: label || custom };
+    next.typedTerms = { ...edit.typedTerms, [question.term_id]: !label };
+  }
+  return next;
+}
+
+// 版本冲突后只保留服务器未修改的条目，避免把旧选项套到新问题上。
+export function rebaseBlueprintEdit(before, edit, latest) {
+  const next = blueprintEdit(latest);
+  const changes = blueprintPayload(before, edit);
+  for (const { term_id: id, chosen } of changes.term_choices || []) {
+    const old = before.terms.ambiguous.find((term) => term.id === id);
+    const current = latest.terms.ambiguous.find((term) => term.id === id);
+    if (current && old.chosen === current.chosen && JSON.stringify(old.variants) === JSON.stringify(current.variants)) {
+      next.terms[id] = chosen;
+      next.typedTerms[id] = edit.typedTerms[id];
+    }
+  }
+  for (const { question_id: id } of changes.answers || []) {
+    const old = before.questions.find((q) => q.id === id);
+    const current = latest.questions.find((q) => q.id === id);
+    if (current && JSON.stringify(old) === JSON.stringify(current)) {
+      next.answers[id] = edit.answers[id];
+      next.custom[id] = edit.custom[id];
+    }
+  }
+  return next;
+}

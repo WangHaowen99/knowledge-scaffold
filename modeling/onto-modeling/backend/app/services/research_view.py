@@ -457,7 +457,7 @@ def promote(manager, project_id: str, problem_id: str, target: str, *, actor: st
     promoted = _promoted(main)
     record = live.get(problem_id)
     if not record:
-        question = blueprint.add_question(manager, project_id, found["text_md"], actor=actor)
+        question = blueprint.add_question(manager, project_id, found["text_md"], actor=actor, problem_id=problem_id)
         record = {"question_id": f"bq-{question}", "as": target, "by": actor, "at": time.time()}
         path = main / PROMOTED_REL
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -529,6 +529,8 @@ def report_extras(manager, project_id: str) -> dict:
         from .flow import blueprint
 
         doc = blueprint.effective_doc(manager, project_id)
+        if doc:
+            doc = blueprint.with_answers(manager.project_root(project_id), project_id, doc)
     except Exception:  # noqa: BLE001
         doc = None
     return {

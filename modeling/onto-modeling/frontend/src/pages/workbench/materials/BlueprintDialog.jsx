@@ -8,14 +8,44 @@ import { errorText } from '../../../api/errors.js';
 import {
   Button, Icon, Modal, Note, cx,
 } from '../../../ui/index.jsx';
-import { blueprintPayload, blueprintTermCounts, goalQuestion, isDirty } from './model.js';
+import {
+  blueprintEdit, blueprintGroups, blueprintPayload, blueprintTermCounts, chooseAnswer, chooseTerm,
+  isDirty, rebaseBlueprintEdit,
+} from './model.js';
 import '../../../styles/materials.css';
 
-function initEdit(bp) {
-  return {
-    terms: Object.fromEntries((bp.terms?.ambiguous || []).map((t) => [t.id, t.chosen])),
-    answers: Object.fromEntries((bp.questions || []).map((q) => [q.id, q.answer?.option_id || null])),
-  };
+function BlueprintQuestion({ question: q, edit, setEdit, busy }) {
+  const goal = q.kind === 'goal';
+  const placeholder = goal ? '填写新的建模目标，保存后将更新项目目标'
+    : q.term_id ? '也可以直接填写统一叫法（最多 40 字）'
+      : q.options.length ? '选项不合适？请直接填写回答' : '填写回答';
+  const update = (option, custom) => setEdit((previous) => chooseAnswer(previous, q, option, custom));
+  return (
+    <div className="en-q">
+      <div className="b sm">{q.title}</div>
+      {q.recheck && !q.answer && <div className="xs mt4">问题依据或选项已变化，请重新核对。</div>}
+      {q.background && <div className="xs muted mt4">{q.background}</div>}
+      <div className="os">
+        {q.options.map((o, k) => (
+          <button key={o.id} type="button" disabled={busy} aria-pressed={edit.answers[q.id] === o.id}
+            onClick={() => update(o.id, '')}>
+            <b>{String.fromCharCode(65 + k)}</b>{o.label}
+          </button>
+        ))}
+      </div>
+      <textarea rows={2} className="en-bp-reply" aria-label={q.title + ' · 自定义回答'} disabled={busy}
+        placeholder={placeholder} maxLength={goal ? 2000 : q.term_id ? 40 : 500}
+        value={edit.custom[q.id]} onChange={(e) => update(null, e.target.value)} />
+    </div>
+  );
+}
+
+function QuestionList({ questions, ...props }) {
+  return (
+    <div className="grid3" style={{ gap: 10 }}>
+      {questions.map((q) => <BlueprintQuestion key={q.id} question={q} {...props} />)}
+    </div>
+  );
 }
 
 export function BlueprintDialog({ onClose }) {
@@ -27,7 +57,11 @@ export function BlueprintDialog({ onClose }) {
   const [goalDraft, setGoalDraft] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => api.blueprint(pid).then((b) => { setBp(b); setEdit(initEdit(b)); }).catch(setError), [api, pid]);
+  const load = useCallback((before, draft) => api.blueprint(pid).then((b) => {
+    setError(null);
+    setBp(b);
+    setEdit(before ? rebaseBlueprintEdit(before, draft, b) : blueprintEdit(b));
+  }).catch(setError), [api, pid]);
   useEffect(() => { load(); }, [load]);
 
   // 改目标就是改项目的建模目标（P-05）；蓝图里不另存一份
@@ -36,16 +70,20 @@ export function BlueprintDialog({ onClose }) {
     if (!goal || busy) return;
     setBusy(true);
     try {
-      await api.patchProject(pid, { goal });
       // 目标问题还没答：改了目标就是答了它（新目标作为回答）
       if (goalAsk && !goalAsk.answer) {
-        await api.saveBlueprint(pid, { base_revision: bp.revision, mode: 'draft', answers: [{ question_id: goalAsk.id, custom_text: goal }] });
+        const saved = await api.saveBlueprint(pid, { base_revision: bp.revision, mode: 'draft', answers: [{ question_id: goalAsk.id, custom_text: goal }] });
+        setBp(saved);
+        setEdit(rebaseBlueprintEdit(bp, edit, saved));
+      } else {
+        await api.patchProject(pid, { goal });
+        setBp((prev) => ({ ...prev, goal_md: goal }));
       }
       setGoalDraft(null);
       toast('建模目标已更新', 'check');
-      await load();
     } catch (e) {
       toast(errorText(e), 'alert');
+      if (e.code === 'revision_conflict') await load(bp, edit);
     } finally {
       setBusy(false);
     }
@@ -62,7 +100,7 @@ export function BlueprintDialog({ onClose }) {
       onClose();
     } catch (e) {
       toast(errorText(e), 'alert');
-      if (e.code === 'revision_conflict') load();
+      if (e.code === 'revision_conflict') await load(bp, edit);
     } finally {
       setBusy(false);
     }
@@ -71,8 +109,7 @@ export function BlueprintDialog({ onClose }) {
   const terms = bp?.terms || { aligned: [], ambiguous: [] };
   const termCounts = blueprintTermCounts(terms);
   // 目标问题放在「要解决的问题」下面答，其余问题照旧在「待你回答」
-  const goalAsk = goalQuestion(bp?.questions || []);
-  const questions = (bp?.questions || []).filter((q) => q !== goalAsk);
+  const { goal: goalAsk, pending, answered } = blueprintGroups(bp);
   return (
     <Modal
       open onClose={onClose} icon="layers" title="建模蓝图" w={1100}
@@ -81,7 +118,7 @@ export function BlueprintDialog({ onClose }) {
         <>
           <span className="sp" />
           <Button onClick={onClose}>取消</Button>
-          <Button kind="primary" icon="check" disabled={!bp || busy} onClick={save}>保存</Button>
+          <Button kind="primary" icon="check" disabled={!bp || busy || goalDraft != null} onClick={save}>保存</Button>
         </>
       )}
     >
@@ -112,21 +149,9 @@ export function BlueprintDialog({ onClose }) {
                 <Button size="sm" kind="primary" disabled={busy || !goalDraft.trim()} onClick={saveGoal}>保存</Button>
               </div>
             )}
-            {goalAsk ? (
-              <div className="en-q mt8" key={goalAsk.id}>
-                <div className="b sm">{goalAsk.title}</div>
-                {goalAsk.background ? <div className="xs muted mt4">{goalAsk.background}</div> : null}
-                <div className="os">
-                  {goalAsk.options.map((o, k) => (
-                    <span key={o.id} className={cx(edit.answers[goalAsk.id] === o.id && 'on')} onClick={() => setEdit((e) => ({ ...e, answers: { ...e.answers, [goalAsk.id]: e.answers[goalAsk.id] === o.id ? null : o.id } }))}>
-                      <b>{String.fromCharCode(65 + k)}</b>{o.label}
-                    </span>
-                  ))}
-                  {/* 助手没给建议改写时，另一个选择就是自己改目标 */}
-                  {!goalAsk.suggested_goal && !goalAsk.answer ? (
-                    <span onClick={() => setGoalDraft(bp.goal_md || '')}><b>{String.fromCharCode(65 + goalAsk.options.length)}</b>改目标</span>
-                  ) : null}
-                </div>
+            {goalAsk && goalDraft == null ? (
+              <div className="mt8">
+                <BlueprintQuestion question={goalAsk} edit={edit} setEdit={setEdit} busy={busy} />
               </div>
             ) : null}
           </div>
@@ -142,8 +167,17 @@ export function BlueprintDialog({ onClose }) {
                   <div className="en-term" key={t.id}>
                     <b>{t.variants.join(' / ')}</b><span className="xs muted">{t.chosen ? '已统一：' : '统一叫：'}</span>
                     {t.variants.map((v) => (
-                      <span key={v} className={cx('o', edit.terms[t.id] === v && 'on')} onClick={() => setEdit((e) => ({ ...e, terms: { ...e.terms, [t.id]: v } }))}>{v}</span>
+                      <button type="button" disabled={busy} key={v} aria-pressed={!edit.typedTerms[t.id] && edit.terms[t.id] === v}
+                        className={cx('o', !edit.typedTerms[t.id] && edit.terms[t.id] === v && 'on')}
+                        onClick={() => setEdit((e) => chooseTerm(bp, e, t.id, v))}>{v}</button>
                     ))}
+                    <input className="en-term-input" aria-label={t.variants.join(' / ') + ' · 自定义叫法'}
+                      placeholder="或填写其他叫法" maxLength={40} disabled={busy}
+                      value={edit.typedTerms[t.id] ? edit.terms[t.id] : ''}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setEdit((e) => chooseTerm(bp, e, t.id, value, true));
+                      }} />
                   </div>
                 ))}
               </div>
@@ -151,24 +185,16 @@ export function BlueprintDialog({ onClose }) {
           </div>
 
           <div className="en-bp-sec">
-            <h4><Icon name="hand" size={14} />待你回答 <span className="n">{questions.length} 个问题</span></h4>
-            {questions.length ? (
-              <div className="grid3" style={{ gap: 10 }}>
-                {questions.map((q) => (
-                  <div className="en-q" key={q.id}>
-                    <div className="b sm">{q.title}</div>
-                    <div className="xs muted mt4">{q.background}</div>
-                    <div className="os">
-                      {q.options.map((o, k) => (
-                        <span key={o.id} className={cx(edit.answers[q.id] === o.id && 'on')} onClick={() => setEdit((e) => ({ ...e, answers: { ...e.answers, [q.id]: e.answers[q.id] === o.id ? null : o.id } }))}>
-                          <b>{String.fromCharCode(65 + k)}</b>{o.label}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            <h4><Icon name="hand" size={14} />待你回答 <span className="n">{pending.length} 个问题</span></h4>
+            {pending.length ? (
+              <QuestionList questions={pending} edit={edit} setEdit={setEdit} busy={busy} />
             ) : <div className="xs muted">没有要你回答的问题</div>}
+            {answered.length > 0 && (
+              <details className="en-bp-answered">
+                <summary>已回答（{answered.length}）· 查看或修改</summary>
+                <QuestionList questions={answered} edit={edit} setEdit={setEdit} busy={busy} />
+              </details>
+            )}
           </div>
 
         </div>

@@ -274,10 +274,10 @@ async def _autobuild_review(project_id: str, item: dict, action: str, request: R
     extra = item.get("_extra") or {}
     run = extra["run"]
     if extra.get("group") is not None:
-        return await asyncio.to_thread(review.accept_high, project_id, run["run_id"])
+        return await review.accept_high(project_id, run["run_id"])
     entry = extra["entry"]
     if action == "accept":
-        return {"entry": await asyncio.to_thread(review.accept, project_id, entry["id"])}
+        return {"entry": await review.accept(project_id, entry["id"])}
     if action == "rejudge":
         return await review.rejudge(project_id, entry["id"], body)
     from . import autobuild as autobuild_routes
@@ -346,7 +346,7 @@ async def batch(project_id: str, request: Request):
             raise ApiError("run_not_found", "运行不存在", 404)
         accepted = 0
         for run in targets:
-            accepted += (await asyncio.to_thread(review.accept_high, project_id, run["run_id"]))["accepted"]
+            accepted += (await review.accept_high(project_id, run["run_id"]))["accepted"]
         await asyncio.to_thread(inbox.refresh, deps.workspaces, project_id)
         return {"accepted": accepted, "skipped": [], "command_task": None}
     items = await asyncio.to_thread(inbox.collect, deps.workspaces, project_id)

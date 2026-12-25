@@ -101,6 +101,13 @@ def test_prompt_hint_empty_without_provider_or_on_error(tmp_path, monkeypatch):
 # ---- 阶段提示 ----
 
 
+def test_latest_report_ignores_index_and_example_tasks(tmp_path):
+    reports = tmp_path / "reports"
+    write(reports / "synthetic.md", "- [ ] 合成待办\n```\n- [ ] 示例\n```\n", mtime=1000)
+    write(reports / "index.md", "# 合成索引\n", mtime=2000)
+    assert injection.latest_report(tmp_path) == ("synthetic.md", 1)
+
+
 def test_stage_hint_none_outside_ontology_workspace(tmp_path):
     assert injection.stage_hint(tmp_path) is None
 

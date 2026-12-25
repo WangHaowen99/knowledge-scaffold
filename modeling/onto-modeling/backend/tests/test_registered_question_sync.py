@@ -32,6 +32,16 @@ def registered(tmp_path, monkeypatch):
     return tmp_path, module, card
 
 
+def test_legacy_toolkit_does_not_auto_record_numbered_chat(registered, monkeypatch):
+    from app.kernel.changesets import worktree
+
+    root, module, _ = registered
+    monkeypatch.setattr(worktree, "is_copy", lambda _root: True)
+    monkeypatch.delattr(module, "CHAT_CHOICE_ONLY")
+    monkeypatch.setattr(module, "record_chat_reply", lambda *_: pytest.fail("旧脚本不应解析编号答复"))
+    assert not question_gate.record_chat_reply(root, "决定 1：这两种口径有什么区别？")
+
+
 def test_registered_question_links_without_expanding_the_mandatory_gate(registered):
     root, _module, card = registered
     assert not question_gate.applies_to({"node": {"id": "trace.trace"}})
@@ -80,6 +90,11 @@ def test_inbox_suppresses_an_answered_blueprint_copy_after_restart(registered, m
     for event in events:
         agent_sessions.append_history("project_alpha", "default", event)
     assert inbox._blueprint_questions(manager, "project_alpha") == []
+    from app.services.autobuild.runner import _blueprint_unanswered
+
+    doc = blueprint.with_answers(root, "project_alpha", {"questions": [question]})
+    assert doc["questions"][0]["answer"]["option_id"] == "B"
+    assert not question["answer"] and _blueprint_unanswered(manager, "project_alpha") == 0
 
 
 def test_a_new_decision_with_the_same_words_is_not_hidden_by_an_old_answer(registered):
@@ -87,6 +102,10 @@ def test_a_new_decision_with_the_same_words_is_not_hidden_by_an_old_answer(regis
     question = {**module.blueprint.load(root)["questions"][0], "id": "q2"}
     # An explicit prior ticket identifies its ledger row and cannot hide a later registration.
     assert question_gate.history_decision(root, question, synthetic_answer_events(card)) is None
+    doc = module.blueprint.load(root)
+    doc["questions"].append(question)
+    unticketed = synthetic_answer_events({**card, "header": ""})
+    assert question_gate.recover_answers(root, doc, [unticketed]) == doc
 
 
 @pytest.mark.parametrize("state", ["open", "answered", "withdrawn"])

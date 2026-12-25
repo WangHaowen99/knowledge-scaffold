@@ -115,10 +115,10 @@ export function mergeFlow(flow, patch) {
   return { ...flow, flow_hash: patch.flow_hash || flow.flow_hash, nodes, slices, notices };
 }
 
-// 顶栏轨迹的样式：已完成的几种显示态（需复核、自主完成、通过）都打勾；可补做（导入后越过的资料分析等，ADR-0084）不算待办，淡显；
+// 顶栏轨迹的样式：已完成的几种显示态（需复核、自主完成、通过）都打勾；可补做（导入后越过的资料分析等，ADR-0084）单独标注；
 // 过期是做过、上游改了要重跑，和没做过的空圈分开（原来画成空圈，看着像流程往回退）
 const TRACK_CLASS = {
-  confirmed: 'ok', needs_review: 'ok', auto: 'ok', pass: 'ok', running: 'running', pending: 'pending', blocked: 'blocked', backfill: 'skip',
+  confirmed: 'ok', needs_review: 'ok', auto: 'ok', pass: 'ok', running: 'running', pending: 'pending', blocked: 'blocked', backfill: 'backfill',
   stale: 'stale',
 };
 export const trackClass = (displayState) => TRACK_CLASS[displayState] || '';

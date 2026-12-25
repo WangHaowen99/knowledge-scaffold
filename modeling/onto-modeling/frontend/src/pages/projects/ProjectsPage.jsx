@@ -184,8 +184,7 @@ export default function ProjectsPage() {
           </>
         )}
       />
-      <HubImportModal open={hubOpen} onClose={() => setHubOpen(false)}
-        onImported={async (created) => { await load(); navigate(pagePath(created.landing_page || 'wb-l2', created.id)); }} />
+      <HubImportModal open={hubOpen} onClose={() => setHubOpen(false)} />
       {loadError ? (
         <Note tone="red" className="mb16">
           <div className="row g12"><span className="grow">项目列表加载失败：{loadError}</span><Button size="sm" icon="refresh" onClick={load}>重试</Button></div>

@@ -1,5 +1,7 @@
 // 待处理（设计稿 inbox）的纯函数：筛选带、类型样式、时间文字、排序、上下条、键盘、「确认并下一条」要发的动作
 
+import { answerChoices } from '../workbench/questionAnswers.js';
+
 // 筛选带：键与 IN-01 的 filter 一致
 export const FILTERS = [
   ['all', '全部'], ['autobuild_review', '自主构建复核'], ['decision', '决策'],
@@ -103,10 +105,18 @@ export function optionsOf(item, detail) {
   return [];
 }
 
-// 有选项的事项（决策、需复核、挂起）底栏才提示「1–4 选择」；有自定义回答才提示「E 改写」
-export function keyHints(opts) {
-  if (!opts?.length) return null;
-  return { rewrite: opts.some((o) => o.custom) };
+// 只把业务题的「其他」转换为独立输入框，保留材料上传和固定操作原有的处理方式。
+export function answerDetail(item, detail) {
+  if (!detail || !['decision', 'review', 'suspension'].includes(item.kind)) return detail;
+  if (detail.group) return { ...detail, entries: (detail.entries || []).map((entry) => answerDetail(item, entry)) };
+  const rejudge = item.kind === 'review' && item.source === 'autobuild';
+  const { options, allowCustom } = answerChoices(detail, rejudge);
+  return { ...detail, options, allow_custom: allowCustom };
+}
+
+export function keyHints(opts, allowCustom = opts?.some((o) => o.custom)) {
+  if (!opts?.length && !allowCustom) return null;
+  return { rewrite: !!allowCustom };
 }
 
 // 没选时的提示：没有自定义回答的事项（人工节点的决策卡）不提 E
@@ -140,7 +150,9 @@ export function confirmPlan(item, detail, sel, text) {
   const multi = item.kind === 'decision' && !!detail?.multi;
   const selected = (Array.isArray(sel) ? sel : sel == null ? [] : [sel]).filter((i) => opts[i]);
   const customSelected = selected.some((i) => opts[i].custom);
-  const custom = (!multi || customSelected) && text?.trim() ? { custom_text: text.trim() } : null;
+  const canWrite = detail?.allow_custom ?? opts.some((o) => o.custom);
+  const custom = canWrite && (!multi || detail?.allow_custom || customSelected) && text?.trim()
+    ? { custom_text: text.trim() } : null;
   const ids = selected.filter((i) => !opts[i].custom).map((i) => opts[i].id);
   const picked = ids.length ? (multi ? { option_ids: ids } : { option_id: ids[0] }) : null;
   const answer = (action) => {
@@ -148,7 +160,9 @@ export function confirmPlan(item, detail, sel, text) {
     if (multi && (picked || custom)) return { action, body: { ...picked, ...custom } };
     if (custom) return { action, body: custom };
     if (picked) return { action, body: picked };
-    return { error: sel != null && opts[sel]?.custom ? '先写下你的方向' : pickHint(opts) };
+    if (customSelected) return { error: '先写下你的方向' };
+    if (canWrite) return { error: opts.length ? '先选一个选项，或填写自己的回答' : '请填写回答' };
+    return { error: pickHint(opts) };
   };
   switch (item.kind) {
     case 'scenario_failure': return { action: 'view_scenario', body: {} };
@@ -160,11 +174,12 @@ export function confirmPlan(item, detail, sel, text) {
     case 'review': {
       if (detail?.group) return { action: 'accept', body: {} };
       const adopted = adoptedIndex(opts, detail?.chosen);
+      if (canWrite && text != null && !custom && sel == null) return { error: '请选择原决定或填写新的回答' };
       if (!custom && (sel == null || sel === adopted)) return { action: 'accept', body: {} };
       return answer('rejudge');
     }
     case 'suspension':
-      if (!opts.length) return { error: '先选：上传文本版，或先按通用要求' };
+      if (!opts.length && !canWrite) return { error: '先选：上传文本版，或先按通用要求' };
       return answer('answer');
     case 'stale': return { action: 'refresh', body: {} };
     case 'resumable': return { action: 'resume', body: {} };

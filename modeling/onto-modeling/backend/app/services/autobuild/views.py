@@ -182,7 +182,8 @@ def _row(run: dict, unit: dict, stage_ids: list[str]) -> dict:
 def result_text(run: dict, unit_id: str) -> str:
     info = _info(run, unit_id)
     state = info.get("state") or "queued"
-    suspended = sum(1 for item in live_suspensions(run) if (item.get("slice") or {}).get("id") == unit_id)
+    unresolved = (item for item in live_suspensions(run) if item.get("state") in UNRESOLVED)
+    suspended = sum(1 for item in unresolved if (item.get("slice") or {}).get("id") == unit_id)
     if info.get("reverted"):
         return f"已回退到运行前 · {run.get('base_version_label') or ''}".rstrip(" ·")
     if state == "running":
@@ -317,7 +318,8 @@ def decision_card(run: dict, entry: dict) -> dict:
     return {**_card(f"ab{run['run_no']}-ad-{entry['id']}", "auto_decision", entry.get("question") or "",
                     {"kind": "page", "target": "inbox"}),
             "run_id": run["run_id"], "ledger_id": entry["id"], "at": iso(entry.get("at")),
-            "question": entry.get("question"), "chosen": entry.get("chosen"), "anchors": entry.get("anchors") or [],
+            "question": entry.get("question"), "chosen": entry.get("rejudged_to") or entry.get("chosen"),
+            "anchors": entry.get("anchors") or [],
             "confidence": entry.get("confidence"), "threshold": entry.get("threshold"),
             "assumption": bool(entry.get("assumption")), "review_state": entry.get("review_state"), "recorded": True}
 
@@ -326,7 +328,8 @@ def suspension_card(run: dict, item: dict) -> dict:
     return {**_card(f"ab{run['run_no']}-sp-{item['id']}", "suspension", item.get("title") or "",
                     {"kind": "page", "target": "inbox"}),
             "run_id": run["run_id"], "suspension_id": item["id"], "title": item.get("title") or "",
-            "reason": item.get("reason") or "", "inbox_item_id": f"suspension:{item['id']}"}
+            "state": item.get("state"), "reason": item.get("reason") or "",
+            "inbox_item_id": f"suspension:{item['id']}"}
 
 
 def _unit_summary(run: dict, unit: dict) -> str:
@@ -350,8 +353,8 @@ def _unit_summary(run: dict, unit: dict) -> str:
 def unit_card(run: dict, unit: dict) -> dict:
     """一个单元的进展块（卡片类型沿用 `slice_progress`）。"""
     info = _info(run, unit["id"])
-    entries = {entry["id"]: entry for entry in run.get("ledger") or []}
-    suspended = {item["id"]: item for item in run.get("suspensions") or []}
+    entries = {entry["id"]: entry for entry in live_ledger(run)}
+    suspended = {item["id"]: item for item in live_suspensions(run)}
     timeline = []
     for item in info.get("timeline") or []:
         if item.get("type") == "auto_decision" and item.get("id") in entries:
@@ -373,3 +376,28 @@ def report_card(run: dict) -> dict:
     return {**_card(f"ab{run['run_no']}-report", "run_report", f"运行 #{run['run_no']} 报告",
                     {"kind": "page", "target": "inbox", "params": {"filter": "autobuild_review"}}),
             **data, "review_count": sum(1 for entry in live_ledger(run) if entry.get("review_state") == "pending")}
+
+
+def refresh_cards(project_id: str, envelopes: list[dict]) -> list[dict]:
+    """旧对话里的进展、复核和挂起状态以当前运行记录为准。"""
+    runs = {}
+    for envelope in envelopes:
+        card = envelope.get("data") or {}
+        kind, run_id = card.get("card_type"), card.get("run_id")
+        if kind not in ("slice_progress", "run_report") or not run_id:
+            continue
+        if run_id not in runs:
+            runs[run_id] = store.get(project_id, run_id)
+        run = runs[run_id]
+        if not run:
+            continue
+        if kind == "run_report":
+            current = report_card(run)
+        else:
+            unit_id = (card.get("slice") or {}).get("id")
+            unit = next((item for item in _units(run) if item["id"] == unit_id), None)
+            if not unit:
+                continue
+            current = unit_card(run, unit)
+        envelope["data"] = {**current, "card_id": card["card_id"]}
+    return envelopes
