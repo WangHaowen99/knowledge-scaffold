@@ -2,6 +2,8 @@
 // conversation for its first message, under that session and before the message is sent.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useAgentCatalogStore } from '../dev/fakeHost/stores/agentCatalogStore';
+
 const host = { fillComposer: vi.fn(), activeSessionId: vi.fn(() => null), openPackagePage: vi.fn(), pluginRequest: vi.fn() };
 vi.mock('../hostAdapter', () => host);
 const call = vi.fn();
@@ -63,6 +65,22 @@ describe('draft picks', () => {
     expect(host.pluginRequest).toHaveBeenCalledWith('plugin.kb_onto.knowledge_context',
       { session_id: 'web_2', method: 'PUT', body: { kbs: [KB] } });
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('shares the Jiuwen draft across native experts but not external engines', async () => {
+    useAgentCatalogStore.setState({ catalog: [
+      { id: 'native' }, { id: 'external', runtime: { provider_name: 'other' } },
+    ] });
+    try {
+      await context.update(undefined, AGENTS.jiuwen, { kbs: [KB] });
+      await context.beforeFirstMessage({ sessionId: 'other', agentTemplateName: 'external' });
+      expect(host.pluginRequest).not.toHaveBeenCalled();
+      await context.beforeFirstMessage({ sessionId: 'session_native', agentTemplateName: 'native' });
+      expect(host.pluginRequest).toHaveBeenCalledWith('plugin.kb_onto.knowledge_context',
+        { session_id: 'session_native', method: 'PUT', body: { kbs: [KB] } });
+    } finally {
+      useAgentCatalogStore.setState({ catalog: null });
+    }
   });
 
   it('nothing picked, nothing stored; an expert of someone else is left alone', async () => {

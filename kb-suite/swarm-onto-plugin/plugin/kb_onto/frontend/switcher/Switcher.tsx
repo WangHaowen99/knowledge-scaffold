@@ -2,7 +2,7 @@
 // sets the expert of the conversation being written; a conversation with messages keeps its expert, so the
 // switcher shows only before the first message, as in the design.
 import { useEffect, useState } from 'react';
-import { AGENT_ORDER, AGENTS, agentOf, disabledTemplates } from '../agents';
+import { AGENT_ORDER, AGENTS, agentOf, useAgentOf, disabledTemplates } from '../agents';
 import { hubGet } from '../api';
 import { chooseAgent, useChosenTemplate, pluginRequest } from '../hostAdapter';
 import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
@@ -37,8 +37,8 @@ export interface SwitcherProps {
 export function Switcher({ sessionId, hasHistory }: SwitcherProps) {
   const chosen = useChosenTemplate(sessionId);
   const disabled = useDisabledTemplates();
+  const current = useAgentOf(chosen);
   if (hasHistory) return null;
-  const current = agentOf(chosen);
   return (
     <div className="kbo-root kbo-switch">
       <div className="kbo-agents" role="radiogroup" aria-label="智能体">

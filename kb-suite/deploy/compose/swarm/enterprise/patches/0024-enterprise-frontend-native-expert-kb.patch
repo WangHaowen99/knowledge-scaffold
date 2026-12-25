@@ -1,0 +1,81 @@
+diff --git a/jiuwenswarm/extensions/kb_onto/frontend/agents.ts b/jiuwenswarm/extensions/kb_onto/frontend/agents.ts
+index f9630ab2b..c301af274 100644
+--- a/jiuwenswarm/extensions/kb_onto/frontend/agents.ts
++++ b/jiuwenswarm/extensions/kb_onto/frontend/agents.ts
+@@ -1,5 +1,6 @@
+ // The four agents of the task page: Swarm's own Jiuwen and three experts (template IDs agreed with the expert
+ // packages). Texts and avatars as in the design prototype.
++import { useAgentCatalogStore } from '@/stores/agentCatalogStore';
+ import jiuwenAvatar from './img/jiuwen.png';
+ import modelingAvatar from './img/modeling.png';
+ import consumerAvatar from './img/consumer.png';
+@@ -49,13 +50,21 @@ export const AGENTS: Record<AgentKey, AgentInfo> = {
+ 
+ export const AGENT_ORDER: AgentKey[] = ['jiuwen', 'model', 'consume', 'da'];
+ 
+-/** The agent for an expert template ID; Jiuwen when there is none; null for an expert of someone else. */
+-export function agentOf(template: string | null | undefined): AgentInfo | null {
++type Template = string | null | undefined;
++
++/** Only a known native persona shares Jiuwen's knowledge context. */
++export function agentOf(template: Template, catalog = useAgentCatalogStore.getState().catalog): AgentInfo | null {
+   if (!template) return AGENTS.jiuwen;
+   for (const key of AGENT_ORDER) {
+     if (AGENTS[key].template === template) return AGENTS[key];
+   }
+-  return null;
++  const expert = catalog?.find(item => item.id === template)
++    ?? catalog?.find(item => item.runtimePackageName === template);
++  return expert && !expert.runtime?.provider_name?.trim() ? AGENTS.jiuwen : null;
++}
++
++export function useAgentOf(template: Template): AgentInfo | null {
++  return useAgentCatalogStore(state => agentOf(template, state.catalog));
+ }
+ 
+ /** Modeling and consumer agents run on onto-hub and get the knowledge-base and package pickers. */
+diff --git a/jiuwenswarm/extensions/kb_onto/frontend/composer/deployment.tsx b/jiuwenswarm/extensions/kb_onto/frontend/composer/deployment.tsx
+index f8158c858..eb38c3ed2 100644
+--- a/jiuwenswarm/extensions/kb_onto/frontend/composer/deployment.tsx
++++ b/jiuwenswarm/extensions/kb_onto/frontend/composer/deployment.tsx
+@@ -2,7 +2,7 @@
+ import { useEffect, useSyncExternalStore } from 'react';
+ import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
+ import { pluginRequest } from '../hostAdapter';
+-import { agentOf, isOntologyAgent } from '../agents';
++import { agentOf, useAgentOf, isOntologyAgent } from '../agents';
+ import { beforeFirstMessage } from './context';
+ import { TaskInputChips, TaskInputToolbar, type ChipsProps, type ToolbarProps } from './Toolbar';
+ 
+@@ -44,7 +44,7 @@ function subscribe(listener: () => void): () => void {
+ function useComposerAvailable(agentTemplateName?: string): boolean {
+   useEffect(() => { void composerAvailable(agentTemplateName); }, [agentTemplateName]);
+   const ontologyEnabled = useSyncExternalStore(subscribe, () => enabled, () => enabled);
+-  const agent = agentOf(agentTemplateName);
++  const agent = useAgentOf(agentTemplateName);
+   return Boolean(agent && (!isOntologyAgent(agent) || ontologyEnabled));
+ }
+ 
+diff --git a/jiuwenswarm/extensions/kb_onto/frontend/switcher/Switcher.tsx b/jiuwenswarm/extensions/kb_onto/frontend/switcher/Switcher.tsx
+index 9382bb891..7c3d88599 100644
+--- a/jiuwenswarm/extensions/kb_onto/frontend/switcher/Switcher.tsx
++++ b/jiuwenswarm/extensions/kb_onto/frontend/switcher/Switcher.tsx
+@@ -2,7 +2,7 @@
+ // sets the expert of the conversation being written; a conversation with messages keeps its expert, so the
+ // switcher shows only before the first message, as in the design.
+ import { useEffect, useState } from 'react';
+-import { AGENT_ORDER, AGENTS, agentOf, disabledTemplates } from '../agents';
++import { AGENT_ORDER, AGENTS, agentOf, useAgentOf, disabledTemplates } from '../agents';
+ import { hubGet } from '../api';
+ import { chooseAgent, useChosenTemplate, pluginRequest } from '../hostAdapter';
+ import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
+@@ -37,8 +37,8 @@ export interface SwitcherProps {
+ export function Switcher({ sessionId, hasHistory }: SwitcherProps) {
+   const chosen = useChosenTemplate(sessionId);
+   const disabled = useDisabledTemplates();
++  const current = useAgentOf(chosen);
+   if (hasHistory) return null;
+-  const current = agentOf(chosen);
+   return (
+     <div className="kbo-root kbo-switch">
+       <div className="kbo-agents" role="radiogroup" aria-label="智能体">

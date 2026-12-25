@@ -1,5 +1,6 @@
 // The four agents of the task page: Swarm's own Jiuwen and three experts (template IDs agreed with the expert
 // packages). Texts and avatars as in the design prototype.
+import { useAgentCatalogStore } from '@/stores/agentCatalogStore';
 import jiuwenAvatar from './img/jiuwen.png';
 import modelingAvatar from './img/modeling.png';
 import consumerAvatar from './img/consumer.png';
@@ -49,13 +50,21 @@ export const AGENTS: Record<AgentKey, AgentInfo> = {
 
 export const AGENT_ORDER: AgentKey[] = ['jiuwen', 'model', 'consume', 'da'];
 
-/** The agent for an expert template ID; Jiuwen when there is none; null for an expert of someone else. */
-export function agentOf(template: string | null | undefined): AgentInfo | null {
+type Template = string | null | undefined;
+
+/** Only a known native persona shares Jiuwen's knowledge context. */
+export function agentOf(template: Template, catalog = useAgentCatalogStore.getState().catalog): AgentInfo | null {
   if (!template) return AGENTS.jiuwen;
   for (const key of AGENT_ORDER) {
     if (AGENTS[key].template === template) return AGENTS[key];
   }
-  return null;
+  const expert = catalog?.find(item => item.id === template)
+    ?? catalog?.find(item => item.runtimePackageName === template);
+  return expert && !expert.runtime?.provider_name?.trim() ? AGENTS.jiuwen : null;
+}
+
+export function useAgentOf(template: Template): AgentInfo | null {
+  return useAgentCatalogStore(state => agentOf(template, state.catalog));
 }
 
 /** Modeling and consumer agents run on onto-hub and get the knowledge-base and package pickers. */

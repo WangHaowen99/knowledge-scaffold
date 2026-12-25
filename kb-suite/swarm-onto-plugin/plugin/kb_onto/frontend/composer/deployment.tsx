@@ -2,7 +2,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
 import { pluginRequest } from '../hostAdapter';
-import { agentOf, isOntologyAgent } from '../agents';
+import { agentOf, useAgentOf, isOntologyAgent } from '../agents';
 import { beforeFirstMessage } from './context';
 import { TaskInputChips, TaskInputToolbar, type ChipsProps, type ToolbarProps } from './Toolbar';
 
@@ -44,7 +44,7 @@ function subscribe(listener: () => void): () => void {
 function useComposerAvailable(agentTemplateName?: string): boolean {
   useEffect(() => { void composerAvailable(agentTemplateName); }, [agentTemplateName]);
   const ontologyEnabled = useSyncExternalStore(subscribe, () => enabled, () => enabled);
-  const agent = agentOf(agentTemplateName);
+  const agent = useAgentOf(agentTemplateName);
   return Boolean(agent && (!isOntologyAgent(agent) || ontologyEnabled));
 }
 

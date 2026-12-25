@@ -1,4 +1,4 @@
-// The only file that touches Swarm's internals. Everything else in the plugin goes through these functions,
+// Host integration except for the agent catalog in agents.ts. Everything else in the plugin goes through these functions,
 // so a host change is fixed here. Swarm compiles this file with its own aliases ('@' = its src/); the
 // standalone type check maps '@' to the stubs in types/host.
 import { useSessionStore } from '@/stores/sessionStore';
