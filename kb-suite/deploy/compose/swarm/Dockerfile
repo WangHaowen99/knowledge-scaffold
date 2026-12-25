@@ -15,6 +15,9 @@ COPY --from=da-harness deepanalyze_harness /opt/src/da-harness/deepanalyze_harne
 RUN pip install --no-cache-dir --no-deps /opt/src/da-harness \
  && python -c "import deepanalyze_harness, openjiuwen.harness_protocol"
 
+COPY enterprise/knowledge_ui /opt/kb-suite/knowledge_ui
+RUN python /opt/kb-suite/knowledge_ui/install.py "$(python -c 'from importlib.util import find_spec; print(next(iter(find_spec("jiuwenswarm").submodule_search_locations)))')/channels/web/frontend/dist"
+
 COPY entrypoint.sh /usr/local/bin/swarm-entrypoint.sh
 COPY configure_swarm.py provision_swarm.py /usr/local/bin/
 RUN chmod +x /usr/local/bin/swarm-entrypoint.sh

@@ -58,7 +58,7 @@ def fingerprint(role):
                        HERE / "federation/demo_idp.py", HERE / "federation/demo_login.html"])
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
-        inputs.append(HERE / "desktop-routes.conf")
+        inputs.extend([HERE / "knowledge_ui", HERE / "desktop-routes.conf"])
         inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
         # build_frontend applies extension and User Web nginx hunks from the server series.

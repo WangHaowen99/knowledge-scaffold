@@ -106,3 +106,11 @@ test('the same title in two folders: the folder decides', () => {
   assert.equal(pickDocument([{ id: 'c', title: '巡检记录' }], '巡检记录.xlsx'), 'c');
   assert.equal(pickDocument(docs, '别的.xlsx'), null);
 });
+
+test('knowledge citations carry an opaque evidence id without accepting fallback text', () => {
+  const link = '#/kbs/ojw_kb/docs/ojw_doc?evidence=ref-1';
+  assert.deepEqual(parseKbRoute(link + '&text=irrelevant&page=5'), { kb: 'ojw_kb', doc: 'ojw_doc', evidence: 'ref-1' });
+  for (const invalid of [link + '&evidence=two', link + '%2Fother', link.replace('ojw_doc', 'other'), link.replace('ref-1', '')]) {
+    assert.equal(parseKbRoute(invalid), null);
+  }
+});

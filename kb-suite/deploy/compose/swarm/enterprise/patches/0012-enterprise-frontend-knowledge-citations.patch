@@ -1,0 +1,13 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/trajectory/primitives/markdown/render.tsx b/jiuwenswarm/channels/web/frontend/src/features/trajectory/primitives/markdown/render.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/features/trajectory/primitives/markdown/render.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/trajectory/primitives/markdown/render.tsx
+@@ -435,5 +435,9 @@
+ /** Anchor over an already-authored href: allowlisted or unwrapped, external links get the safe attributes. */
+ function renderSafeLink(href: string, children: ReactNode[], key: Key): ReactNode {
++  // Only the opaque kb-manager fragment is handled by the knowledge navigation bridge.
++  if (/^#\/kbs\/ojw_[\w-]{1,128}\/docs\/ojw_[\w-]{1,128}\?evidence=[\w-]{1,128}$/.test(href)) {
++    return <a key={key} href={href}>{children}</a>
++  }
+   const safeHref = sanitizeUrl(href)
+   if (safeHref === '') return <Fragment key={key}>{children}</Fragment>
+   const external = ['http:', 'https:'].includes(new URL(safeHref).protocol)

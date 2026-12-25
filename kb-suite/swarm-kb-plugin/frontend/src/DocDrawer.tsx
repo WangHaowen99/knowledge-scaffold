@@ -7,7 +7,7 @@ import ActionButtons from './actions';
 import { locate } from './evidence';
 import { downloadOriginal, releaseFile } from './fileStore';
 import { canDownload, canOpenOriginal } from './permissions';
-import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
+import { canLocate, focusView, linesOf, matchesCitation, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
 import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
 import { documentErrors } from './documentErrors';
@@ -301,17 +301,30 @@ export default function DocDrawer({
     unavailable.current();
   }, [docId]);
 
+  const close = useRef(onClose);
+  close.current = onClose;
+  const citation = initialFocus?.citation;
+  const checkBuild = useCallback((fresh: DocumentItem) => {
+    if (!citation || matchesCitation(fresh, citation)) return true;
+    releaseFile(docId);
+    setDoc(null);
+    setContent(null);
+    close.current();
+    notify('出处版本已变化，请重新检索', true);
+    return false;
+  }, [citation, docId, notify]);
+
   const loadDoc = useCallback(async () => {
     const request = ++revision.current;
     try {
       const fresh = await rpc.call<DocumentItem>('docs.get', { doc_id: docId });
-      if (request === revision.current && currentDoc.current === docId && !operation.current) setDoc(fresh);
+      if (request === revision.current && currentDoc.current === docId && !operation.current && checkBuild(fresh)) setDoc(fresh);
     } catch (err) {
       if (request !== revision.current || currentDoc.current !== docId || operation.current) return;
       refuseRead(err);
       notify(errorText(err), true);
     }
-  }, [docId, notify, refuseRead]);
+  }, [docId, notify, refuseRead, checkBuild]);
 
 
   // another document opened in the same drawer: drop what was loaded for the previous one
@@ -374,14 +387,21 @@ export default function DocDrawer({
     let active = true;
     rpc
       .call<string>('docs.content', { doc_id: docId, level: 'L1' })
-      .then((text) => active && setContent(text))
+      .then(async (text) => {
+        // docs.content reads the active build. It may have changed while the request was in flight.
+        if (active && citation) {
+          const fresh = await rpc.call<DocumentItem>('docs.get', { doc_id: docId });
+          if (!active || !checkBuild(fresh)) return;
+        }
+        if (active) setContent(text);
+      })
       .catch((err) => {
         if (!active) return;
         if (rpc.enterprise) refuseRead(err);
         notify(errorText(err), true);
       });
     return () => { active = false; };
-  }, [view, completed, content, docId, notify, refuseRead]);
+  }, [view, completed, content, docId, notify, refuseRead, citation, checkBuild]);
 
   // a card shows every chunk with a place on a PDF page as a box over the original
   const [boxChunks, setBoxChunks] = useState<ChunkItem[] | null>(null);
