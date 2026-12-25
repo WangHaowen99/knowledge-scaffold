@@ -119,15 +119,18 @@ def test_rejects_partial_preset_rollout(stale):
 
 
 def test_export_rejects_incomplete_image_stream(tmp_path):
-    stream = asyncio.StreamReader()
-    stream.feed_data(b'synthetic partial image')
-    stream.feed_eof()
-    process = AsyncMock(stdout=stream)
-    process.wait.return_value = 1
-    with patch.object(pack.start, 'docker_path', return_value=sys.executable), \
-            patch.object(asyncio, 'create_subprocess_exec', return_value=process):
-        with pytest.raises(ValueError, match='Docker image export failed'):
-            asyncio.run(pack.export_images({'platform': {'gateway': 'synthetic'}, 'hub': {}}, tmp_path / 'image.gz'))
+    async def run_export():
+        stream = asyncio.StreamReader()
+        stream.feed_data(b'synthetic partial image')
+        stream.feed_eof()
+        process = AsyncMock(stdout=stream)
+        process.wait.return_value = 1
+        with patch.object(pack.start, 'docker_path', return_value=sys.executable), \
+                patch.object(asyncio, 'create_subprocess_exec', return_value=process):
+            with pytest.raises(ValueError, match='Docker image export failed'):
+                await pack.export_images({'platform': {'gateway': 'synthetic'}, 'hub': {}}, tmp_path / 'image.gz')
+
+    asyncio.run(run_export())
 
 
 def test_missing_hub_image_stops_before_build_or_pull(tmp_path):

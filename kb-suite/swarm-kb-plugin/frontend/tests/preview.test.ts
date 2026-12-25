@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bboxStyle, blobType, canLocate, findPassage, focusOf, focusView, linesOf, nextTextOffset, pagesAround, passageBoxes, previewKind, rangeCalls, textWindow,
+  bboxStyle, blobType, canLocate, findPassage, focusOf, focusView, linesOf, matchesCitation, nextTextOffset, pagesAround, passageBoxes, previewKind, rangeCalls, textWindow,
   TEXT_STEP_BYTES, withoutInlineImages,
 } from '../src/preview.ts';
 
@@ -175,4 +175,14 @@ test('a hit or chunk can be located by its anchor, or by a page or line of its o
   assert.equal(canLocate(null, { line_start: 4 }), true);
   assert.equal(canLocate(null, { locators: [] }), false);
   assert.equal(canLocate(undefined, { locators: [{ page: 0 }] }), false);
+});
+
+test('citation locations are valid only on their original document and active build', () => {
+  const doc = { id: 'ojw_doc', kb_id: 'ojw_kb', version_id: 'v1', build_id: 'b1' };
+  const citation = { kb: doc.kb_id, doc: doc.id, version: 'v1', build: 'b1' };
+  assert.equal(matchesCitation(doc, citation), true);
+  for (const fields of [{ id: 'ojw_b' }, { kb_id: 'ojw_c' }, { version_id: 'v2' },
+    { build_id: 'b2' }, { version_id: null }, { build_id: undefined }]) {
+    assert.equal(matchesCitation({ ...doc, ...fields }, citation), false);
+  }
 });

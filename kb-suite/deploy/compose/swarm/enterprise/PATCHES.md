@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，企业广场登录投稿与更新提醒新增 2 份，企业登录界面新增 1 份，专家依赖连接器安装与错误提示新增 2 份，预置目录与上传等后续变更新增 14 份，本次目录与导入修复新增 4 份，专家来源与下线展示新增 2 份，本地删除和三入口校验新增 5 份，专家包目录刷新新增 1 份，DeepAnalyze 专家团新增 1 份，当前目录共 104 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 4 份，并发与流式治理新增 7 份，另有 1 份独立兼容补丁，桌面企业版新增 7 份，OAuth 2.0 与员工 MCP 新增 5 份，HTML 产物预览的外部链接处理新增 1 份，MCP 委托新增 2 份，三方引擎与企业插件广场新增 4 份，企业广场登录投稿与更新提醒新增 2 份，企业登录界面新增 1 份，专家依赖连接器安装与错误提示新增 2 份，预置目录与上传等后续变更新增 14 份，本次目录与导入修复新增 4 份，专家来源与下线展示新增 2 份，本地删除和三入口校验新增 5 份，专家包目录刷新新增 1 份，DeepAnalyze 专家团新增 1 份，知识出处新增 1 份，当前目录共 105 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -84,7 +84,7 @@
 | `patches/0004-enterprise-frontend-composer-http.patch` | 之前集成 · 保留 | 任务栏知识请求缺企业身份上下文 | 按版本提供带身份的 HTTP 调用接口 | `enterpriseBridge.test.ts` | 原生支持鉴权、拒绝响应和个人版兼容 |
 | `patches/0005-enterprise-frontend-scope.patch` | 之前集成 · 保留 | 旧链接可能覆盖已确认的 Agent 上下文 | 优先使用企业入口确认的身份 | `enterpriseRuntimeScope.test.mjs` | 旧链接无法改变已确认的上下文 |
 | `patches/0006-enterprise-frontend-knowledge-before-turn.patch` | 之前集成 · 保留 | 连续选库后立即发送会读到旧选择 | 每轮发送前等待当前会话的选库写入完成 | `draftContext.test.ts` | 首轮和后续轮次都使用最新选择 |
-| `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 由宿主提供鉴权请求并随 Agent 更新 | 切换 Agent 后请求使用新范围 | 原生提供同源调用和身份同步 |
+| `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 宿主提供鉴权请求，在接口就绪或切换 Agent 后通知页面复核引用 | 延迟初始化时不连接单机通道，切换 Agent 后忽略旧响应 | 原生提供同源调用和身份同步 |
 | `patches/0008-enterprise-frontend-knowledge-discovery.patch` | 权限 · 保留 | 聊天未连接时知识库菜单无法加载 | 允许 HTTP 通道就绪后独立发现插件 | 聊天断开时进入知识页，检查连接提示 | 知识页可独立加载且聊天提示正常 |
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
@@ -93,6 +93,7 @@
 | `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 技能广场默认页签可能落到其他技能源 | 按当前助手绑定的企业源优先选中企业技能源页签，切换助手时重新读取 | 切换绑定与未绑定助手，检查默认选中的页签 | 上游按源配置默认页签 |
 | `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 | `patches/0012-enterprise-frontend-html-preview-external-links.patch` | HTML 预览 · 保留 | 在 HTML 产物预览里点开外部链接时，新标签页沿用预览框架的沙箱，没有自己的源，无法带上内网 Cookie 或提交企业 SSO 登录表单 | 预览框架的沙箱和文档安全策略保持不变，由宿主页面校验后在新标签页打开跨源 http(s) 链接；浏览器拦截弹窗时显示手动打开的链接 | `npm run test:artifact-html-preview-external-links`、`npm run test:artifact-html-preview-sandbox`，在预览中点击链接和调用 `window.open` 的按钮 | 上游预览能在沙箱外打开外部链接，且不放宽预览框架的沙箱 |
+| `patches/0012-enterprise-frontend-knowledge-citations.patch` | 知识出处 · 保留 | 轨迹渲染会移除库内出处链接 | 仅允许经验证的文档、证据片段路由 | 点击引用重新校验权限、定位原文，非法链接保持禁用 | 上游支持受限插件片段路由 |
 | `patches/0012-enterprise-frontend-served-connector-tabs.patch` | 保留 | 未部署本体包插件时，连接器广场仍显示其“数据源”页签并报插件不存在 | 只显示网关已加载插件提供的页签 | `applicationPluginTaskOutlets.test.mjs` | 宿主按已加载插件过滤内置插件页签 |
 | `patches/0013-enterprise-frontend-plugin-marketplace.patch` | 企业插件广场 · 保留 | 企业版“扩展”没有插件广场，“我的扩展”和对话“+”也没有插件页签，企业 Hub 的插件无法浏览、安装和启用；`plugin_packages` 四类方法缺 Web HTTP 路由，安装后详情不刷新 | 企业版显示插件广场（只有 Agent 插件），“我的扩展”和对话“+”增加插件页签；系统插件和本地新建、上传插件仍不开放；安装成功后重新读取详情，避免详情区显示加载失败；连接器广场只有一个目录源时不显示来源页签 | `enterpriseExtensionTabs.test.mjs` | 上游企业版提供 Hub 插件入口，并保留系统插件和本地插件的管控 |
 | `patches/0014-enterprise-frontend-asset-status.patch` | 企业广场 · 保留 | 用户不知道已安装的技能、插件、连接器、专家和专家团有新版本，也看不出哪些已下架或已停止分配；用户端没有向企业广场投稿的入口 | “我的”页五类资源显示“有新版本”或“已下架”（广场已删除该版本，已安装内容可继续使用）；专家和专家团撤销分配后显示“已停止分配”，只在“我的”页出现，不能使用，只能卸载；技能、扩展和专家页头增加“投稿到企业广场”，打开广场发布页 | 本地部署验收 | 上游提供企业广场投稿入口和统一的更新、分配状态 |
