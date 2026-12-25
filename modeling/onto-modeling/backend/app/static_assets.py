@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from mimetypes import guess_type
 
@@ -57,6 +58,12 @@ class PrecompressedStaticFiles(StaticFiles):
                 headers["Content-Encoding"] = encoding
         media_type = guess_type(str(full_path))[0] or "text/plain"
         response = FileResponse(path, status_code=status_code, headers=headers, media_type=media_type, stat_result=stat)
+        if os.path.basename(full_path) == "index.html":
+            # 镜像可保留相同的归档时间，入口只换脚本哈希时长度也相同。按实际发送的版本校验。
+            with open(path, "rb") as entry:
+                response.headers["etag"] = f'"{hashlib.sha256(entry.read()).hexdigest()}"'
+            # 旧浏览器缓存可能只带 If-Modified-Since，不能用归档时间判定 304。
+            del response.headers["last-modified"]
         if self.is_not_modified(response.headers, request_headers):
             return NotModifiedResponse(response.headers)
         return response
