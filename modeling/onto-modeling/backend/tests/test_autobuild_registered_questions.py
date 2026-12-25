@@ -38,7 +38,7 @@ def test_repeated_registered_question_is_suspended_once(monkeypatch):
     for step in ("one", "two"):
         answers, _, _ = decide.record("project_alpha", "demo", [question], [raw], step)
         assert answers[question["title"]] == decide.SUSPEND_ANSWER
-    assert len(run["suspensions"]) == 1
+    assert len(run.get("suspensions", [])) == 1
 
 
 def test_autobuild_answers_registered_questions_into_the_ledger(ab_registered):

@@ -198,7 +198,8 @@ def test_answers_assumptions_and_applied(root):
     assert "还没落到文档里：决定 1、决定 2" in line
     done, missing = module.mark_applied(root, ["决定1", "决定 9"])
     assert done == ["决定 1"] and missing == ["决定 9"]
-    assert [item["id"] for item in module.decided(bp().load(root), unapplied=True)] == ["q2"]
+    unapplied = module.decided(bp().load(root), unapplied=True)
+    assert [item.get("id") for item in unapplied] == ["q2"]
     # 待处理里改判：重新回答后要重新落实
     doc = bp().apply_edit(bp().load(root), {"mode": "draft", "answers": [{"question_id": "q1", "option_id": "B"}]})
     assert doc["questions"][0]["answer"]["by"] == "user" and doc["questions"][0]["applied"] is False

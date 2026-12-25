@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from pathlib import Path
 
 from ...api.errors import ApiError
@@ -296,18 +297,17 @@ def sync_blueprint_answers(project_id: str) -> list:
                 if label:
                     yield item, label
 
+    def change(record: dict, *, ids: set[str]) -> None:
+        for item, label in matched(record):
+            item.update(state="answered", answer=label, answered_at=time.time())
+            ids.add(item["id"])
+
     updated = []
     for run in runs:
         if not any(matched(run)):
             continue
         changed = set()
-
-        def change(record, ids=changed):
-            for item, label in matched(record):
-                item.update(state="answered", answer=label, answered_at=time.time())
-                ids.add(item["id"])
-
-        current = store.update(project_id, run["run_id"], change)
+        current = store.update(project_id, run["run_id"], partial(change, ids=changed))
         if current and changed:
             updated.append((current, changed))
     return updated

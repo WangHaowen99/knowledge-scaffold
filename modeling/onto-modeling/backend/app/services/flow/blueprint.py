@@ -285,11 +285,12 @@ def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: st
     payload = {"question_id": question_id, **{key: reply.get(key) for key in ("option_id", "custom_text")
                                                if reply.get(key)}}
     edit = {"mode": "draft", "answers": [payload]}
-    if from_inbox and payload.get("custom_text") and not payload.get("option_id"):
+    custom_text = payload.get("custom_text")
+    if from_inbox and custom_text and not payload.get("option_id"):
         questions = module.view(loaded["doc"])["questions"]
         term_id = next((q.get("term_id") for q in questions if q["id"] == question_id), None)
         if term_id:
-            edit["term_choices"] = [{"term_id": term_id, "chosen": payload["custom_text"]}]
+            edit["term_choices"] = [{"term_id": term_id, "chosen": custom_text}]
     try:
         doc = module.apply_edit(loaded["doc"], edit)
     except module.BlueprintError as exc:

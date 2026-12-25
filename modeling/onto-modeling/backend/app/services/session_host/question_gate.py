@@ -89,7 +89,7 @@ def record_chat_reply(root: Path, text: str) -> bool:
         return False
     try:
         return module.record_chat_reply(root, text)
-    except (OSError, ValueError, module.blueprint.BlueprintError):
+    except (OSError, ValueError):
         _log.warning("本轮文字答复未自动写入蓝图，保留助手处理", exc_info=True)
         return False
 

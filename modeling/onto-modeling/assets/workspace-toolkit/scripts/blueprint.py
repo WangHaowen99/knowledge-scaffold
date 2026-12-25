@@ -53,6 +53,7 @@ import logging
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.append(str(Path(__file__).resolve().parent))
 import onto_metamodel  # noqa: E402
@@ -271,10 +272,25 @@ def _ordinary_key(question: dict) -> tuple:
     return (_text(question.get('title')), _text(question.get('background')), option_key(question))
 
 
-def decision_key(question: dict) -> tuple:
+class DecisionKey(NamedTuple):
+    kind: str | None
+    name: str | None
+    attribute: str
+    background: str
+    sources: tuple[str, ...]
+    options: tuple[tuple[str, str], ...]
+
+
+def decision_key(question: dict) -> DecisionKey:
     target = question.get('target') or {}
-    return (target.get('kind'), target.get('name'), target.get('attribute') or '',
-            question.get('background') or '', tuple(sorted(question.get('sources') or [])), option_key(question))
+    return DecisionKey(
+        kind=target.get('kind'),
+        name=target.get('name'),
+        attribute=target.get('attribute') or '',
+        background=question.get('background') or '',
+        sources=tuple(sorted(question.get('sources') or [])),
+        options=option_key(question),
+    )
 
 
 def _copy_matching_answers(doc: dict) -> None:
