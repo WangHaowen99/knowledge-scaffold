@@ -162,7 +162,11 @@ export function blueprintTermCounts(terms = {}) {
 
 export function blueprintPayload(bp, edit) {
   const body = { base_revision: bp.revision, mode: 'draft' };
-  const terms = (bp.terms?.ambiguous || []).filter((t) => edit.terms[t.id] && edit.terms[t.id] !== t.chosen).map((t) => ({ term_id: t.id, chosen: edit.terms[t.id] }));
+  const terms = [];
+  for (const term of bp.terms?.ambiguous || []) {
+    const chosen = edit.terms[term.id]?.trim();
+    if (chosen && chosen !== term.chosen) terms.push({ term_id: term.id, chosen });
+  }
   if (terms.length) body.term_choices = terms;
   const answers = [];
   for (const q of bp.questions || []) {
@@ -194,20 +198,24 @@ export function blueprintGroups(bp) {
 
 export function blueprintEdit(bp) {
   const questions = bp.questions || [];
+  const terms = bp.terms?.ambiguous || [];
   return {
-    terms: Object.fromEntries((bp.terms?.ambiguous || []).map((t) => [t.id, t.chosen])),
+    terms: Object.fromEntries(terms.map((t) => [t.id, t.chosen])),
+    typedTerms: Object.fromEntries(terms.map((t) => [t.id, !!t.chosen && !t.variants.includes(t.chosen)])),
     answers: Object.fromEntries(questions.map((q) => [q.id, q.answer?.option_id || null])),
     custom: Object.fromEntries(questions.map((q) => [q.id, q.answer?.custom_text || ''])),
   };
 }
 
-export function chooseTerm(bp, edit, termId, value) {
-  const next = { ...edit, terms: { ...edit.terms, [termId]: value } };
+export function chooseTerm(bp, edit, termId, value, typed = false) {
+  // 手填名称中途可能与候选项相同，不能在继续输入时清空输入框。
+  const next = { ...edit, terms: { ...edit.terms, [termId]: value },
+    typedTerms: { ...edit.typedTerms, [termId]: typed } };
   const q = bp.questions.find((question) => question.term_id === termId);
-  const option = q?.options.find((item) => item.label === value);
-  if (!option) return next;
-  next.answers = { ...edit.answers, [q.id]: option.id };
-  next.custom = { ...edit.custom, [q.id]: '' };
+  if (!q) return next;
+  const option = !typed && q.options.find((item) => item.label === value);
+  next.answers = { ...edit.answers, [q.id]: option?.id || null };
+  next.custom = { ...edit.custom, [q.id]: option ? '' : value };
   return next;
 }
 
@@ -215,7 +223,10 @@ export function chooseAnswer(edit, question, option, custom = '') {
   const next = { ...edit, answers: { ...edit.answers, [question.id]: option },
     custom: { ...edit.custom, [question.id]: custom } };
   const label = question.options.find((o) => o.id === option)?.label;
-  if (label && question.term_id) next.terms = { ...edit.terms, [question.term_id]: label };
+  if (question.term_id) {
+    next.terms = { ...edit.terms, [question.term_id]: label || custom };
+    next.typedTerms = { ...edit.typedTerms, [question.term_id]: !label };
+  }
   return next;
 }
 
@@ -228,6 +239,7 @@ export function rebaseBlueprintEdit(before, edit, latest) {
     const current = latest.terms.ambiguous.find((term) => term.id === id);
     if (current && old.chosen === current.chosen && JSON.stringify(old.variants) === JSON.stringify(current.variants)) {
       next.terms[id] = chosen;
+      next.typedTerms[id] = edit.typedTerms[id];
     }
   }
   for (const { question_id: id } of changes.answers || []) {

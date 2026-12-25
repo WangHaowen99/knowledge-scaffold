@@ -207,7 +207,10 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
         session = agent_sessions.manager.get(project_id)
         histories = question_gate.project_history(project_id)
         resolved = question_gate.recover_answers(root, doc, histories, project_id=project_id)
-        pending = [q for q in resolved['questions'] if not q.get('answer')]
+        questions = resolved["questions"]
+        if (resolved.get("terms") or {}).get("ambiguous"):
+            questions = blueprint.script(root).view(resolved)["questions"]
+        pending = [q for q in questions if not q.get("answer")]
         live = set()
         for request in session.pending_permissions.values() if session else ():
             if request.future is None or request.future.done():
@@ -225,11 +228,18 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
         options = [{"id": option["id"], "key": option["id"], "label": option["label"],
                     "consequence": option.get("effect") or "", "recommended": option["id"] == question.get("recommended"),
                     "preview": None, "custom": False} for option in question.get("options") or []]
+        goal = question.get("kind") == "goal"
+        placeholder, limit = "", 500
+        if goal:
+            placeholder, limit = "填写新的建模目标，提交后将更新项目目标", 2000
+        elif question.get("term_id"):
+            placeholder, limit = "也可以直接填写统一叫法（最多 40 字）", 40
         detail = {"question_id": source_id, "kind": "decision", "conversation_id": None, "exec_id": None,
                   "step_label": question.get("origin") or "建模蓝图", "eyebrow": "",
                   "title": question.get("title") or "",
                   "background_md": question.get("background") or "", "anchors": [], "options": options,
-                  "multi": False, "allow_custom": True, "custom_placeholder": "", "state": "open", "answer": None,
+                  "multi": False, "allow_custom": True, "state": "open", "answer": None,
+                  "custom_placeholder": placeholder, "custom_max_length": limit,
                   "inbox_item_id": f"decision:{source_id}", "affected": []}
         items.append(_item("decision", source_id, question.get("title") or "建模蓝图的问题",
                            source="assistant", batchable=False,

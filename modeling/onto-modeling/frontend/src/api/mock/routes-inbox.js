@@ -108,7 +108,7 @@ export function register(ctx) {
   function act(pid, it, detail, body) {
     const store = storeOf(pid);
     const a = body.action;
-    const need = () => (!body.option_id && !body.custom_text ? err(400, 'answer_invalid', '先选一个选项，或写下你的方向') : null);
+    const need = () => (!body.option_id && !body.option_ids?.length && !body.custom_text?.trim() ? err(400, 'answer_invalid', '先选一个选项，或写下你的方向') : null);
     if (!it.actions.includes(a)) return err(400, 'invalid_argument', '这个动作不适用于这一项', { fields: { action: 'not_allowed' } });
     switch (it.kind) {
       case 'changeset_conflict': {
@@ -129,7 +129,7 @@ export function register(ctx) {
           // 同一个决策卡在 wb-l2 对话里也收起（等价于 S-11）
           const cid = convsOf(pid)[0]?.id;
           const q = F.decisionQuestion();
-          const o = q.options.find((x) => x.id === body.option_id) || q.options[0];
+          const o = q.options.find((x) => x.id === body.option_id) || q.options.find((x) => x.custom);
           if (cid) emitConv(pid, cid, 'question.answered', { question_id: q.question_id, answer: { option_id: o.id, custom_text: body.custom_text }, by: 'user', summary: `步骤 2 选了 ${o.key}：${body.custom_text || o.label}`, answered_at: new Date().toISOString() });
         }
         return { resolved: true, result: {} };

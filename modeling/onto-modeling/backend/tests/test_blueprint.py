@@ -385,6 +385,12 @@ def test_synthetic_explicit_chat_choice_updates_current_blueprint(env):
     changed = client.put(f"/api/v1/projects/{project_id}/blueprint", json={
         "mode": "draft", "base_revision": saved["revision"], "term_choices": [{"term_id": "t1", "chosen": "叫法甲"}]})
     assert changed.status_code == 200 and bp().load(root)["questions"][0]["answer"]["option_id"] == "A"
+    custom = client.put(f"/api/v1/projects/{project_id}/blueprint", json={
+        "mode": "draft", "base_revision": changed.json()["revision"],
+        "term_choices": [{"term_id": "t1", "chosen": "合成新叫法"}],
+        "answers": [{"question_id": "q1", "custom_text": "合成新叫法"}]})
+    assert custom.status_code == 200
+    assert custom.json()["questions"][0]["answer"]["custom_text"] == custom.json()["terms"]["ambiguous"][0]["chosen"] == "合成新叫法"
 
 
 def test_blueprint_from_the_research_turn_is_on_mainline_and_confirm_only_marks_it(env):

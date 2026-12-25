@@ -197,6 +197,10 @@ svg.i.s12{width:12px;height:12px} svg.i.s14{width:14px;height:14px} svg.i.s18{wi
 .inp:focus-within,.inp.focus{border-color:var(--blue3);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
 .inp.area{height:auto;min-height:72px;align-items:flex-start;padding:9px 11px}
 .inp.area textarea{resize:none;height:56px;line-height:1.5}
+.answer-field{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px;color:var(--ink2)}
+.answer-field .inp.area{min-height:0;padding:8px 11px}
+.answer-field .inp.area textarea{height:auto;min-height:42px;resize:vertical;color:var(--ink)}
+.answer-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;color:var(--ink)}
 .inp.err{border-color:#F19A9A;box-shadow:0 0 0 3px rgba(220,38,38,.08)}
 .inp.sel::after{content:"";width:7px;height:7px;border-right:1.6px solid var(--ink3);border-bottom:1.6px solid var(--ink3);transform:rotate(45deg) translateY(-2px);margin-left:auto}
 .tog{display:inline-block;vertical-align:middle;width:36px;height:21px;border-radius:11px;background:#CBD5E1;position:relative;flex:none;cursor:pointer;transition:background .15s}

@@ -267,7 +267,7 @@ export function createMockServer() {
   // 回答决策卡后：助手按方向修改 → 本轮改动卡 → 修改待确认
   function runDecision(pid, cid, opt, customText) {
     const q = F.decisionQuestion();
-    const o = q.options.find((x) => x.id === opt) || q.options[0];
+    const o = q.options.find((x) => x.id === opt) || (customText && q.options.find((x) => x.custom)) || q.options[0];
     const label = o.custom && customText ? customText : o.label;
     emitConv(pid, cid, 'question.answered', { question_id: q.question_id, answer: { option_id: o.id, custom_text: customText || undefined }, by: 'user', summary: `步骤 2 选了 ${o.key}：${label}`, answered_at: new Date().toISOString() });
     setSession(pid, cid, 'running');

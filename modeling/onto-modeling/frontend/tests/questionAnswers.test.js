@@ -15,7 +15,10 @@ test('决策卡答复：单选传 option_id，多选题传 option_ids（原来�
   assert.equal(decisionAnswer(multi, [], ''), null);
 });
 
-test('决策卡答复：选了「其他，我来说」要填文字才能提交', () => {
+test('决策卡可直接自填，多选可补充文字，兼容原有「其他」选项', () => {
+  assert.deepEqual(decisionAnswer(single, [], ' 合成回答 '), { custom_text: '合成回答' });
+  assert.deepEqual(decisionAnswer(multi, ['0.1'], '合成补充'), { option_ids: ['0.1'], custom_text: '合成补充' });
+  assert.equal(decisionAnswer({ ...single, allow_custom: false }, [], '合成回答'), null);
   assert.equal(decisionAnswer(multi, ['0.0', '0.custom'], '  '), null);
   assert.deepEqual(decisionAnswer(multi, ['0.0', '0.custom'], ' 先补字段 '), { option_ids: ['0.0', '0.custom'], custom_text: '先补字段' });
   assert.deepEqual(decisionAnswer(single, ['0.custom'], '自己说'), { option_id: '0.custom', custom_text: '自己说' });

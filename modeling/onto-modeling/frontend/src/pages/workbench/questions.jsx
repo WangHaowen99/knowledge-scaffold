@@ -1,9 +1,10 @@
 // 等用户回答的卡片：决策卡（单选 + 后果 + 改动预览）、模拟分支、请专家确认、交互模拟、一般确认、权限确认
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CustomAnswer } from '../../components/CustomAnswer.jsx';
 import { Button, Chip, Icon, Ring, cx } from '../../ui/index.jsx';
 import { useActions } from './cards.jsx';
 import { DiffBlock, Inline, MA, MSys, Tli } from './parts.jsx';
-import { decisionView, draftFilled, hasStructuredAnswer, initialDraft } from './questionAnswers.js';
+import { answerChoices, decisionView, draftFilled, hasStructuredAnswer, initialDraft } from './questionAnswers.js';
 
 function useAnswer(q) {
   const actions = useActions();
@@ -27,7 +28,7 @@ function useDraft(q) {
   return [draft, update];
 }
 
-// 结构化决策卡（wb-l2）：没选不能确认；键盘 1–4 选择、↵ 确认。多选题（q.multi）点选项是勾选 / 取消，答复传 option_ids。
+// 单选与自填互斥，多选可以附带文字。数字键只对应实际展示的选项。
 // 给了 answer 是回答过的卡：选项照常列出、勾着当时选的，只读；withdrawn 是失效的卡：只读显示没交上去的草稿
 export function DecisionCard({ q, active, answer = null, withdrawn = false, reason = '' }) {
   const actions = useActions();
@@ -37,10 +38,15 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
   const inflight = useRef(false);
   const view = decisionView(q, { answer, draft, withdrawn, reason, sent });
   const { picks, custom, locked, body } = view;
+  const { options, allowCustom } = useMemo(() => answerChoices(q), [q]);
   const toggle = (id) => {
-    if (!locked) update((d) => ({ ...d, picks: q.multi ? (d.picks.includes(id) ? d.picks.filter((x) => x !== id) : [...d.picks, id]) : [id] }));
+    if (locked || busy) return;
+    update((d) => {
+      if (!q.multi) return { ...d, picks: [id], custom: '' };
+      return { ...d, picks: d.picks.includes(id) ? d.picks.filter((x) => x !== id) : [...d.picks, id] };
+    });
   };
-  const setCustom = (text) => update((d) => ({ ...d, custom: text }));
+  const setCustom = (text) => update((d) => ({ ...d, custom: text, picks: q.multi ? d.picks : [] }));
   // 连按回车、双击只提交一次；问题已失效（410）时留在卡上只读显示，不弹错
   const submit = async (answerBody) => {
     if (!answerBody || inflight.current) return;
@@ -57,7 +63,7 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
       setBusy(false);
     }
   };
-  const chosen = q.options.filter((o) => picks.includes(o.id));
+  const chosen = options.filter((o) => picks.includes(o.id));
   const opt = q.multi ? null : chosen[0];
   const ref = useRef({});
   ref.current = { body };
@@ -66,9 +72,9 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
     if (!active || locked) return undefined;
     const h = (e) => {
       const tag = (document.activeElement?.tagName || '');
-      if (/TEXTAREA|INPUT/.test(tag) || e.metaKey || e.ctrlKey) return;
+      if (/TEXTAREA|INPUT|BUTTON/.test(tag) || e.metaKey || e.ctrlKey || e.isComposing || busy) return;
       const i = Number(e.key);
-      if (i >= 1 && i <= q.options.length) { toggle(q.options[i - 1].id); e.preventDefault(); return; }
+      if (i >= 1 && i <= options.length) { toggle(options[i - 1].id); e.preventDefault(); return; }
       if (e.key === 'Enter' && ref.current.body && !busy) {
         e.preventDefault();
         submit(ref.current.body);
@@ -76,11 +82,9 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
     };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
-  }, [active, locked, q.options, q.multi, busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, locked, options, q.multi, busy]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const label = q.multi
-    ? (chosen.length ? `确认 ${chosen.map((o) => o.key).join('、')}` : '确认所选')
-    : (opt ? `确认方向 ${opt.key}` : '确认这个方向');
+  const label = chosen.length && !custom.trim() ? `确认 ${chosen.map((o) => o.key).join('、')}` : '提交回答';
   return (
     <div className="wb-dc">
       <div className="wx-eb">
@@ -89,26 +93,24 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
       </div>
       <h4>{q.title}</h4>
       {q.background_md ? <div className="wx-ctx"><Inline text={q.background_md} anchors={q.anchors} /></div> : null}
-      <div className="opts">
-        {q.options.map((o, i) => (
+      {options.length > 0 && <div className="opts">
+        {options.map((o, i) => (
           <div
             key={o.id} className={cx('opt', picks.includes(o.id) && 'on')} onClick={() => toggle(o.id)} data-i={i + 1}
-            aria-disabled={locked || undefined} style={locked ? { cursor: 'default' } : undefined}
+            aria-disabled={locked || busy || undefined} style={locked ? { cursor: 'default' } : undefined}
           >
             <span className="k">{o.key}</span>
             <div className="grow">
               <div className="t row g8"><span>{o.label}</span>{o.recommended ? <span className="chip blue sm">推荐</span> : null}</div>
               {o.consequence ? <div className="c">{o.consequence}</div> : null}
-              {o.custom && picks.includes(o.id) && locked ? <div className="c">{custom}</div> : null}
-              {o.custom && picks.includes(o.id) && !locked ? (
-                <div className="mt8" onClick={(e) => e.stopPropagation()}>
-                  <div className="inp area" style={{ minHeight: 60 }}><textarea style={{ height: 44 }} autoFocus placeholder={q.custom_placeholder || '说说你的方向…'} value={custom} onChange={(e) => setCustom(e.target.value)} /></div>
-                </div>
-              ) : null}
             </div>
           </div>
         ))}
-      </div>
+      </div>}
+      {(allowCustom || (locked && custom)) && (
+        <CustomAnswer title={q.title} hasOptions={options.length > 0} multi={q.multi}
+          value={custom} onChange={setCustom} locked={locked} disabled={busy} />
+      )}
       {opt?.preview?.length && !locked ? (
         <div className="wb-prev">
           <div className="lb"><Icon name="eye" size={14} />选 {opt.key} 会这样改</div>
@@ -119,8 +121,8 @@ export function DecisionCard({ q, active, answer = null, withdrawn = false, reas
       {view.mode === 'open' || view.mode === 'sent' ? (
         <div className="wx-dcf">
           <span className="sp" />
-          <Button size="sm" kind="ghost" disabled={locked} onClick={() => actions.later?.(q)}>稍后决定</Button>
-          <Button kind="primary" size="sm" title={`1–${q.options.length} 选择 · ↵ 确认`} disabled={!body || busy || locked} onClick={() => submit(body)}>
+          <Button size="sm" kind="ghost" disabled={busy || locked} onClick={() => actions.later?.(q)}>稍后决定</Button>
+          <Button kind="primary" size="sm" title={options.length ? `1–${options.length} 选择 · ↵ 确认` : undefined} disabled={!body || busy || locked} onClick={() => submit(body)}>
             {label}
           </Button>
         </div>

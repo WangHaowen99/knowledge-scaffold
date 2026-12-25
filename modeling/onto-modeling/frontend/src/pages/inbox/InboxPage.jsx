@@ -11,6 +11,7 @@ import {
   Button, Card, Chip, Empty, Ev, Icon, KV, Kbd, Menu, Modal, Note, Prog, cx, useOutside,
 } from '../../ui/index.jsx';
 import { Conf } from '../workbench/autobuild.jsx';
+import { CustomAnswer } from '../../components/CustomAnswer.jsx';
 import { savedText } from '../workbench/roundState.js';
 import { inlineTokens } from '../workbench/md.js';
 import * as M from './inboxModel.js';
@@ -41,27 +42,21 @@ function BgText({ text, anchors }) {
   });
 }
 
-function Opts({ options, sel, onPick, tagOf, text, setText, placeholder, multi = false }) {
+function Opts({ options, sel, onPick, tagOf, text, setText, multi = false, allowCustom, inputRef, title, busy, placeholder, maxLength }) {
   return (
     <div className="col" style={{ gap: 8, marginTop: 14 }}>
       {options.map((o, i) => (
-        <Fragment key={o.id}>
-          <label className={cx('opt', M.isPicked(sel, i) && 'on')}>
-            <input type={multi ? 'checkbox' : 'radio'} name="inbox-answer" checked={M.isPicked(sel, i)} onChange={() => onPick(i)} />
-            <span className="k">{i + 1}</span>
-            <div className="grow">
-              <div className="t row g4"><span>{o.custom ? `${o.label}（E）` : o.label}</span>{tagOf?.(o, i)}</div>
-              {o.consequence ? <div className="c">{o.consequence}</div> : null}
-            </div>
-          </label>
-          {o.custom && M.isPicked(sel, i) && text != null ? (
-            <div className="inp focus ib-custom">
-              <Icon name="edit" size={14} />
-              <input data-ib-edit="1" autoFocus value={text} placeholder={placeholder || '说说你的方向…'} onChange={(e) => setText(e.target.value)} />
-            </div>
-          ) : null}
-        </Fragment>
+        <label key={o.id} className={cx('opt', M.isPicked(sel, i) && 'on')}>
+          <input type={multi ? 'checkbox' : 'radio'} name="inbox-answer" checked={M.isPicked(sel, i)} disabled={busy} onChange={() => onPick(i)} />
+          <span className="k">{i + 1}</span>
+          <div className="grow">
+            <div className="t row g4"><span>{o.label}</span>{tagOf?.(o, i)}</div>
+            {o.consequence ? <div className="c">{o.consequence}</div> : null}
+          </div>
+        </label>
       ))}
+      {allowCustom && <CustomAnswer data-ib-edit="1" title={title} hasOptions={options.length > 0} multi={multi}
+        value={text} onChange={setText} inputRef={inputRef} disabled={busy} placeholder={placeholder} maxLength={maxLength} />}
     </div>
   );
 }
@@ -71,7 +66,9 @@ function DecisionBody({ q, ...p }) {
   return (
     <>
       {q.background_md ? <div className="sm muted mt12"><BgText text={q.background_md} anchors={q.anchors} /></div> : null}
-      <Opts options={q.options || []} {...p} multi={!!q.multi} placeholder={q.custom_placeholder} tagOf={(o) => (o.recommended ? <Chip tone="blue" sm>推荐</Chip> : null)} />
+      <Opts options={q.options || []} {...p} multi={!!q.multi} maxLength={q.custom_max_length}
+        placeholder={q.custom_placeholder}
+        tagOf={(o) => (o.recommended ? <Chip tone="blue" sm>推荐</Chip> : null)} />
     </>
   );
 }
@@ -157,7 +154,7 @@ function ReviewBody({ d, item, act, sub, busy, ...p }) {
   const adopted = M.adoptedIndex(d.options, d.chosen);
   const changed = p.text != null ? !!p.text.trim() : p.sel != null && p.sel !== adopted;
   const rejudge = () => {
-    if (!changed) { toast(M.pickHint(d.options, '先选一个别的选项'), 'info'); return; }
+    if (!changed) { toast(p.allowCustom ? '请选择其他选项或填写新的回答' : '请选择其他选项', 'info'); return; }
     const plan = M.confirmPlan({ kind: 'review', actions: ['rejudge'] }, d, p.sel, p.text);
     if (plan.error) toast(plan.error, 'alert');
     else act(plan.action, plan.body);
@@ -171,10 +168,10 @@ function ReviewBody({ d, item, act, sub, busy, ...p }) {
         </div>
         <div className="sm mt8">{d.reason_text}依据：{(d.anchors || []).map((a) => <Ev key={a.n} anchor={a.anchor} label={a.label || M.anchorLabel(a.anchor)} />)}</div>
       </div>
-      <Opts options={d.options || []} {...p} tagOf={(o, i) => (i === adopted ? <Chip tone="indigo" sm>自主构建采用</Chip> : null)} />
+      <Opts options={d.options || []} {...p} busy={busy} tagOf={(o, i) => (i === adopted ? <Chip tone="indigo" sm>自主构建采用</Chip> : null)} />
       <div className="row mt16 wrap" style={{ gap: 8 }}>
         <Button size="sm" kind="primary" icon="check" disabled={busy} onClick={() => act('accept')}>接受这个决定</Button>
-        <Button size="sm" icon="edit" disabled={busy} onClick={rejudge}>改判为选中的选项</Button>
+        <Button size="sm" icon="edit" disabled={busy} onClick={rejudge}>{p.text?.trim() ? '按填写的回答改判' : '改判为选中的选项'}</Button>
         <span className="sp" />
         <Button size="sm" kind="ghost" icon="eye" onClick={() => navigate(pagePath('versions', pid), { v: d.slice_version_label || '', run: d.run_id, slice: d.slice?.id })}>{sliceName(d.slice?.id, d.slice?.name) ? '查看这一段的改动' : '查看改动'}</Button>
         {!sub && item.actions?.includes('revert_slice') ? (
@@ -216,7 +213,7 @@ function SuspensionBody({ d, item, act, busy, ...p }) {
       <div className="card pad mt16" style={AMBER_CARD}>
         <KV w="84px" pairs={[['挂起时间', `${M.hhmm(d.at)}${item.run ? ` · 运行 #${item.run.run_no}` : ''}`], ['原因', d.reason], ['当时怎么处理', d.handled_as]]} />
       </div>
-      {d.options?.length ? <Opts options={d.options} {...p} /> : (
+      {d.options?.length || d.allow_custom ? <Opts options={d.options} {...p} busy={busy} /> : (
         <div className="row mt16 wrap" style={{ gap: 8 }}>
           {(d.actions || []).includes('upload_text') ? <Button size="sm" kind="primary" icon="upload" onClick={() => navigate(pagePath('resources', pid), d.material ? { path: d.material.path } : undefined)}>上传文本版</Button> : null}
           {(d.actions || []).includes('use_generic') ? <Button size="sm" disabled={busy} onClick={() => act('use_generic')}>先按通用要求</Button> : null}
@@ -499,6 +496,7 @@ export default function InboxPage({ route }) {
   const [sub, setSub] = useState(null);
   const [sel, setSel] = useState(null);
   const [text, setText] = useState(null);
+  const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [slices, setSlices] = useState(false);
   const subWant = useRef(null);
@@ -552,17 +550,18 @@ export default function InboxPage({ route }) {
     setDetailError(null);
     api.inboxItem(pid, cur).then((d) => {
       if (!alive) return;
+      const current = M.answerDetail(d, d.detail);
       // 换了一项才重置选择；同一项刷新（接受了一条变更点等）保留
       if (shownId.current !== `${pid}:${d.id}`) {
         shownId.current = `${pid}:${d.id}`;
         setText(null);
-        const s = subWant.current && d.detail?.group ? d.detail.entries.find((e) => e.id === subWant.current) || null : null;
+        const s = subWant.current && current?.group ? current.entries.find((e) => e.id === subWant.current) || null : null;
         subWant.current = null;
         setSub(s);
         if (s) setSel(M.adoptedIndex(s.options, s.chosen));
-        else setSel(d.kind === 'review' && !d.detail?.group ? M.adoptedIndex(M.optionsOf(d, d.detail), d.detail?.chosen) : null);
+        else setSel(d.kind === 'review' && !current?.group ? M.adoptedIndex(M.optionsOf(d, current), current?.chosen) : null);
       }
-      setDetail(d);
+      setDetail({ ...d, detail: current });
       setDetailKey(`${pid}:${cur}`);
     }).catch((e) => {
       if (!alive) return;
@@ -580,7 +579,8 @@ export default function InboxPage({ route }) {
   const currentDetailError = detailError?.key === `${pid}:${cur}` ? detailError.text : '';
   const curItem = items.find((x) => x.id === cur);
   const opts = view ? M.optionsOf(sub ? { kind: 'review' } : view.item, view.detail) : [];
-  const keys = M.keyHints(opts);
+  const allowCustom = !!view?.detail?.allow_custom;
+  const keys = M.keyHints(opts, allowCustom);
 
   const goNext = (next) => setCur(M.afterResolve(items, cur, next));
   const act = async (action, body = {}, { silent } = {}) => {
@@ -650,14 +650,16 @@ export default function InboxPage({ route }) {
   };
 
   const pick = (i) => {
-    const o = opts[i];
-    if (!o) return;
+    if (busy || !opts[i]) return;
     setSel((previous) => M.toggleOption(previous, i, opts, !sub && view?.item.kind === 'decision' && !!view?.detail.multi));
-    if (o.custom) setText((t) => t ?? '');
-    else if (!view?.detail.multi) setText(null);
+    if (!view?.detail.multi) setText(null);
+  };
+  const writeAnswer = (value) => {
+    if (!view?.detail.multi) setSel(null);
+    setText(value);
   };
   const confirm = () => {
-    if (!view) return;
+    if (!view || busy || currentDetailError) return;
     const plan = M.confirmPlan(sub ? { kind: 'review', actions: ['accept', 'rejudge'] } : view.item, view.detail, sel, text);
     if (plan.error) { toast(plan.error, 'alert'); return; }
     act(plan.action, plan.body);
@@ -676,14 +678,12 @@ export default function InboxPage({ route }) {
     if (a.type === 'move') setCur(M.stepId(items, cur, a.dir));
     else if (a.type === 'pick') pick(a.index);
     else if (a.type === 'rewrite') {
-      // 没有自定义回答的事项（如人工节点的决策卡，后端只收选项）不进改写
-      const i = opts.findIndex((o) => o.custom);
-      if (i < 0) return;
-      pick(i);
-      toast('改写：在选项里写下你的方向', 'edit');
+      if (!allowCustom) return;
+      inputRef.current?.focus();
     } else if (a.type === 'confirm') confirm();
     else if (a.type === 'cancel') {
-      if (text != null) { setText(null); if (opts[sel]?.custom) setSel(null); }
+      if (t === inputRef.current) { t.blur(); }
+      else if (text != null) setText(null);
       else if (sub) setSub(null);
     } else return;
     e.preventDefault();
@@ -740,7 +740,9 @@ export default function InboxPage({ route }) {
               {view ? (
                 <Detail
                   key={`${cur}:${sub?.id || ''}`}
-                  view={view} sub={sub} sel={sel} onPick={pick} text={text} setText={setText} act={act} batch={batch} busy={busy || !!currentDetailError}
+                  view={view} sub={sub} sel={sel} onPick={pick} text={text} setText={writeAnswer} inputRef={inputRef}
+                  allowCustom={allowCustom} title={view.detail?.question || view.item.title}
+                  act={act} batch={batch} busy={busy || !!currentDetailError}
                   staleCount={counts?.by_filter?.stale || 0}
                   openSub={(l) => { setSub(l); setText(null); setSel(M.adoptedIndex(l.options, l.chosen)); }}
                   closeSub={() => { setSub(null); setSel(null); setText(null); }}
@@ -749,7 +751,10 @@ export default function InboxPage({ route }) {
                 : curItem && !currentDetailError ? <div className="sm muted">正在读取…</div> : null}
             </div>
             <div className="g2-cft">
-              {keys ? <span className="xs muted row g4"><Kbd>1</Kbd>–<Kbd>4</Kbd> 选择{keys.rewrite ? <>　<Kbd>E</Kbd> 改写</> : null}</span> : null}
+              {keys && <span className="xs muted row g4">
+                {opts.length > 0 && <><Kbd>1</Kbd>{opts.length > 1 && <>–<Kbd>{Math.min(opts.length, 4)}</Kbd></>} 选择</>}
+                {keys.rewrite && <><Kbd>E</Kbd> 自己填写</>}
+              </span>}
               <span className="sp" />
               <Button size="sm" kind="ghost" disabled={!view} onClick={later} title="J">稍后再说</Button>
               <Button size="sm" kind="primary" icon="check" disabled={!view || busy || !!currentDetailError} onClick={confirm} title="↵">{M.confirmLabel(sub ? { kind: 'review' } : view?.item, view?.detail)}</Button>

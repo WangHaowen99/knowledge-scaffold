@@ -5,7 +5,7 @@ import { humanNodeItem, mainItems, runItems } from '../src/api/mock/inbox-data.j
 import { register as registerInbox } from '../src/api/mock/routes-inbox.js';
 import { createRunStore } from '../src/api/mock/run3.js';
 import {
-  FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, changePointText, confirmLabel, confirmPlan, conflictPlan, impactName, keyAction, keyHints,
+  FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, answerDetail, changePointText, confirmLabel, confirmPlan, conflictPlan, impactName, keyAction, keyHints,
   kindStyle, pickHint, sortItems, stalePageAction, stepId, summarySub, todayRows, toggleOption,
 } from '../src/pages/inbox/inboxModel.js';
 
@@ -98,11 +98,20 @@ test('键盘：J/K、1–4、E、↵、Esc；输入框里只认 ↵ 和 Esc', ()
 test('确认并下一条：按类型发对应的动作，没选时提示', () => {
   const q = { options: [{ id: 'A', label: 'a' }, { id: 'B', label: 'b' }, { id: 'D', label: '其他', custom: true }] };
   assert.deepEqual(confirmPlan({ kind: 'decision' }, q, 1, null), { action: 'answer', body: { option_id: 'B' } });
+  const decision = { kind: 'decision' };
+  const direct = answerDetail(decision, { ...q, multi: true });
+  assert.equal(direct.options.length, 2);
+  assert.deepEqual(confirmPlan(decision, direct, [0], '合成补充').body, { option_ids: ['A'], custom_text: '合成补充' });
+  assert.deepEqual(confirmPlan({ kind: 'suspension' }, { options: [], allow_custom: true }, null, '合成回答'),
+    { action: 'answer', body: { custom_text: '合成回答' } });
   assert.deepEqual(confirmPlan({ kind: 'decision' }, q, 2, '  按门店取严 '), { action: 'answer', body: { custom_text: '按门店取严' } });
   assert.match(confirmPlan({ kind: 'decision' }, q, null, null).error, /先选一个选项/);
   assert.match(confirmPlan({ kind: 'decision' }, q, 2, '').error, /先写下你的方向/);
   const led = { chosen: '包含', options: [{ id: 'A', label: '不包含' }, { id: 'B', label: '包含冷链温度记录', recommended: true }] };
   assert.equal(adoptedIndex(led.options, led.chosen), 1);
+  const review = { kind: 'review', source: 'autobuild' };
+  assert.deepEqual(confirmPlan(review, answerDetail(review, led), null, '合成改判'),
+    { action: 'rejudge', body: { custom_text: '合成改判' } });
   assert.deepEqual(confirmPlan({ kind: 'review' }, led, 1, null), { action: 'accept', body: {} });
   assert.deepEqual(confirmPlan({ kind: 'review' }, led, 0, null), { action: 'rejudge', body: { option_id: 'A' } });
   assert.deepEqual(confirmPlan({ kind: 'review' }, { group: 'high_confidence', entries: [] }, null, null), { action: 'accept', body: {} });

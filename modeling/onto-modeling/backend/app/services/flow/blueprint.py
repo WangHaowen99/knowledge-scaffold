@@ -276,15 +276,22 @@ def _adopt_goal(manager, project_id: str, module, before: dict, after: dict) -> 
 
 
 def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: str, loaded=None) -> dict:
-    """待处理里回答蓝图的待答问题（IN-03 answer）：等同 BP-02 只带 answers。"""
+    """待处理中的明确命名答复与蓝图同步保存，普通对话和自动改判不推断叫法。"""
+    from_inbox = loaded is None
     loaded = loaded or read(manager, project_id)
     if loaded is None:
         raise WorkspaceError("还没有建模蓝图", 404, "blueprint_not_found")
     module = script(loaded["root"])
     payload = {"question_id": question_id, **{key: reply.get(key) for key in ("option_id", "custom_text")
                                                if reply.get(key)}}
+    edit = {"mode": "draft", "answers": [payload]}
+    if from_inbox and payload.get("custom_text") and not payload.get("option_id"):
+        questions = module.view(loaded["doc"])["questions"]
+        term_id = next((q.get("term_id") for q in questions if q["id"] == question_id), None)
+        if term_id:
+            edit["term_choices"] = [{"term_id": term_id, "chosen": payload["custom_text"]}]
     try:
-        doc = module.apply_edit(loaded["doc"], {"mode": "draft", "answers": [payload]})
+        doc = module.apply_edit(loaded["doc"], edit)
     except module.BlueprintError as exc:
         raise _invalid(exc) from exc
     _write(manager, project_id, loaded, doc, actor=actor, summary="回答建模蓝图的问题")
