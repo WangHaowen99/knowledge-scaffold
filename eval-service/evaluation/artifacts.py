@@ -214,6 +214,18 @@ def nested_quote(text):
     return '\n'.join(f'  > {line}' if line else '  >' for line in (str(text).splitlines() or ['（无）']))
 
 
+def model_details(run):
+    model = run.get('model') or {}
+    if not model.get('id'):
+        return []
+    params = model.get('parameters')
+    details = [f"> 问答模型：{model['id']} · 配置修订：{model.get('revision') or '未记录'}"]
+    if not params:
+        return details + ['> 推理参数：未记录']
+    entries = [f"{key}={value if value is not None else 'N/A'}" for key, value in params.items()]
+    return details + ['> 推理参数：' + ' · '.join(entries)]
+
+
 def render_report(run, stem, now):
     summary = summarize(run)
     base = run.get('base_ref') or {}
@@ -225,6 +237,7 @@ def render_report(run, stem, now):
     if version:
         lines.append(f'> 知识包版本：{version}' + (f"；实际运行评测快照 {ran['version']}（mapping 由评测数据源生成）"
                                                 if ran.get('version') and ran['version'] != version else ''))
+    lines.extend(model_details(run))
     if run.get('data_source_name'):
         lines.append(f"> 数据源：{run['data_source_name']}")
     if run.get('eval_set_name'):
