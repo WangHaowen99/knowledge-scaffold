@@ -29,6 +29,7 @@ OPERATION_DIRS = ("operation", "logic")  # logic 为旧目录兼容（ADR-0004�
 _HEADING_RE = re.compile(r"^#{1,3}\s+(.+)")
 _CALLEE_LINE_RE = re.compile(r"^\s*[-•]?\s*调用\s*operation\b", re.IGNORECASE)
 _CALLER_LINE_RE = re.compile(r"^\s*[-•]?\s*被\s*operation\s*调用\b", re.IGNORECASE)
+_NO_CALLER_RE = re.compile(r"^\s*[>＞:：]\s*(?:无|—|-)(?:$|[\s（(，,。；;])")
 _STANDALONE_LINE_RE = re.compile(r"^\s*[-•]?\s*可单独调用\s*[>＞:：]\s*(.*)$")
 _CALL_SITE_LINK_RE = re.compile(r"调用\[\[([^\]]+)\]\]逻辑文档")
 _CALL_SITE_QUOTED_RE = re.compile(r'调用\s*"([^"]+)"\s*逻辑文档')
@@ -114,7 +115,10 @@ def sub_operation_call_sites(logic_text: str) -> list[str]:
 
 
 def parse_relation(markdown: str) -> OperationRelation:
-    doc_sections = sections(markdown)
+    return _relation_from_sections(sections(markdown))
+
+
+def _relation_from_sections(doc_sections: dict[str, str]) -> OperationRelation:
     relation_section = doc_sections.get(RELATION_SECTION, "")
     callers: list[str] = []
     callees: list[str] = []
@@ -192,6 +196,44 @@ def parent_map(relations: dict[str, OperationRelation]) -> dict[str, set[str]]:
             if caller != key:
                 parents.setdefault(key, set()).add(caller)
     return parents
+
+
+def _declares_no_caller(relation_section: str) -> bool:
+    if relation_section.strip() == "无":
+        return True
+    for line in relation_section.splitlines():
+        match = _CALLER_LINE_RE.match(line)
+        if match and _NO_CALLER_RE.match(line[match.end():]):
+            return True
+    return False
+
+
+def entry_operations(operations: dict[str, dict[str, str]]) -> set[str]:
+    """从全量操作章节识别业务入口。缺少调用关系的孤立文档不能直接推定为入口。"""
+    relations = {key: _relation_from_sections(doc) for key, doc in operations.items()}
+    parents = parent_map(relations)
+    called = {mm.resolve(name, operations) or name for name in parents}
+    callers = {mm.resolve(name, operations) or name for names in parents.values() for name in names}
+    entries = set()
+    for key, relation in relations.items():
+        if key in called:
+            if standalone_flag(relation):
+                entries.add(key)
+        elif key in callers or _declares_no_caller(operations[key].get(RELATION_SECTION, "")):
+            entries.add(key)
+    return entries
+
+
+def output_objects(doc_sections: dict[str, str], object_names: set[str]) -> set[str]:
+    """「输出」章节和「输出数据的对象」行都声明输出，输入、支撑和逻辑中的引用不算。"""
+    associated = "\n".join(line for line in doc_sections.get("与object的关联", "").splitlines()
+                           if line.lstrip("-*• \t").startswith("输出数据的对象"))
+    targets: set[str] = set()
+    for link in mm.parse_links(doc_sections.get("输出", "") + "\n" + associated):
+        target = mm.resolve(link, object_names)
+        if target:
+            targets.add(target)
+    return targets
 
 
 def ancestors(key: str, parents: dict[str, set[str]]) -> list[str]:

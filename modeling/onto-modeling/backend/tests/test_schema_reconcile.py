@@ -416,16 +416,23 @@ def test_generate_drops_trailing_table_suffix_from_comment(toolkit, tmp_path):
 
 
 def test_intermediate_object_listed_as_output_data_object(toolkit, tmp_path):
-    """「与object的关联」里的「输出数据的对象」和「输出」章节同义。"""
+    """同一份无表结果只在子操作输出时是中间态，主操作也声明输出后是最终结果。"""
     root = workspace(tmp_path, "free")
     set_mode(root, "free", True)
     write_object(root, "补货建议", "无", [ROW.format("sku", "是", "无")])
-    (root / "ontology" / "operation").mkdir(parents=True)
-    (root / "ontology" / "operation" / "补货.md").write_text(
-        "# 业务描述\n合成。\n\n# 与object的关联\n- 输入数据的对象：无\n- 输出数据的对象：[[补货建议]]\n\n"
+    folder = root / "ontology" / "operation"
+    folder.mkdir(parents=True)
+    main = ("# 与operation的关联\n- 被operation调用 > 无（用户发起）\n- 调用operation > [[补货]]\n"
+            "# 逻辑描述\n调用[[补货]]逻辑文档。\n")
+    (folder / "汇总.md").write_text(main, encoding="utf-8")
+    (folder / "补货.md").write_text(
+        "# 业务描述\n合成。\n# 与operation的关联\n- 被operation调用 > [[汇总]]\n"
+        "# 与object的关联\n- 输入数据的对象：无\n- 输出数据的对象：[[补货建议]]\n\n"
         "# 输入\n无\n\n# 输出\n无\n\n# 逻辑描述\n1. 合成。\n", encoding="utf-8")
     intermediate = by_category(checker_issues(toolkit, root), "中间态对象")
     assert [issue["file"] for issue in intermediate] == ["object/补货建议.md"]
+    (folder / "汇总.md").write_text(main + "# 与object的关联\n- 输出数据的对象：[[补货建议]]\n", encoding="utf-8")
+    assert not by_category(checker_issues(toolkit, root, target_files=["补货"]), "中间态对象")
 
 
 def test_aggregate_formula_on_derived_attribute_suggests_metric(toolkit, tmp_path):

@@ -54,6 +54,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.append(str(Path(__file__).resolve().parent))
 import field_semantics  # noqa: E402
 import onto_metamodel as mm  # noqa: E402
+import operation_relations  # noqa: E402
 import table_profile  # noqa: E402
 
 MODE_ENV = "ONTO_SCHEMA_MODE"
@@ -563,8 +564,8 @@ def schema_correspondence(root: Path, tables: dict | None = None, missing_text: 
             stated = "写的是「无」" if info["none"] else (f"写的「{info['declared'][:40]}」对不上任何表"
                                                      if info["declared"] else "没有写表名")
             problems.append({"kind": "object_unbound", "file": file, "table": "", "object": stem, "items": [],
-                             "message": f"「# 数据来源」{stated}：每个对象对应一张表；操作算出来的结果写进操作的「输出」，"
-                                        "不建对象"})
+                             "message": f"「# 数据来源」{stated}：数据表模式要求每个对象对应一张表，"
+                                        "无表的业务结果可写在操作的「输出」里"})
             continue
         table = info["table"]
         stored = {attr["english"].lower() for attr in info["attributes"] if attr["english"] and not attr["tagged"]}
@@ -901,24 +902,11 @@ def resolve_bindings(objects: dict, tables: list[dict]) -> dict[str, dict]:
     return resolved
 
 
-def _operation_outputs(root: Path, stems) -> set[str]:
-    """出现在操作「输出」（或「与object的关联」里「输出数据的对象」一行）里的对象（同检查器的中间态对象判定）。"""
-    produced = set()
-    for folder in ("operation", "logic"):
-        base = Path(root) / "ontology" / folder
-        for path in sorted(base.rglob("*.md")) if base.is_dir() else []:
-            if path.name.lower() == "index.md" or not path.is_file():
-                continue
-            try:
-                sections = dict(mm.split_sections(path.read_text(encoding="utf-8")))
-            except (OSError, UnicodeDecodeError):
-                continue
-            associated = "\n".join(line for line in sections.get("与object的关联", "").splitlines()
-                                   if line.strip().lstrip("-* ").startswith("输出数据的对象"))
-            for link in mm.parse_links(sections.get("输出", "") + "\n" + associated):
-                target = mm.resolve(link, stems)
-                if target:
-                    produced.add(target)
+def _operation_outputs(root: Path, stems: set[str]) -> set[str]:
+    """操作产出的对象不缺输入表。最终输出可以无表，内部临时结果由规则检查器处理。"""
+    produced: set[str] = set()
+    for text in operation_relations.load_operation_documents(Path(root) / "ontology").values():
+        produced.update(operation_relations.output_objects(operation_relations.sections(text), stems))
     return produced
 
 
@@ -1147,7 +1135,6 @@ def _classify(root: Path) -> tuple[dict, list[dict]]:
             if table:
                 owners.setdefault(table, []).append(stem)
                 items += _bound_object(stem, info, by_name[table], resolved[stem], tables, state)
-        # 出现在操作「输出」里的无表对象是中间态对象，由检查器报，不在这里
         unbound = [stem for stem in objects if not resolved[stem]["table"] and stem not in produced]
         for table in tables:
             items += _table_items(table, owners.get(table["name"], []), objects, unbound, state)
