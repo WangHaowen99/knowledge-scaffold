@@ -791,7 +791,13 @@ audio.file-media { background: transparent; }
 .filter-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); }
 .select.filter-select { width: auto; height: 32px; padding: 0 28px 0 12px; border-radius: var(--radius-full, 9999px); }
 .list-empty { padding: 18px 4px; font-size: var(--font-size-sm); }
-.list-more { margin-top: 10px; font-size: var(--font-size-sm); }
+.files-pager {
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 0; font-size: var(--font-size-sm); font-variant-numeric: tabular-nums;
+  background: var(--color-surface-card);
+}
+.files > .files-pager { position: sticky; top: 0; z-index: 1; justify-content: flex-end; }
+.file-list > .files-pager { flex-shrink: 0; gap: 6px; font-size: var(--font-size-xs); }
 .crumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 15px; color: var(--color-text-secondary); }
 .crumbs button { border: 0; background: none; padding: 2px 4px; border-radius: var(--radius-sm); cursor: pointer; color: inherit; }
 .crumbs button:hover { background: var(--color-surface-hover); color: var(--color-text-primary); }

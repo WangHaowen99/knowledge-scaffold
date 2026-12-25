@@ -46,6 +46,7 @@ class Desktop:
         self.errors = []
         self.kb = dict(KB)
         self.doc = dict(DOC)
+        self.files = None
         self.roles = [role("view", ["read"], 2), role("add", ["upload"]),
                       role("download", ["read", "download"]), role("other", ["read"])]
         self.policy = {"enabled": True, "subjects": ["user", "group", "all"],
@@ -74,6 +75,15 @@ class Desktop:
 
     def call(self, method, params):
         self.calls.append((method, params))
+        if self.files is not None:
+            if method == "docs.list":
+                matches = [doc for doc in self.files if (params.get("q") or "") in doc["title"]]
+                offset = params.get("offset", 0)
+                return {"result": {"items": matches[offset:offset + params["limit"]], "total": len(matches)}}
+            if method == "docs.get":
+                return {"result": next(doc for doc in self.files if doc["id"] == params["doc_id"])}
+            if method == "docs.delete":
+                self.files = [doc for doc in self.files if doc["id"] != params["doc_id"]]
         if method == "shares.change":
             if self.conflict:
                 self.conflict = False
@@ -234,6 +244,41 @@ class Desktop:
         check.assertEqual({name for name, _ in self.calls}, {"backends.list", "kbs.list", "kbs.get", "kbs.update"})
         logger.info("PASS config-only rename, no delete or document requests")
 
+    def pagination(self):
+        self.files = [{**DOC, "id": f"dap_doc_{index}", "title": f"{'匹配' if index < 201 else '其他'}-{index}",
+                       "can_download": False} for index in range(500)]
+        self.open(["read", "delete"])
+        pager = self.page.get_by_role("navigation", name="文件分页")
+        titles = self.page.locator(".files-table .doc-title")
+        seen = []
+        for start, end in [(1, 200), (201, 400), (401, 500)]:
+            if start > 1:
+                self.button("下一页").click()
+            expect(pager).to_contain_text(f"{start}–{end} / 共 500 个")
+            seen.extend(titles.all_text_contents())
+        check.assertEqual(seen, [doc["title"] for doc in self.files])
+        expect(self.button("下一页")).to_be_disabled()
+        titles.last.click()
+        expect(self.page.locator(".doc-card-head")).to_contain_text("其他-499")
+        self.button("上一页").click()
+        expect(self.page.locator(".file-item-name").first).to_have_text("匹配-200")
+        self.page.locator(".doc-card-tools").get_by_title("关闭").click()
+        expect(titles.first).to_have_text("匹配-200")
+        self.page.get_by_placeholder("按标题筛选").fill("匹配")
+        expect(pager).to_contain_text("1–200 / 共 201 个")
+        self.button("下一页").click()
+        expect(pager).to_contain_text("201–201 / 共 201 个")
+        titles.first.hover()
+        self.page.get_by_title("删除", exact=True).click()
+        self.page.get_by_role("dialog").get_by_role("button", name="删除", exact=True).click()
+        expect(titles).to_have_count(200)
+        expect(pager).to_have_count(0)
+        self.button("清除筛选").click()
+        expect(pager).to_contain_text("1–200 / 共 499 个")
+        expect(self.button("上一页")).to_be_disabled()
+        self.files = None
+        logger.info("PASS document pagination, detail sidebar, filter reset and last-page deletion")
+
     def documents(self):
         self.doc.update(can_download=False)
         self.open(["read", "update"])
@@ -296,5 +341,6 @@ if __name__ == "__main__":
         desktop.sharing()
         desktop.snapshots()
         desktop.limited_access()
+        desktop.pagination()
         desktop.documents()
         check.assertEqual(desktop.errors, [])
