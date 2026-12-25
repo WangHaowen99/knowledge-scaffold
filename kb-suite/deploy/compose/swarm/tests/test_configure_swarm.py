@@ -30,3 +30,24 @@ def test_the_allowlist_replaces_what_init_wrote(tmp_path, monkeypatch):
     module.set_dotenv({"JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS": module.ws_origin_hosts("kb.example.com")})
     lines = dotenv.read_text(encoding="utf-8").splitlines()
     assert lines == ["API_KEY=x", 'JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS="127.0.0.1,localhost,none,kb.example.com"']
+
+
+def test_memory_warning_does_not_change_the_container_limit(tmp_path, caplog):
+    module = load()
+    module.warn_memory_limit(tmp_path)
+    limit = tmp_path / "memory.max"
+    for value in ("max", "invalid", str(2048 * 1024**2)):
+        limit.write_text(value)
+        module.warn_memory_limit(tmp_path)
+    assert not caplog.records
+    low = str(960 * 1024**2)
+    limit.write_text(low)
+    module.warn_memory_limit(tmp_path)
+    assert "960 MiB" in caplog.text and limit.read_text() == low
+
+
+def test_soft_limit_can_stall_history_even_when_hard_limit_is_high(tmp_path, caplog):
+    (tmp_path / "memory.max").write_text("max")
+    (tmp_path / "memory.high").write_text(str(960 * 1024**2))
+    load().warn_memory_limit(tmp_path)
+    assert "memory.high is 960 MiB" in caplog.text

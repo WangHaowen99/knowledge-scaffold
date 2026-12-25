@@ -18,10 +18,10 @@ index 22b4f91..4d17a20 100644
      groupId: selected.group_id,
 diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts
 new file mode 100644
-index 0000000..fd19afe
+index 0000000..13e43bd
 --- /dev/null
 +++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,23 @@
 +import { managerAuthenticatedFetch } from '../auth/manager/authSession';
 +import type { EnterpriseAgentContext } from '../services/enterpriseContext';
 +
@@ -43,4 +43,5 @@ index 0000000..fd19afe
 +      body: JSON.stringify({ method, params }),
 +      signal,
 +    });
++  window.dispatchEvent(new Event('workswarm:knowledge-rpc-ready'));
 +}
