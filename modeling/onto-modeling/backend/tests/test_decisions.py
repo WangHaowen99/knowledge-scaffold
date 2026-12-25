@@ -129,9 +129,53 @@ def test_same_target_is_not_asked_twice(root):
     assert module.record_answer(root, "q1", label="建成指标（推荐）", by="user")
     decided, _ = module.register(root, {"questions": [question()]})
     assert decided[0] == ("decided", "决定 1", "建成指标")
-    # 不同类型是另一件事
-    other, _ = module.register(root, {"questions": [question(category="含义")]})
+    # 只有分类不同，题目、落点、依据和选项均相同，沿用原回答。
+    repeated, _ = module.register(root, {"questions": [question(category="含义")]})
+    assert repeated[0] == ("decided", "决定 1", "建成指标")
+    other, _ = module.register(root, {"questions": [question(category="含义", title="合成指标按哪个范围统计？")]})
     assert other[0][:2] == ("ok", "决定 2")
+    revised, _ = module.register(root, {"questions": [question(background="合成依据变化")]})
+    assert revised[0][:2] == ("ok", "决定 3")
+    assert not module.record_chat_reply(root, "我选留作属性")  # 同名选项同时命中两道题
+    assert not module.record_chat_reply(root, "已答，请关闭")
+
+
+@pytest.mark.parametrize("text", [
+    "决定 1：这两个选项有什么区别？",
+    "决定1: 请解释一下这两个选项",
+    "决定 1：先不要选，等我核实",
+    "决定 1：我选建成指标，可以吗？",
+    "决定 1：已答，请关闭",
+    "决定 1：合成自由答复",
+])
+def test_ticket_alone_does_not_turn_chat_into_an_answer(root, text):
+    module = dec()
+    module.register(root, {"questions": [question()]})
+    before = bp().load(root)
+    assert not module.record_chat_reply(root, text)
+    assert bp().load(root) == before
+
+
+def test_numbered_choice_only_answers_the_matching_open_question(root):
+    module = dec()
+    module.register(root, {"questions": [question(), question(background="合成依据变化")]})
+    assert not module.record_chat_reply(root, "我选建成指标")
+    assert module.record_chat_reply(root, "决定 2：建成指标。")
+    assert not module.record_chat_reply(root, "决定 2：留作属性")
+    first, second = bp().load(root)["questions"]
+    assert not first.get("answer")
+    assert second["answer"]["option_id"] == "A" and second["answer"]["by"] == "user"
+
+
+def test_verified_custom_reply_still_requires_a_real_answer(root):
+    module = dec()
+    module.register(root, {"questions": [question()]})
+    item = {"question_id": "q1", "title": question()["title"]}
+    with pytest.raises(module.DecisionError):
+        module.reply(root, {"answers": [{**item, "custom_text": "这两个选项有什么区别？"}]})
+    assert not bp().load(root)["questions"][0].get("answer")
+    module.reply(root, {"answers": [{**item, "custom_text": "合成答复，按月汇总"}]})
+    assert bp().load(root)["questions"][0]["answer"]["custom_text"] == "合成答复，按月汇总"
 
 
 def test_answers_assumptions_and_applied(root):
@@ -139,8 +183,12 @@ def test_answers_assumptions_and_applied(root):
     module.register(root, {"questions": [question()]})
     # 用户写了自己的说法
     assert module.record_answer(root, "q1", custom_text="按月汇总，放到指标里", by="user")
+    with pytest.raises(module.DecisionError):
+        item = {"question_id": "q1", "title": question()["title"], "custom_text": "合成答复"}
+        module.reply(root, {"answers": [item]})
     assert not module.record_answer(root, "q1", label="留作属性")  # 答过的不覆盖
-    assumed, failed = module.register(root, {"questions": [question(category="含义")]}, assume=True)
+    draft = {"questions": [question(category="含义", title="合成指标如何统计？")]}
+    assumed, failed = module.register(root, draft, assume=True)
     assert not failed and assumed[0] == ("ok", "决定 2", "建成指标")
     doc = bp().load(root)
     assert doc["questions"][1]["assumption"] is True and doc["questions"][1]["answer"]["by"] == "auto"

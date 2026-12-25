@@ -21,6 +21,7 @@
     assume <草稿.json>     不问，按推荐项记成假设
     applied <决定N>…       这几个决定已经落到文档里
     decisions [--unapplied]  列出已答的决定（--unapplied 只列还没落实的）
+    reply <草稿.json>      核对原题后写入用户明确给出的答复
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ LINE_MAX = 30  # 注入给助手的已定决定最多几条
 RECOMMENDED_TAG = '（推荐）'
 CONSERVATIVE_TAG = '（保守）'
 LOCK_REL = Path('.ontology-state') / 'blueprint.lock'
+CHAT_CHOICE_ONLY = True  # 宿主据此区分会把编号后的任意文字当成答复的旧脚本
 _TICKET_RE = re.compile(r'决定\s*(\d{1,4})')
 _TAG_RE = re.compile(r'\s*[（(](?:推荐|保守)[)）]\s*$')
 
@@ -285,15 +287,22 @@ def normalize(root: Path, item) -> tuple[dict | None, str]:
     return question, ''
 
 
-def _key(question: dict) -> tuple:
-    target = question.get('target') or {}
-    return (target.get('kind'), target.get('name'), target.get('attribute') or '', question.get('category'))
-
-
 def find_same(doc: dict, question: dict) -> dict | None:
-    """同一落点、同一类型登记过的问题。"""
-    key = _key(question)
-    return next((item for item in doc.get('questions') or [] if item.get('target') and _key(item) == key), None)
+    """同一落点和依据下，优先匹配原题。分类变化不重复问，选项含义变化不能复用。"""
+    key = blueprint.decision_key(question)
+    matches = []
+    for item in doc.get('questions') or []:
+        if item.get('target') and not item.get('same_as') and blueprint.decision_key(item) == key:
+            matches.append(item)
+    exact = [item for item in matches if item.get('title') == question.get('title')]
+    if exact:
+        answers = {answer_text(item) for item in exact if item.get('answer')}
+        if len(answers) > 1:
+            raise DecisionError('同一问题已有不同答复，请先在建模蓝图中核对')
+        return next((item for item in exact if item.get('answer')), exact[0])
+    # 同一条目只改了问法时沿用登记，未指定对象的范围题必须题目一致。
+    same = [item for item in matches if item.get('category') == question.get('category')]
+    return same[0] if key[1] and len(same) == 1 else None
 
 
 def card(question: dict) -> dict:
@@ -371,6 +380,10 @@ def register(root: Path, draft: dict, *, assume: bool = False) -> tuple[list, bo
                 question['origin'] = origin
                 doc.setdefault('questions', []).append(question)
                 same = question
+                blueprint.sync_terms(doc)
+                if same.get('answer'):
+                    results.append(('decided', ticket(same['id']), answer_text(same)))
+                    continue
             if assume:
                 same['answer'] = {'option_id': same['recommended'], 'by': 'auto', 'at': _now()}
                 same['assumption'] = True
@@ -385,12 +398,15 @@ def register(root: Path, draft: dict, *, assume: bool = False) -> tuple[list, bo
 
 def record_answer(root: Path, question_id: str, *, label: str = '', custom_text: str = '', by: str = 'user') -> bool:
     """写回一题的回答（平台在用户答卡、自主构建代答后调）：label 对上选项记选项，否则记成用户的说法。
-    问题不在、已经答过、什么都没给时不写，返回 False。"""
+    不覆盖已有人工回答。用户复核、改判可以替换自动假设。"""
     label, custom_text = plain_label(label), str(custom_text or '').strip()[:500]
 
     def change(doc: dict) -> bool:
         question = next((item for item in doc.get('questions') or [] if item.get('id') == question_id), None)
-        if question is None or question.get('answer'):
+        if question is None or question.get('kind') == blueprint.GOAL_KIND:
+            return False
+        previous = question.get('answer')
+        if previous and not (previous.get('by') == 'auto' and by == 'user'):
             return False
         option = next((item for item in question.get('options') or [] if item.get('label') == label), None)
         if option is not None:
@@ -399,10 +415,114 @@ def record_answer(root: Path, question_id: str, *, label: str = '', custom_text:
             answer = {'custom_text': custom_text or label}
         else:
             return False
+        if previous and answer_text(question) != (label or custom_text):
+            question['applied'] = False
+        question.pop('assumption', None)
         question['answer'] = {**answer, 'by': by if by in ('user', 'auto') else 'user', 'at': _now()}
+        blueprint.sync_terms(doc, question_ids={question_id})
         return True
 
     return bool(update(root, change))
+
+
+def chat_edit(doc: dict, text: str) -> dict | None:
+    """编号只用于定位问题。聊天自动写回须唯一匹配未答项的选项或候选叫法。"""
+    text = text.strip()
+    if not text or len(text) > 520 or '\n' in text:
+        return None
+    if text.endswith(('?', '？')):
+        return None
+    naming = re.fullmatch(r'(?:统一叫|统一称为|统一用|统一命名为)[：: ]*(.+?)。?', text)
+    if naming:
+        chosen = naming[1].strip(' 「」“”')
+        terms = (doc.get('terms') or {}).get('ambiguous') or []
+        matches = [t for t in terms if chosen in t['variants']]
+        if len(matches) == 1 and not matches[0].get('chosen'):
+            return {'mode': 'draft', 'term_choices': [{'term_id': matches[0]['id'], 'chosen': chosen}]}
+        return None
+    explicit = re.fullmatch(r'决定\s*([1-9]\d*)\s*[:：]\s*(.+?)。?', text)
+    selection = re.fullmatch(r'(?:我选择|我选|选择|选)\s*(.+?)。?', text)
+    if not explicit and not selection:
+        return None
+    reply = (explicit[2] if explicit else selection[1]).strip()
+    if not reply or len(reply) > 500 or reply in ('关闭', '请关闭', '已回答', '已处理', '继续'):
+        return None
+    matches = []
+    for question in doc.get('questions') or []:
+        if explicit and question['id'] != 'q' + explicit[1]:
+            continue
+        options = [o for o in question.get('options') or [] if o['label'] == reply]
+        if question.get('kind') == blueprint.GOAL_KIND or question.get('answer'):
+            if options:
+                return None
+            continue
+        if len(options) > 1:
+            return None
+        if options:
+            matches.append({'question_id': question['id'], 'option_id': options[0]['id']})
+    return {'mode': 'draft', 'answers': matches} if len(matches) == 1 else None
+
+
+def record_chat_reply(root: Path, text: str) -> bool:
+    def change(doc: dict) -> bool:
+        edit = chat_edit(doc, text)
+        if edit is None:
+            return False
+        doc.update(blueprint.apply_edit(doc, edit))
+        return True
+
+    return bool(update(root, change))
+
+
+def reply_hint(doc: dict | None) -> str:
+    """提供未答问题的编号与叫法，普通说明不自动当成用户决定。"""
+    pending = [q for q in (doc or {}).get('questions') or [] if not q.get('answer') and q.get('kind') != 'goal']
+    terms = [t for t in ((doc or {}).get('terms') or {}).get('ambiguous') or [] if not t.get('chosen')]
+    if not pending and not terms:
+        return ''
+    lines = ['蓝图中尚未解决的事项（不要重复提问）。仅当用户本次明确回答了具体问题或选定了叫法时，'
+             '用 blueprint.py reply <草稿.json> 写回。不要把询问、猜测或单纯要求关闭当作答案。']
+    for q in pending[:LINE_MAX]:
+        lines.append(f"- {q['id']} {q['title']}")
+    for term in terms[:LINE_MAX]:
+        lines.append(f"- {term['id']} {' / '.join(term['variants'])}")
+    return '\n'.join(lines)
+
+
+def reply(root: Path, draft: dict) -> list[str]:
+    """对话中的业务补充按原题写回，不能替用户确认目标或覆盖已有答复。"""
+    if not isinstance(draft, dict) or not all(isinstance(draft.get(k, []), list) for k in ('answers', 'term_choices')):
+        raise DecisionError('请提供蓝图回答')
+    def change(doc: dict) -> list[str]:
+        questions = {q['id']: q for q in doc.get('questions', [])}
+        terms = {t['id']: t for t in doc.get('terms', {}).get('ambiguous', [])}
+        edit = {'mode': 'draft', 'term_choices': [], 'answers': []}
+        changed = []
+        for answer in draft.get('answers') or []:
+            q = questions.get(answer.get('question_id')) if isinstance(answer, dict) else None
+            if not q or q.get('title') != answer.get('title'):
+                raise DecisionError('请核对原问题和编号')
+            if q.get('kind') == 'goal' or q.get('answer'):
+                raise DecisionError('请核对原问题、编号和回答状态，目标问题请在蓝图中回答')
+            value = answer.get('custom_text')
+            if not isinstance(value, str) or not value.strip() or len(value) > 500:
+                raise DecisionError('请填写用户原答复，最多 500 字')
+            if value.rstrip().endswith(('?', '？')):
+                raise DecisionError('不能将追问写入蓝图，请等待用户明确作答')
+            edit['answers'].append({'question_id': q['id'], 'custom_text': value})
+            changed.append(q['id'])
+        for choice in draft.get('term_choices') or []:
+            term = terms.get(choice.get('term_id')) if isinstance(choice, dict) else None
+            if not term or term.get('chosen') or choice.get('chosen') not in term['variants']:
+                raise DecisionError('请核对术语编号、叫法和统一状态')
+            edit['term_choices'].append(choice)
+            changed.append(term['id'])
+        if not changed or len(set(changed)) != len(changed):
+            raise DecisionError('请逐项提交答复，不可为空或重复')
+        doc.update(blueprint.apply_edit(doc, edit))
+        return changed
+
+    return update(root, change)
 
 
 def mark_applied(root: Path, tickets: list) -> tuple[list, list]:
@@ -433,7 +553,7 @@ def decided(doc: dict | None, *, unapplied: bool = False) -> list:
     """已答的决定（目标问题除外，目标的回答已改进项目目标）。"""
     out = []
     for question in (doc or {}).get('questions') or []:
-        if question.get('kind') == blueprint.GOAL_KIND or not question.get('answer'):
+        if question.get('kind') == blueprint.GOAL_KIND or not question.get('answer') or question.get('same_as'):
             continue
         if unapplied and question.get('applied'):
             continue
@@ -476,6 +596,12 @@ def _read_draft(path: str) -> dict:
 def main(command: str, args: list, root: Path, say) -> int:
     """ask / assume 的退出码：0 没有不合格的；1 有；2 检查不了。applied 有对不上的登记号时 1。"""
     try:
+        if command == 'reply':
+            if len(args) != 1:
+                raise DecisionError('用法：blueprint.py reply <草稿.json>')
+            written = reply(root, _read_draft(args[0]))
+            say('ok:' + '、'.join(written))
+            return 0
         if command in ('ask', 'assume'):
             if not args:
                 say(f'error:用法：blueprint.py {command} <草稿.json>', error=True)

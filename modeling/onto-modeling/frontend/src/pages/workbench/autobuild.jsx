@@ -197,7 +197,7 @@ export function RunDrawer({ ab }) {
     if (!drawer || !runId) return undefined;
     let alive = true;
     api.autobuildLedger(pid, runId, {}).then((r) => { if (alive) setLedger(r.items || []); }).catch(() => { if (alive) setLedger([]); });
-    api.autobuildSuspensions(pid, runId).then((r) => { if (alive) setSus((r.items || []).filter((x) => x.state === 'open')); }).catch(() => { if (alive) setSus([]); });
+    api.autobuildSuspensions(pid, runId).then((r) => { if (alive) setSus((r.items || []).filter((x) => ['open', 'deferred'].includes(x.state))); }).catch(() => { if (alive) setSus([]); });
     return () => { alive = false; };
   }, [api, pid, runId, drawer, run?.decisions, run?.suspended, run?.needs_review, run?.state]);
   if (!run) return null;
@@ -240,7 +240,7 @@ export function RunDrawer({ ab }) {
                 <tr key={l.id}>
                   <td className="muted num">{hhmm(l.at)}</td>
                   <td>{l.question}</td>
-                  <td><b style={{ fontWeight: 600 }}>{l.chosen}</b>{l.assumption ? <> <Chip tone="amber" sm>假设</Chip></> : null}</td>
+                  <td><b style={{ fontWeight: 600 }}>{l.rejudged_to || l.chosen}</b>{l.assumption && l.review_state === 'pending' ? <> <Chip tone="amber" sm>假设</Chip></> : null}</td>
                   <td><Conf v={l.confidence} threshold={l.threshold} /></td>
                   <td>{l.anchors?.[0] ? <Ev anchor={l.anchors[0].anchor} label={l.anchors[0].label} /> : null}</td>
                   <td>
@@ -258,8 +258,8 @@ export function RunDrawer({ ab }) {
       {(sus || []).map((x) => (
         <div className="g2-ck" key={x.id}>
           <span className="ic warn"><Icon name="pause" size={12} /></span>
-          <div className="grow"><div className="b" style={{ fontWeight: 600 }}>{x.title.replace(/[？?]$/, '')}</div><div className="xs muted ell">{x.reason}</div></div>
-          <Button size="xs" kind="ghost" onClick={() => toInbox({ item: `suspension:${x.id}` })}>现在回答</Button>
+          <div className="grow"><div className="b" style={{ fontWeight: 600 }}>{x.title.replace(/[？?]$/, '')}</div><div className="xs muted ell">{x.state === 'deferred' ? '留到下次构建' : x.reason}</div></div>
+          <Button size="xs" kind="ghost" onClick={() => toInbox({ item: `suspension:${x.id}` })}>{x.state === 'deferred' ? '现在处理' : '现在回答'}</Button>
         </div>
       ))}
       {sus && !sus.length ? <div className="xs muted">没有挂起的问题</div> : null}

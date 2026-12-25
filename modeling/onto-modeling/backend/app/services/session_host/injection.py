@@ -145,13 +145,20 @@ def terms_hint(project_root: Path) -> str:
 def decisions_hint(project_root: Path) -> str:
     """决定清单里已答的决定和还没落实的（ADR-0113）：照着建、不再问；读助手所在的工作区。老 core 没有决定清单、
     读不出时返回空串。"""
+    from ...kernel.changesets import worktree
+    from ..flow import blueprint
     from .question_gate import ledger
 
     module = ledger(Path(project_root))
     if module is None:
         return ""
     try:
-        return module.decisions_line(module.blueprint.load(Path(project_root)))
+        root = Path(project_root)
+        doc = module.blueprint.load(root)
+        if doc:
+            doc = blueprint.with_answers(root, worktree.project_id_of(root), doc)
+        pending = module.reply_hint(doc) if hasattr(module, 'reply_hint') else ''
+        return '\n'.join(filter(None, (module.decisions_line(doc), pending)))
     except Exception:  # noqa: BLE001 - 清单读不出来不挡消息，本条不带
         return ""
 
@@ -452,15 +459,19 @@ def running_commands(project_root: Path) -> list[str]:
 
 
 def latest_report(project_root: Path) -> tuple[str, int] | None:
-    """`reports/*.md` 里修改时间最新的一份（同时间取文件名靠前的，同 `ls -t`）及其
-    `- [ ]` 开头的行数。"""
+    """取最近一份报告的顶层待办。索引、代码块里的示例和已处理项不作为建模提示。"""
+    from .. import report_items
+
     reports_dir = Path(project_root) / "reports"
+    if reports_dir.is_symlink():
+        return None
     try:
-        candidates = [
-            (path.stat().st_mtime_ns, path)
-            for path in reports_dir.glob("*.md")
-            if not path.name.startswith(".") and path.is_file()
-        ]
+        candidates = []
+        for path in reports_dir.glob("*.md"):
+            if path.name.startswith(".") or path.name.lower() == "index.md":
+                continue
+            if not path.is_symlink() and path.is_file():
+                candidates.append((path.stat().st_mtime_ns, path))
     except OSError:
         return None
     if not candidates:
@@ -470,7 +481,12 @@ def latest_report(project_root: Path) -> tuple[str, int] | None:
         text = latest.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return latest.name, 0
-    return latest.name, sum(1 for line in text.split("\n") if line.startswith("- [ ]"))
+
+    def nested_task(line: str) -> bool:
+        return line[:1].isspace() and line.lstrip().startswith(("- [ ]", "* [ ]", "+ [ ]"))
+
+    top_level = "\n".join(line for line in text.splitlines() if not nested_task(line))
+    return latest.name, report_items.pending_count(top_level)
 
 
 def _digest(text: str) -> str:

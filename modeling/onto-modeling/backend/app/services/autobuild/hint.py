@@ -147,15 +147,19 @@ def compose(run: dict, unit: dict, *, notes: list[str], carried: list[dict] = ()
         lines = [f"- {item.get('title')}：" + (item["answer"] if item.get("answer") not in (None, "", ANSWER_LATER)
                                                else "还没回答，拿不准照常提问") for item in carried]
         parts.append("上次挂起、留到这一次的问题（按回答把跳过的部分补上）：\n" + "\n".join(lines))
-    recent = [entry for entry in run.get("ledger") or []][-20:]
+    from . import views
+
+    recent = views.live_ledger(run)[-20:]
     if recent:
-        lines = [f"- {(entry.get('slice') or {}).get('name') or ''}：{entry.get('question')} → {entry.get('chosen')}"
-                 + ("（假设）" if entry.get("assumption") else "") for entry in recent]
-        parts.append("已做的自动决定：\n" + "\n".join(lines))
-    held = [item for item in run.get("suspensions") or [] if item.get("handed_over") and item.get("state") == "open"]
+        lines = [f"- {(entry.get('slice') or {}).get('name') or ''}：{entry.get('question')} → "
+                 f"{entry.get('rejudged_to') or entry.get('chosen')}"
+                 + ("（假设）" if entry.get("assumption") and entry.get("review_state") == "pending" else "")
+                 for entry in recent]
+        parts.append("已做的自动决定（含复核后的修改）：\n" + "\n".join(lines))
+    held = [item for item in views.live_suspensions(run) if item.get("state") == "open"]
     if held:
-        parts.append("开始前挂起、等用户回答的问题（和它相关的部分先跳过，不要再问）：\n"
-                     + "\n".join(f"- {item.get('title')}" for item in held))
+        parts.append("已挂起、等用户回答的问题（和它相关的部分先跳过，不要再问）：\n"
+                     + "\n".join(f"- {item.get('title')}" for item in held[-20:]))
     if notes:
         parts.append("用户补充：\n" + "\n".join(f"- {text}" for text in notes))
     return "\n\n".join(parts)

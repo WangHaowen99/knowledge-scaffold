@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from pathlib import Path
@@ -90,8 +91,16 @@ def _publish_update(run: dict) -> None:
     streams.publish_project(run["project_id"], "autobuild.run.updated", views.summary(run))
 
 
-def accept(project_id: str, entry_id: str) -> dict:
+async def accept(project_id: str, entry_id: str) -> dict:
     """AB-11：接受这个决定；受影响产物的「需复核」随之去掉（这个单元都复核过时）。"""
+    from .runner import runner
+
+    run = await asyncio.to_thread(_accept, project_id, entry_id)
+    runner.refresh_review_cards(run, {entry_id})
+    return views.ledger_entry(next(entry for entry in run["ledger"] if entry["id"] == entry_id))
+
+
+def _accept(project_id: str, entry_id: str) -> dict:
     run, found = _entry(project_id, entry_id)
     _ensure_live(run, found.get("slice"))
 
@@ -105,11 +114,20 @@ def accept(project_id: str, entry_id: str) -> dict:
     _count("accepted", project_id)
     clear_reviews(project_id, run)
     _publish_update(run)
-    return views.ledger_entry(next(entry for entry in run["ledger"] if entry["id"] == entry_id))
+    return run
 
 
-def accept_high(project_id: str, run_id: str) -> dict:
+async def accept_high(project_id: str, run_id: str) -> dict:
     """AB-13：这次运行里还没复核、置信度达到阈值的一起接受。"""
+    from .runner import runner
+
+    run, accepted = await asyncio.to_thread(_accept_high, project_id, run_id)
+    if accepted:
+        runner.refresh_review_cards(run, set(accepted))
+    return {"accepted": len(accepted), "threshold": _threshold(run)}
+
+
+def _accept_high(project_id: str, run_id: str) -> tuple[dict, list]:
     run = _run(project_id, run_id)
     threshold = _threshold(run)
     live = {entry["id"] for entry in views.live_ledger(run)}
@@ -128,19 +146,19 @@ def accept_high(project_id: str, run_id: str) -> dict:
     clear_reviews(project_id, run)
     if accepted:
         _publish_update(run)
-    return {"accepted": len(accepted), "threshold": threshold}
+    return run, accepted
 
 
-def _to_ledger(project_id: str, ticket: str | None, label: str) -> None:
-    """登记过的题（ADR-0113）：回答、改判写回决定清单，助手之后按它建、不再问。写不进（助手正在改这个项目）时
-    只记日志：发给助手的那条消息里带着回答，照样能补上。"""
+def _to_ledger(project_id: str, item: dict, label: str) -> None:
+    """仅写回原问题。副本锁定时，后续步骤仍可从运行记录读取用户答复。"""
+    ticket = item.get("ticket")
     if not ticket:
         return
     from ..flow import blueprint
     from ..workspace.errors import WorkspaceError
 
     try:
-        blueprint.answer_by_label(_ws(), project_id, ticket, label, actor="autobuild_review")
+        blueprint.answer_by_label(_ws(), project_id, ticket, label, actor="autobuild_review", source=item)
     except WorkspaceError:
         _log.warning("项目 %s 决定 %s 的回答没写进决定清单", project_id, ticket, exc_info=True)
 
@@ -198,6 +216,7 @@ async def send_command(project_id: str, run: dict, line: str, text: str, origin:
 async def rejudge(project_id: str, entry_id: str, body: dict) -> dict:
     """AB-12：改判为选中的选项；运行还在跑时任务排队，运行结束后再发。"""
     from ..session_host import command_tasks
+    from .runner import runner
 
     run, entry = _entry(project_id, entry_id)
     _ensure_live(run, entry.get("slice"))
@@ -211,8 +230,9 @@ async def rejudge(project_id: str, entry_id: str, body: dict) -> dict:
     run = store.update(project_id, run["run_id"], change)
     _count("rejudged", project_id)
     _publish_update(run)
+    runner.refresh_review_cards(run, {entry_id})
     entry = next(item for item in run["ledger"] if item["id"] == entry_id)
-    _to_ledger(project_id, entry.get("ticket"), label)
+    _to_ledger(project_id, entry, label)
     title = f"改判：{entry.get('summary') or entry.get('question')}"
     active = store.active(project_id)
     if active is not None:
@@ -249,11 +269,56 @@ def suspensions(project_id: str, run_id: str) -> dict:
     return {"items": [views.suspension(item) for item in views.live_suspensions(run)][:200]}
 
 
+def sync_blueprint_answers(project_id: str) -> list:
+    """从蓝图直接作答时，关闭同一个登记问题的挂起项。补做状态仍由决定清单记录。"""
+    from ..flow import blueprint
+    from ..session_host.question_gate import ledger
+    from .decide import decision_key
+
+    def has_open_ticket(run):
+        return any(item.get("ticket") and item.get("state") == "open" for item in views.live_suspensions(run))
+
+    runs = [run for run in store.runs(project_id) if has_open_ticket(run)]
+    if not runs:
+        return []
+    ws = _ws()
+    module = ledger(ws.project_root(project_id))
+    if not module:
+        return []
+    doc = blueprint.effective_doc(ws, project_id) or {}
+    answers = {decision_key(q["id"], q): module.answer_text(q) for q in doc.get("questions") or []
+               if q.get("kind") != "goal" and (q.get("answer") or {}).get("by") == "user"}
+
+    def matched(run):
+        for item in views.live_suspensions(run):
+            if item.get("ticket") and item.get("state") == "open":
+                label = answers.get(decision_key(item["ticket"], item))
+                if label:
+                    yield item, label
+
+    updated = []
+    for run in runs:
+        if not any(matched(run)):
+            continue
+        changed = set()
+
+        def change(record, ids=changed):
+            for item, label in matched(record):
+                item.update(state="answered", answer=label, answered_at=time.time())
+                ids.add(item["id"])
+
+        current = store.update(project_id, run["run_id"], change)
+        if current and changed:
+            updated.append((current, changed))
+    return updated
+
+
 async def answer(project_id: str, suspension_id: str, body: dict) -> dict:
     """AB-15：回答挂起的问题。陪伴模式下马上补上（往运行对话发这一步的命令；有运行没结束时排到它结束后）；
     `defer_to_next_run` 留到下一次：带着的回答记下，下一次自主构建补做这一步、把回答注入给助手，做完才算回答过
     （审查 I）。留到下一次的还可以现在回答。"""
     from ..session_host import command_tasks
+    from .runner import runner
 
     found = store.find_suspension(project_id, suspension_id)
     if found is not None:
@@ -269,15 +334,23 @@ async def answer(project_id: str, suspension_id: str, body: dict) -> dict:
     state = "deferred" if action == "defer_to_next_run" else "answered"
 
     def change(record: dict) -> None:
-        for entry in record.get("suspensions") or []:
-            if entry["id"] == suspension_id:
-                entry.update(state=state, answer=label or action, answered_at=time.time())
+        from .decide import decision_key
 
+        ticket = item.get("ticket")
+        key = decision_key(ticket, item) if ticket else None
+        for entry in views.live_suspensions(record):
+            same_ticket = ticket and entry.get("ticket") == ticket and entry.get("state") == "open"
+            if entry["id"] == suspension_id or (same_ticket and decision_key(ticket, entry) == key):
+                entry.update(state=state, answer=label or action, answered_at=time.time())
+                changed.add(entry["id"])
+
+    changed = set()
     run = store.update(project_id, run["run_id"], change)
     _publish_update(run)
+    runner.refresh_review_cards(run, changed)
     item = next(entry for entry in run["suspensions"] if entry["id"] == suspension_id)
-    if label:
-        _to_ledger(project_id, item.get("ticket"), label)
+    if label or action == "use_generic":
+        _to_ledger(project_id, item, label or "按通用做法处理")
     task = None
     if state == "answered":
         active = store.active(project_id)

@@ -59,11 +59,16 @@ export function AutoDecision({ card }) {
 // 挂起：不停下来问，先记着继续跑
 export function Suspended({ card }) {
   const { pid } = useContext(WbCtx);
+  const answered = card.state === 'answered';
+  const deferred = card.state === 'deferred';
   return (
     <div className="g2-sp">
-      <span className="pi"><Icon name="pause" size={12} /></span>
-      <div className="grow"><div className="b">已挂起，先做下一步：{card.title}</div><div className="muted mt4">{card.reason}</div></div>
-      <Button size="xs" kind="ghost" onClick={() => navigate(pagePath('inbox', pid), { item: card.inbox_item_id || `suspension:${card.suspension_id}` })}>现在回答</Button>
+      <span className="pi"><Icon name={answered ? 'check' : 'pause'} size={12} /></span>
+      <div className="grow">
+        <div className="b">{answered ? '已处理' : deferred ? '留到下次构建' : '已挂起'} · {card.title}</div>
+        {!answered && !deferred && <div className="muted mt4">{card.reason}</div>}
+      </div>
+      {!answered && <Button size="xs" kind="ghost" onClick={() => navigate(pagePath('inbox', pid), { item: card.inbox_item_id || `suspension:${card.suspension_id}` })}>{deferred ? '现在处理' : '现在回答'}</Button>}
     </div>
   );
 }

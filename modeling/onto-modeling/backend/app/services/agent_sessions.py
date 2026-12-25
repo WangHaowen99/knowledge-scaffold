@@ -62,28 +62,6 @@ def load_history(project_id: str, conversation_id: str = DEFAULT_CONVERSATION) -
     return events
 
 
-def _question_history(session: "Session") -> list[dict]:
-    """当前项目非插件会话的历史，用来复用已回答的同一登记问题。"""
-    events = list(session.events)
-    try:
-        for conversation in conversation_store.list_conversations(session.project_id):
-            conversation_id = conversation.get("id")
-            if not conversation_id or conversation.get("kind") == "plugin" or \
-                    conversation_id == session.conversation_id:
-                continue
-            events.extend(load_history(session.project_id, conversation_id))
-    except Exception:  # noqa: BLE001 - 历史读取失败时仍可使用当前会话里的历史
-        pass
-
-    def event_time(event):
-        try:
-            return float(event.get("ts") or 0)
-        except (TypeError, ValueError):
-            return 0
-
-    return sorted(events, key=event_time)
-
-
 VISIBLE_HISTORY_TAIL = 400
 
 
@@ -1220,6 +1198,11 @@ class SessionManager:
             )
         await asyncio.to_thread(turns.begin, session, text, task_id=meta.get("task_id"),
                                 resume_exec=meta.get("resume_exec"), label=meta.get("command_label"))
+        if session.kind == 'chat' and not session.run_id and meta.get('display_text') == text.strip():
+            from .session_host import question_gate
+
+            if not meta.get('origin') and not meta.get('hidden') and not meta.get('repair_scope'):
+                await asyncio.to_thread(question_gate.record_chat_reply, session.cwd, text)
         session.last_report_repair = bool(meta.get("repair_scope"))
         if session.last_report_repair and session.exec_id:
             from .session_host import exec_records
@@ -2262,8 +2245,7 @@ class SessionManager:
             record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id) if session.exec_id else None
             gated = bool(session.exec_id and question_gate.applies_to(record))
             check = question_gate.check if gated else question_gate.registered
-            events = await asyncio.to_thread(_question_history, session)
-            gate = await asyncio.to_thread(check, session.cwd, tool_input, events=events)
+            gate = await asyncio.to_thread(check, session.cwd, tool_input, session=session)
             if gate is not None:
                 # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
                 if gate.deny:
@@ -2288,11 +2270,12 @@ class SessionManager:
                         **preset, **(given.get("answers") or {})}}}
                 if tickets and decision.get("behavior") == "allow":
                     from .autobuild.decide import SUSPEND_ANSWER
+                    from .autobuild.prerun import OPEN_ANSWER
                     from .session_host import question_gate
 
                     await asyncio.to_thread(question_gate.record, session.cwd, tickets,
                                             (decision.get("updated_input") or {}).get("answers") or {},
-                                            by="auto", skip=(SUSPEND_ANSWER,))
+                                            by="auto", skip=(SUSPEND_ANSWER, OPEN_ANSWER))
                     project_events.schedule_flow_refresh(session.project_id)
                 return decision
         request = PendingPermission(

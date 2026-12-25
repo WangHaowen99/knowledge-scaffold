@@ -128,6 +128,37 @@ def plain_label(option: dict) -> str:
     return _TAG.sub("", option.get("label") or "").strip()
 
 
+def decision_key(ticket: str, question: dict) -> tuple:
+    """同一登记问题在决定清单、挂起列表和自动决定里用的选项编号不同。"""
+    return (ticket, question.get("title") or question.get("question"),
+            tuple(sorted(plain_label(option) for option in _options(question))))
+
+
+def reviewed_answers(project_id: str) -> dict:
+    """副本锁定时，仍可从未撤回的运行中取到用户给出的答复、复核和改判。"""
+    from . import views
+
+    answers = {}
+    for run in store.runs(project_id):
+        for item in views.live_suspensions(run) + views.live_ledger(run):
+            ticket = item.get("ticket")
+            if not ticket:
+                continue
+            label = item.get("answer")
+            at = item.get("answered_at")
+            if item.get("review_state") in ("rejudged", "accepted"):
+                label = item.get("rejudged_to") or item.get("chosen")
+                at = item.get("reviewed_at")
+            elif item.get("state") not in ("answered", "deferred") or label == "defer_to_next_run":
+                continue
+            if not at or not label:
+                continue
+            key = decision_key(ticket, item)
+            if key not in answers or at > answers[key][0]:
+                answers[key] = (at, "按通用做法处理" if label == "use_generic" else label)
+    return answers
+
+
 def decide(question: dict, raw: dict, advanced: dict) -> dict:
     """一个问题怎么答：{kind: decision|suspension, option?, confidence, assumption, text}。"""
     header = str(raw.get("header") or "")
@@ -182,21 +213,29 @@ def record(project_id: str, run_id: str, questions: list[dict], raws: list[dict]
     given = unit_ref
 
     def change(run: dict) -> None:
+        from . import views
+
         advanced = (run.get("policy") or {}).get("advanced") or {}
         threshold = float(advanced.get("confidence_threshold") or 0.8)
         ref = given or _unit_ref(run)
         step = (run.get("cursor") or {}).get("step")
         info = store.unit_entry(run, ref["id"] or "")
+        held = {decision_key(item["ticket"], item) for item in views.live_suspensions(run)
+                if item.get("ticket") and item.get("state") == "open"}
         now = time.time()
         for question, raw in zip(questions, raws):
             original = str(raw.get("question") or question.get("title") or "")
+            registered = _registered(raw)
+            key = decision_key(registered.get("question_id"), question)
+            if key in held:
+                answers[original] = SUSPEND_ANSWER
+                continue
             confirmed = template_confirm(question)
             if confirmed is not None:
                 answers[original] = confirmed.get("label") or ""
                 continue
             outcome = decide(question, raw, advanced)
             options = [{**option, "recommended": False} for option in _options(question)]
-            registered = _registered(raw)
             found = anchors(" ".join(registered["sources"])) if registered.get("sources") else anchors(outcome["text"])
             if outcome["kind"] == "suspension":
                 item = {"id": f"sp-{uuid.uuid4().hex[:8]}", "run_id": run["run_id"], "at": now, "slice": ref,
@@ -208,6 +247,8 @@ def record(project_id: str, run_id: str, questions: list[dict], raws: list[dict]
                 if handed_over:
                     item.update(handed_over=True, handled_as="跳过和它相关的部分，先做别的")
                 run.setdefault("suspensions", []).append(item)
+                if item["ticket"]:
+                    held.add(key)
                 info.setdefault("suspensions", []).append(item["id"])
                 info.setdefault("timeline", []).append({"type": "suspension", "id": item["id"]})
                 suspensions.append(item)

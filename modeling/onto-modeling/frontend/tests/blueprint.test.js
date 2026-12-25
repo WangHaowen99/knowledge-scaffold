@@ -2,7 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as F from '../src/api/mock/fixtures.js';
 import { mockData, register, stages } from '../src/api/mock/routes-materials.js';
-import { blueprintPayload, blueprintTermCounts, goalPending, goalQuestion, isDirty } from '../src/pages/workbench/materials/model.js';
+import { blueprintEdit, blueprintGroups, blueprintPayload, blueprintTermCounts, goalPending, goalQuestion, isDirty } from '../src/pages/workbench/materials/model.js';
+import { applyEvents, initialConversation, prependHistory } from '../src/state/conversation.js';
+
+test('合成蓝图在新一轮、实时更新和历史翻页后保持同一份待答计数', () => {
+  const card = (id, count, type = 'card', cardId = id) => ({
+    type, id, data: { card_type: 'blueprint', card_id: cardId, changeset_id: 'cs' + cardId,
+      questions_pending: count, terms: { ambiguous: count } },
+  });
+  const first = applyEvents(initialConversation(), [card(1, 1), card(2, 0)]);
+  assert.equal(first.items['card:1'].card.questions_pending, 0);
+  const latest = applyEvents(first, [card(3, 2, 'card.updated', 2)]);
+  assert.equal(first.items['card:1'].card.questions_pending, 0);
+  const merged = prependHistory(latest, [card(0, 9)]);
+  for (const key of merged.order) {
+    assert.equal(merged.items[key].card.terms.ambiguous, 2);
+    assert.equal(merged.items[key].card.questions_pending, 2);
+    assert.equal(merged.items[key].card.changeset_id, 'cs' + merged.items[key].card.card_id);
+  }
+});
 
 const bp = () => mockData.blueprintOf();
 const editOf = (b) => ({
@@ -92,6 +110,13 @@ test('BP-02：版本号冲突 409；保存叫法与回答不改草案号，并�
   assert.equal(r.body.terms.ambiguous.find((t) => t.id === 't-expiry').chosen, '临期');
   const card = s.events.filter((e) => e.type === 'card.updated').at(-1).data;
   assert.equal(card.questions_pending, 2);
+  const { pending, answered } = blueprintGroups(r.body);
+  assert.equal(pending.length, 2);
+  assert.equal(answered[0].id, 'bq-ledger');
+  const edit = blueprintEdit(r.body);
+  assert.equal(isDirty(blueprintPayload(r.body, edit)), false);
+  edit.custom[pending[0].id] = '合成答复';
+  assert.deepEqual(blueprintPayload(r.body, edit).answers, [{ question_id: pending[0].id, custom_text: '合成答复' }]);
   assert.deepEqual(card.terms, { aligned: 15, ambiguous: 0 });
   assert.deepEqual(card.confirm_options, []);
 });

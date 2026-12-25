@@ -114,6 +114,19 @@ def effective_doc(manager, project_id: str) -> dict | None:
     return loaded["doc"] if loaded else None
 
 
+def with_answers(root: Path, project_id: str, doc: dict) -> dict:
+    """卡片、蓝图和自主构建看到与待处理相同的已答问题。查看不改动原文件。"""
+    from ..session_host import question_gate
+
+    try:
+        histories = question_gate.project_history(project_id) if any(
+            not item.get("answer") and item.get("kind") != "goal" for item in doc.get("questions") or []) else []
+        return question_gate.recover_answers(root, doc, histories, project_id=project_id)
+    except Exception:  # noqa: BLE001 - 读不到会话记录时仍然展示蓝图原始状态
+        _log.warning("无法核对蓝图问题的历史答复", exc_info=True)
+        return doc
+
+
 def _research(root: Path) -> dict:
     from ..packs import contracts
 
@@ -138,7 +151,7 @@ def view(manager, project_id: str, loaded: dict | None = None) -> dict:
     if loaded is None:
         raise WorkspaceError("还没有建模蓝图", 404, "blueprint_not_found")
     root = loaded["root"]
-    data = script(root).view(loaded["doc"])
+    data = script(root).view(with_answers(root, project_id, loaded["doc"]))
     data.update(revision=loaded["revision"], research=_research(loaded["base"]), evidence_hint=None,
                 goal_md=project_goal(manager, project_id) or data["goal_md"])
     _humanize_questions(data["questions"], manager.project_root(project_id))
@@ -189,6 +202,14 @@ def _invalid(exc) -> WorkspaceError:
     return WorkspaceError(str(exc), 400, "slice_invalid", {"reason": exc.reason, **exc.details})
 
 
+def _check_write_base(manager, project_id, loaded):
+    """锁内复核版本，避免在不同入口同时保存时用旧副本覆盖另一项答复。"""
+    current = read(manager, project_id)
+    if current is None or loaded["base"] != current["base"]:
+        raise WorkspaceError("蓝图已变化，请重新打开后核对", 409, "revision_conflict")
+    _check_revision(current, loaded["revision"])
+
+
 def _write(manager, project_id: str, loaded: dict, doc: dict, *, actor: str, summary: str) -> None:
     """写回原处：副本里直接写（这一轮的修改的一部分），主线经写入事务提交。"""
     module = script(loaded["root"])
@@ -200,12 +221,14 @@ def _write(manager, project_id: str, loaded: dict, doc: dict, *, actor: str, sum
         if lock["state"] == "assistant_running":
             raise WorkspaceError("助手正在改这个项目，先打断或等它停下", 423, "write_scope_locked", lock)
         with manager._project_lock(project_id):
+            _check_write_base(manager, project_id, loaded)
             module.save(loaded["base"], doc)
         changesets.observe(manager, project_id, running=False)
         return
     from ...kernel.writepath import ChangeTx, Origin
 
     with ChangeTx(manager, project_id, Origin("web", actor), summary=summary) as tx:
+        _check_write_base(manager, project_id, loaded)
         tx.write(BLUEPRINT_REL, text)
         tx.commit(f"web: {summary}")
 
@@ -240,21 +263,21 @@ def save(manager, project_id: str, body: dict, *, actor: str) -> dict:
 
 def _adopt_goal(manager, project_id: str, module, before: dict, after: dict) -> None:
     """这次刚回答的目标问题选了「改成：…」或写了新目标：改项目信息里的建模目标（目标只有一份）。"""
-    answered_before = {item["id"] for item in before.get("questions") or [] if item.get("answer")}
+    answered_before = {item["id"]: item.get("answer") for item in before.get("questions") or []}
     for question in after.get("questions") or []:
-        if question["id"] in answered_before:
+        if question.get('answer') == answered_before.get(question["id"]):
             continue
         goal = module.adopted_goal(question)
         if goal:
             from .. import project_events
 
-            manager._update_meta(project_id, goal=goal[:500])
+            manager._update_meta(project_id, goal=goal[:2000])
             project_events.project_changed(project_id, ["goal"])
 
 
-def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: str) -> dict:
+def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: str, loaded=None) -> dict:
     """待处理里回答蓝图的待答问题（IN-03 answer）：等同 BP-02 只带 answers。"""
-    loaded = read(manager, project_id)
+    loaded = loaded or read(manager, project_id)
     if loaded is None:
         raise WorkspaceError("还没有建模蓝图", 404, "blueprint_not_found")
     module = script(loaded["root"])
@@ -269,18 +292,24 @@ def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: st
     return view(manager, project_id)
 
 
-def answer_by_label(manager, project_id: str, question_id: str, label: str, *, actor: str) -> bool:
+def answer_by_label(manager, project_id: str, question_id: str, label: str, *, actor: str,
+                    source: dict | None = None) -> bool:
     """按选项文字回答决定清单里的一题（ADR-0113：自主构建挂起的问题答了、代答被改判时）：文字对上选项记选项，
     否则记成用户的说法。问题不在时 False；写不进（助手正在改这个项目）时抛 WorkspaceError，由调用方决定。"""
     loaded = read(manager, project_id)
     question = next((item for item in ((loaded or {}).get("doc") or {}).get("questions") or []
                      if item.get("id") == question_id), None)
-    if question is None or not str(label or "").strip():
+    if question is None or question.get("kind") == "goal" or not str(label or "").strip():
         return False
+    if source:
+        from ..autobuild.decide import decision_key
+
+        if decision_key(question_id, question) != decision_key(question_id, source):
+            return False
     plain = contracts_plain_label(loaded["root"], label)
     option = next((item for item in question.get("options") or [] if item.get("label") == plain), None)
     reply = {"option_id": option["id"]} if option else {"custom_text": str(label).strip()}
-    answer(manager, project_id, question_id, reply, actor=actor)
+    answer(manager, project_id, question_id, reply, actor=actor, loaded=loaded)
     return True
 
 
@@ -294,7 +323,8 @@ def contracts_plain_label(root: Path, label: str) -> str:
         return str(label or "").strip()
 
 
-def add_question(manager, project_id: str, title: str, *, actor: str, background: str = "") -> str:
+def add_question(manager, project_id: str, title: str, *, actor: str, background: str = "",
+                 problem_id: str = "") -> str:
     """资料问题记为待答问题（R-10）：加进蓝图的「待你回答」（同时进待处理的决策），返回问题编号。"""
     import copy
 
@@ -303,8 +333,13 @@ def add_question(manager, project_id: str, title: str, *, actor: str, background
         raise WorkspaceError("还没有建模蓝图", 404, "blueprint_not_found")
     module = script(loaded["root"])
     doc = copy.deepcopy(loaded["doc"])
+    if problem_id:
+        for existing in doc.get("questions") or []:
+            if existing.get("problem_id") == problem_id:
+                return existing["id"]
     question_id = f"q{module._next(doc, 'question')}"
     doc.setdefault("questions", []).append({"id": question_id, "title": module._text(title, 200),
+                                            **({"problem_id": problem_id} if problem_id else {}),
                                             "background": module._text(background, 400), "options": [], "answer": None})
     problems = module.validate(doc)
     if problems:
@@ -414,7 +449,8 @@ def blueprint_card(module, doc: dict, card_id: str, *, research_verified: bool, 
     data = module.view(doc)
     if main is not None:
         _humanize_questions(data["questions"], main)
-    goal_question = next((item for item in data["questions"] if item.get("kind") == "goal"), None)
+    goals = [item for item in data["questions"] if item.get("kind") == "goal"]
+    goal_question = next((item for item in goals if not item.get("answer")), goals[0] if goals else None)
     terms = data["terms"]
     chosen = sum(bool((item.get("chosen") or "").strip()) for item in terms["ambiguous"])
     return {
@@ -453,8 +489,9 @@ def refresh_cards(manager, project_id: str, envelopes: list[dict]) -> list[dict]
     verified = _research(loaded["base"])["verified"]
     goal = project_goal(manager, project_id)
     summary = research_card(loaded["base"], "", main=loaded["root"])
+    doc = with_answers(loaded["root"], project_id, loaded["doc"])
     return [
-        {**item, "data": blueprint_card(module, loaded["doc"], item["data"]["card_id"],
+        {**item, "data": blueprint_card(module, doc, item["data"]["card_id"],
                                        research_verified=verified, goal=goal, main=loaded["root"])}
         if (item.get("data") or {}).get("card_type") == "blueprint" and item["data"].get("card_id")
         else {**item, "data": {**summary, "card_id": item["data"].get("card_id")}}
@@ -522,7 +559,8 @@ def round_cards(manager, project_id: str, changes: dict, seed: str, root: Path |
         if summary:
             cards.append(summary)
     research = _research(base)
-    card = blueprint_card(module, doc, f"{seed}-blueprint", research_verified=research["verified"],
+    current = with_answers(main, project_id, doc)
+    card = blueprint_card(module, current, f"{seed}-blueprint", research_verified=research["verified"],
                           goal=project_goal(manager, project_id), main=main)
     cards.append(card)
     if conversation_id:
@@ -538,6 +576,7 @@ def card_updates(manager, project_id: str) -> list[tuple[str, dict]]:
         return []
     loaded_base = locate(manager, project_id)[0]
     module = script(root)
+    doc = with_answers(root, project_id, doc)
     verified = _research(loaded_base)["verified"]
     goal = project_goal(manager, project_id)
     return [(item["conversation_id"], {"type": "card_updated",

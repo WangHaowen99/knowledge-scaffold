@@ -232,7 +232,7 @@ async def accept_entry(project_id: str, entry_id: str, request: Request):
     from ..services.autobuild import review
 
     deps.require_writable(project_id, request)
-    entry = await asyncio.to_thread(review.accept, project_id, entry_id)
+    entry = await review.accept(project_id, entry_id)
     _refresh(project_id)
     return entry
 
@@ -255,7 +255,7 @@ async def accept_high(project_id: str, run_id: str, request: Request):
     from ..services.autobuild import review
 
     deps.require_writable(project_id, request)
-    result = await asyncio.to_thread(review.accept_high, project_id, run_id)
+    result = await review.accept_high(project_id, run_id)
     _refresh(project_id)
     return result
 

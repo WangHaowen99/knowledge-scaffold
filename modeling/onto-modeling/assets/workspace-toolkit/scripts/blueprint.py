@@ -71,7 +71,7 @@ LIST_MAX = 200
 SLICES_MAX = 50
 TERMS_LINE_MAX = 30  # 注入给模型的统一叫法最多几条（每条 ≤ 约 100 字，最坏约 3000 字）
 _SLICE_ID_RE = re.compile(r'^(s[1-9][0-9]{0,3}|all)$')
-DECISION_COMMANDS = ('ask', 'assume', 'applied', 'decisions')
+DECISION_COMMANDS = ('ask', 'assume', 'applied', 'decisions', 'reply')
 
 
 # 命令行输出通道：独立 logger，不经根 logger，消息原样（无前缀）
@@ -112,6 +112,7 @@ def parse(text: str) -> dict:
         raise BlueprintError('format', f'蓝图不是合法的 JSON：{exc}') from exc
     if not isinstance(data, dict) or data.get('format') != FORMAT:
         raise BlueprintError('format', f'蓝图格式不对（要 {FORMAT}）')
+    sync_terms(data)
     return data
 
 
@@ -261,6 +262,150 @@ def _next(doc: dict, kind: str) -> int:
     return value
 
 
+def option_key(question: dict) -> tuple:
+    """按选项含义比较，选项编号只在当前题内有效。"""
+    return tuple(sorted((_text(o.get('label')), _text(o.get('effect'))) for o in question.get('options') or []))
+
+
+def _ordinary_key(question: dict) -> tuple:
+    return (_text(question.get('title')), _text(question.get('background')), option_key(question))
+
+
+def decision_key(question: dict) -> tuple:
+    target = question.get('target') or {}
+    return (target.get('kind'), target.get('name'), target.get('attribute') or '',
+            question.get('background') or '', tuple(sorted(question.get('sources') or [])), option_key(question))
+
+
+def _copy_matching_answers(doc: dict) -> None:
+    """兼容旧版因分类不同留下的重复记录，不删编号，也不在历史答案相互矛盾时猜测。"""
+    groups = {}
+    for question in doc.get('questions') or []:
+        if question.get('target') and question.get('kind') != GOAL_KIND:
+            key = (decision_key(question), question.get('title'))
+            groups.setdefault(key, []).append(question)
+        else:
+            question.pop('same_as', None)
+    for group in groups.values():
+        answered = [q for q in group if (q.get('answer') or {}).get('by') == 'user' and not q.get('same_as')]
+        if len(answered) != 1:
+            for q in group:
+                q.pop('same_as', None)
+            continue
+        original = answered[0]
+        answer = original['answer']
+        label = next((o['label'] for o in original.get('options') or [] if o['id'] == answer.get('option_id')), None)
+        for item in group:
+            if item.get('answer') and item.get('same_as') != original['id']:
+                continue
+            if label:
+                option = next(o for o in item['options'] if o['label'] == label)
+                item['answer'] = {**answer, 'option_id': option['id']}
+            elif answer.get('custom_text'):
+                item['answer'] = dict(answer)
+            if item.get('answer'):
+                item['same_as'] = original['id']
+
+
+def _retain_ordinary(doc: dict, previous: dict | None) -> None:
+    old = {}
+    for item in (previous or {}).get('questions') or []:
+        if item.get('kind') != GOAL_KIND and not item.get('target'):
+            old.setdefault(_ordinary_key(item), []).append(item)
+    kept = []
+    seen = set()
+    for item in doc['questions']:
+        if item.get('kind') == GOAL_KIND:
+            kept.append(item)
+            continue
+        key = _ordinary_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        matches = old.get(key, [])
+        if len(matches) == 1:
+            # 原选项连同编号一起保留，避免推荐项排序改变后旧回答指向另一个选项。
+            item = copy.deepcopy(matches[0])
+        kept.append(item)
+    # 用户从资料报告转来的问题独立于本轮草稿，即使草稿只列新问题也要保留原登记。
+    retained = {item['id'] for item in kept}
+    kept.extend(copy.deepcopy(item) for item in (previous or {}).get('questions') or []
+                if item.get('problem_id') and item['id'] not in retained)
+    doc['questions'] = kept
+
+
+def _restore_terms(doc: dict, previous: dict | None) -> None:
+    old = {}
+    for item in ((previous or {}).get('terms') or {}).get('ambiguous') or []:
+        old.setdefault(frozenset(item['variants']), []).append(item)
+    seen = set()
+    kept = []
+    for item in doc['terms']['ambiguous']:
+        key = frozenset(item['variants'])
+        if key in seen:
+            continue
+        seen.add(key)
+        matches = old.get(key, [])
+        if len(matches) == 1:
+            saved = matches[0]
+            item['id'] = saved['id']
+            if saved.get('chosen'):
+                item['chosen'] = saved['chosen']
+                if saved.get('chosen_by'):
+                    item['chosen_by'] = saved['chosen_by']
+                    item['chosen_at'] = saved.get('chosen_at')
+        kept.append(item)
+    doc['terms']['ambiguous'] = kept
+    chosen = {term['chosen'] for term in kept if term.get('chosen')}
+    doc['terms']['aligned'] = [name for name in doc['terms']['aligned'] if name not in chosen]
+
+
+def _naming_pairs(doc: dict):
+    """只关联候选叫法与选项完全相同且一一对应的命名题，避免把一般取舍当成命名决定。"""
+    terms, questions = {}, {}
+    for term in (doc.get('terms') or {}).get('ambiguous') or []:
+        terms.setdefault(frozenset(term['variants']), []).append(term)
+    for question in doc.get('questions') or []:
+        if question.get('kind') == GOAL_KIND or question.get('same_as'):
+            continue
+        if not re.search(
+                r'统一叫|统一用.{0,8}(?:名称|叫法)|统一称|叫法|命名|哪个名称|用什么名称|称呼|称谓|叫什么',
+                question.get('title') or ''):
+            continue
+        labels = [o['label'] for o in question.get('options') or []]
+        if len(labels) >= 2 and len(labels) == len(set(labels)):
+            questions.setdefault(frozenset(labels), []).append(question)
+    for labels, group in questions.items():
+        candidates = terms.get(labels, [])
+        if len(group) == len(candidates) == 1:
+            yield candidates[0], group[0]
+
+
+def sync_terms(doc: dict, *, term_ids=(), question_ids=()) -> None:
+    """同步明确的人工作答。自动假设和自由说明不能替用户决定叫法。"""
+    _copy_matching_answers(doc)
+    for term, question in _naming_pairs(doc):
+        options = {o['id']: o['label'] for o in question['options']}
+        answer = question.get('answer') or {}
+        label = answer.get('custom_text') or options.get(answer.get('option_id'))
+        chosen = term.get('chosen')
+        term_changed = term['id'] in term_ids
+        answered = question['id'] in question_ids
+        if term_changed and answered and label != chosen:
+            raise BlueprintError('answer_invalid', '同一术语的叫法和回答不一致，请核对后保存')
+        restore_choice = not answer and term.get('chosen_by') == 'user' and not question.get('recheck')
+        if term_changed or restore_choice:
+            if chosen in options.values() and label != chosen:
+                selected = next(key for key, value in options.items() if value == chosen)
+                chosen_at = term.get('chosen_at') or doc.get('updated_at')
+                question['answer'] = {'option_id': selected, 'by': 'user', 'at': chosen_at}
+                question['applied'] = False
+                question.pop('assumption', None)
+        elif answer.get('by') == 'user' and label in options.values():
+            if answered or not chosen:
+                term.update(chosen=label, chosen_by='user', chosen_at=answer.get('at'))
+
+
 def empty(goal_md: str = '') -> dict:
     return {
         'format': FORMAT, 'version_no': 1, 'state': 'draft', 'goal_md': _text(goal_md),
@@ -276,8 +421,9 @@ def full(goal_md: str = '', previous: dict | None = None) -> dict:
     if previous:
         doc['version_no'] = int(previous.get('version_no') or 0) + 1
         doc['next_ids'] = dict(previous.get('next_ids') or doc['next_ids'])
+        doc['terms'] = copy.deepcopy(previous.get('terms') or doc['terms'])
+        doc['questions'] = copy.deepcopy(previous.get('questions') or [])
     doc['slices'] = [_slice(FULL_SLICE_ID, FULL_SLICE_NAME)]
-    _retain_goal_questions(doc, previous)
     return doc
 
 
@@ -367,10 +513,22 @@ def from_draft(draft: dict, previous: dict | None = None) -> dict:
         doc['questions'].append({'id': f"q{_next(doc, 'question')}", 'title': _text(item['title'], 200),
                                  'background': _text(item.get('background'), 400), 'options': options[:8],
                                  'answer': None})
+    if previous and 'terms' not in draft:
+        doc['terms'] = copy.deepcopy(previous.get('terms') or doc['terms'])
+    _restore_terms(doc, previous)
+    if previous and 'questions' not in draft:
+        doc['questions'] = [copy.deepcopy(q) for q in previous.get('questions') or []
+                            if q.get('kind') != GOAL_KIND and not q.get('target')]
+    _retain_ordinary(doc, previous)
     _retain_goal_questions(doc, previous)
     # 各步登记来的问题（决定清单）不归资料分析管：重写蓝图时原样留着，编号不变
     doc['questions'] += [copy.deepcopy(item) for item in (previous or {}).get('questions') or []
                          if isinstance(item, dict) and item.get('target')]
+    previous_titles = {q.get('title') for q in (previous or {}).get('questions') or [] if q.get('answer')}
+    for item in doc['questions']:
+        if not item.get('answer') and item.get('title') in previous_titles:
+            item['recheck'] = True
+    sync_terms(doc)
     problems = validate(doc)
     if problems:
         raise problems[0]
@@ -567,13 +725,14 @@ def apply_edit(doc: dict, edit: dict) -> dict:
         chosen = _text(choice.get('chosen'), NAME_MAX + 1)
         if not chosen or len(chosen) > NAME_MAX:
             raise BlueprintError('term_invalid', '统一叫法不能为空，也不能超过 40 个字', field='term_choices')
-        terms[choice['term_id']]['chosen'] = chosen
+        terms[choice['term_id']].update(chosen=chosen, chosen_by='user', chosen_at=_now())
     questions = {item['id']: item for item in result.get('questions') or []}
     for answer in edit.get('answers') or []:
         question = questions.get((answer or {}).get('question_id') if isinstance(answer, dict) else None)
         if question is None:
             raise BlueprintError('answer_invalid', '要回答的问题不存在', field='answers')
-        option_id, custom = answer.get('option_id'), _text(answer.get('custom_text'), 500)
+        limit = 2000 if question.get('kind') == GOAL_KIND else 500
+        option_id, custom = answer.get('option_id'), _text(answer.get('custom_text'), limit)
         if option_id and option_id not in {option['id'] for option in question.get('options') or []}:
             raise BlueprintError('answer_invalid', '选项不存在', field='answers', question_id=question['id'])
         if not option_id and not custom:
@@ -581,7 +740,10 @@ def apply_edit(doc: dict, edit: dict) -> dict:
         question['answer'] = {**{key: value for key, value in (('option_id', option_id), ('custom_text', custom))
                                  if value}, 'by': 'user', 'at': _now()}
         question.pop('assumption', None)
+        question.pop('same_as', None)
         question['applied'] = False
+    sync_terms(result, term_ids={choice['term_id'] for choice in edit.get('term_choices') or []},
+               question_ids={answer['question_id'] for answer in edit.get('answers') or []})
     if edit['mode'] == 'adjust':
         result['version_no'] = int(result.get('version_no') or 1) + 1
     result['updated_at'] = _now()
@@ -692,6 +854,11 @@ def slice_views(doc: dict) -> list:
 
 def view(doc: dict) -> dict:
     """契约 Blueprint 里本文件算得出的部分（revision、updated_at、research、evidence_hint 由调用方补）。"""
+    paired = {q['id']: term['id'] for term, q in _naming_pairs(doc)}
+    questions = [dict(item) for item in doc.get('questions') or [] if not item.get('same_as')]
+    for item in questions:
+        if item['id'] in paired:
+            item['term_id'] = paired[item['id']]
     return {
         'version_no': int(doc.get('version_no') or 1),
         'version_label': version_label(doc),
@@ -703,7 +870,7 @@ def view(doc: dict) -> dict:
         'slices': slice_views(doc),
         'terms': {'aligned': list((doc.get('terms') or {}).get('aligned') or []),
                   'ambiguous': [dict(item) for item in (doc.get('terms') or {}).get('ambiguous') or []]},
-        'questions': [dict(item) for item in doc.get('questions') or []],
+        'questions': questions,
         'updated_at': doc.get('updated_at'),
     }
 
@@ -779,18 +946,22 @@ def main(argv: list) -> int:
 
         return decisions.main(command, args, root, _say)
     try:
-        if command == 'write':
-            if not args:
+        if command in ('write', 'full'):
+            import decisions
+
+            if command == 'write' and not args:
                 return _fail('用法：blueprint.py write <草稿.json>')
-            draft = json.loads(Path(args[0]).read_text(encoding='utf-8'))
-            doc = from_draft(draft, load(root))
-            save(root, doc)
-            _say(f"ok:{BLUEPRINT_REL}:{version_label(doc)}:{len(live_slices(doc))} 段")
-            return 0
-        if command == 'full':
-            doc = full(' '.join(args), load(root))
-            save(root, doc)
-            _say(f'ok:{BLUEPRINT_REL}:{version_label(doc)}:全量模式')
+            with decisions._locked(root):
+                previous = load(root)
+                if command == 'write':
+                    draft = json.loads(Path(args[0]).read_text(encoding='utf-8'))
+                    doc = from_draft(draft, previous)
+                    summary = f'{len(live_slices(doc))} 段'
+                else:
+                    doc = full(' '.join(args), previous)
+                    summary = '全量模式'
+                save(root, doc)
+            _say(f'ok:{BLUEPRINT_REL}:{version_label(doc)}:{summary}')
             return 0
         doc = load(root)
         if command == 'check':
