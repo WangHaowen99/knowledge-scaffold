@@ -41,7 +41,10 @@ mount_work="$(docker_host_path "$WORK")"
 MSYS_NO_PATHCONV=1 docker run --rm -m "${LF_BUILD_MEMORY:-3g}" -e MAVEN_OPTS="${LF_MAVEN_OPTS:--Xmx1536m}" \
   -v "$mount_work:/build" -v kbs-m2:/root/.m2 maven:3.9-eclipse-temurin-17 bash /build/build.sh
 
+lf_labels=()
+mapfile -t lf_labels < <(build_input_labels loop-forest)
 image_build --build-arg JRE_IMAGE="${LF_JRE_IMAGE:-eclipse-temurin:17-jre}" \
+  "${lf_labels[@]}" \
   --label "kb-suite.lf-baseline=solution:$solution" \
   -t "kb-suite/loop-forest:${KBS_BUILD_TAG:-$solution}" -t kb-suite/loop-forest:"${KBS_BUILD_TAG:-current}" \
   -f "$HERE/Dockerfile" "$WORK/lf-service/target"

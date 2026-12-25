@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 import enterprise_images as images
 from enterprise_cli import executable, run
@@ -28,6 +30,18 @@ GROUPS = {"build-da": ("deepanalyze-java",), "build-lf": ("loop-forest",),
           "build-dap": ("da-platform-knowledge", "dap-postgres"), "build-ojw": ("ojw-knora",),
           "build-gateway": ("kb-gateway", *ADAPTERS, *AUTHZ_ROLES),
           "build-enterprise": tuple(sorted(set(images.ROLES.values())))}
+
+
+def _log():
+    logger = logging.Logger("enterprise.build_plan", level=logging.INFO)
+    logger.addHandler(logging.StreamHandler())
+    return logger
+
+
+def _elapsed(started):
+    total = max(0, int(time.monotonic() - started))
+    minutes, secs = divmod(total, 60)
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
 
 
 def digest(value):
@@ -83,9 +97,10 @@ def sources(previous, preview, log, *, authz=False):
                  refs["core"]["sha"][:9], refs["runtime"]["sha"][:9])
         return refs
     refs = {}
-    for name, prefix in SOURCES.items():
-        if authz and name == "ojw-knora":
-            continue
+    items = [(name, prefix) for name, prefix in SOURCES.items() if not (authz and name == "ojw-knora")]
+    log.info("[源码] 正在解析上游仓库版本（%s）...", ", ".join(name for name, _ in items))
+    started = time.monotonic()
+    for name, prefix in items:
         branch, url = os.environ[prefix + "_BRANCH"], os.environ[prefix + "_URL"]
         identity = digest([branch, url])
         pinned = os.getenv(prefix + "_REF") if name != "solution" else None
@@ -100,6 +115,8 @@ def sources(previous, preview, log, *, authz=False):
                     refs[name]["trees"] = old["trees"]
                 else:
                     cache = Path(os.environ["KBS_CACHE_PATH"])
+                    if not preview:
+                        log.info("[源码] 正在拉取并校验 solution 提交 %s ...", sha[:9])
                     trees = solution_trees(cache, sha, url, preview)
                     if preview and sha in trees.values():
                         log.warning("Solution is not cached; plan includes all potentially changed modules.")
@@ -109,7 +126,19 @@ def sources(previous, preview, log, *, authz=False):
                 raise ValueError(f"Cannot resolve {name}; check source branch, access and network") from exc
             log.warning("Cannot refresh %s; keeping its last successful revision.", name)
             refs[name] = old
+    summary = ", ".join(f"{name}={entry.get('sha', '')[:9]}" for name, entry in refs.items())
+    log.info("[源码] 上游版本解析完成（%s，用时 %s）。", summary, _elapsed(started))
     return refs
+
+
+def _context_inputs(directory):
+    """Collect all build-relevant entries under a service context, ignoring tests and docs."""
+    ignored_top = {
+        "tests", "docs", "tools", "openapi", "README.md", ".gitignore", ".dockerignore",
+        ".git", "node_modules", "__pycache__", "dist", "build", ".pytest_cache",
+        ".venv", "coverage", "target", ".mypy_cache", ".ruff_cache",
+    }
+    return [entry for entry in sorted(directory.iterdir()) if entry.name not in ignored_top]
 
 
 def inputs(refs, *, authz=False, backends=None):
@@ -131,30 +160,40 @@ def inputs(refs, *, authz=False, backends=None):
         if unused_adapter or (not authz and role in AUTHZ_ROLES):
             continue
         directory = images.SUITE.parent / "authz" if role == "authz" else SERVICE / role
-        if role == "authz":
-            names = ("Dockerfile", "authz_service", "migrations", "model", "deploy/sources.yaml")
-            paths = [directory / name for name in names]
-        else:
-            paths = [directory / name for name in ("Dockerfile", "pyproject.toml", role.replace("-", "_"))]
-        if role == "authz-admin":
-            paths.append(directory / "frontend")
+        paths = _context_inputs(directory)
         if role in ADAPTERS:
-            paths.extend(SERVICE / "provider-kit" / name for name in ("pyproject.toml", "kb_provider_kit"))
+            paths.extend(_context_inputs(SERVICE / "provider-kit"))
         hashes[role] = images.digest_files(paths)
     return hashes
 
 
-def build(targets, refs, tag, spec):
+def build_label_env(role, fingerprint):
+    return f"KBS_BUILD_INPUT_{role.upper().replace('-', '_')}={fingerprint}"
+
+
+def build(targets, refs, tag, spec, *, input_hashes=None):
+    log = _log()
     env = dict(os.environ, KBS_BUILD_TAG=tag, ENTERPRISE_TAG=tag, KBGW_TAG=tag, OJW_TAG=tag, DA_IMAGE_TAG=tag,
                KBS_BUILD_SOLUTION=refs["solution"]["sha"], DA_CORE_REF=refs["core"]["sha"],
                DA_RUNTIME_REF=refs["runtime"]["sha"], OJW_KNORA_REF=refs.get("ojw-knora", {}).get("sha", ""),
                KBS_DA_SPEC_OUT=spec.as_posix(), KBS_SOURCE_CACHE=os.environ["KBS_CACHE_PATH"])
+    if input_hashes:
+        for role, value in input_hashes.items():
+            key, _, val = build_label_env(role, value).partition("=")
+            env[key] = val
     shell = str(executable(os.environ.get("KBS_BASH", "bash")))
+    steps = []
     if "loop-forest" in targets and "deepanalyze-java" not in targets:
-        # A preloaded DA image does not guarantee an initialized Maven volume.
-        run(shell, (ROOT / "kbsuite.sh").as_posix(), "build-da", env=dict(env, KBS_DEPS_ONLY="1"), cwd=ROOT)
+        steps.append(("build-da", ["deepanalyze-java (Maven 依赖)"], dict(env, KBS_DEPS_ONLY="1")))
     for command, roles in GROUPS.items():
         selected = sorted(set(roles) & targets)
         if selected:
-            env["KBS_BUILD_TARGETS"] = " ".join(selected)
-            run(shell, (ROOT / "kbsuite.sh").as_posix(), command, env=env, cwd=ROOT)
+            steps.append((command, selected, dict(env, KBS_BUILD_TARGETS=" ".join(selected))))
+    total = len(steps)
+    for index, (command, selected, step_env) in enumerate(steps, start=1):
+        started = time.monotonic()
+        log.info("[构建 %d/%d] 开始执行 %s（目标：%s）...", index, total, command, ", ".join(selected))
+        run(  # NOSONAR(S4721) Fixed repository script and predefined build group command.
+            shell, (ROOT / "kbsuite.sh").as_posix(), command, env=step_env, cwd=ROOT,
+        )
+        log.info("[构建 %d/%d] %s 完成（用时 %s）。", index, total, command, _elapsed(started))

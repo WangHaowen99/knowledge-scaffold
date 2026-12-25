@@ -20,6 +20,7 @@ import pytest
 from app.services.flow import model as flow_model
 from app.services.flow import view
 from app.services.flow import state as node_state
+from app.services.publish import readiness
 from tests import proc
 from tests.test_changesets import git, main_write, obj
 from tests.test_flow_states import env  # noqa: F401 - 共用 fixture
@@ -100,6 +101,36 @@ def test_confirm_and_first_baseline_record_the_mainline_revision(env):
     view.build(root)  # 第一次看到已满足完成判定的节点：记成基线，同样带主线提交
     record = node_state.load(root)["nodes"]["core.validate"]
     assert record["rev"] == head and _node(view.build(root), "core.validate")["state"] == "confirmed"
+
+
+def test_publish_repair_only_refreshes_changed_documents(env):
+    _, ws, _, pid, root = env
+    base = _validated(root)
+    main_write(root, "ontology/object/门店.md", obj("门店", "合成更新"))
+    head = git(root, "rev-parse", "HEAD").strip()
+    assert readiness.after_repair(ws, pid, base) is None
+    assert readiness.after_repair(ws, pid, head) == f"{VALIDATE} 门店 --since {base[:12]}"
+    assert _node(view.build(root), readiness.VALIDATE_NODE)["state"] == "stale"
+
+
+def test_script_recheck_requires_clean_check_and_keeps_review_flags(env, monkeypatch):
+    from app.kernel.changesets import gates
+
+    _, ws, _, pid, root = env
+    _validated(root)
+    main_write(root, "ontology/scripts/example.py", "# 合成脚本\n")
+    head = git(root, "rev-parse", "HEAD").strip()
+    node = readiness.VALIDATE_NODE
+    monkeypatch.setattr(gates, "run", lambda *_args: [{"severity": "错误"}])
+    assert readiness.after_repair(ws, pid, head) is None
+    assert _node(view.build(root), node)["state"] == "stale"
+    monkeypatch.setattr(gates, "run", lambda *_args: [])
+    node_state.mark_needs_review(root, [node], "import")
+    readiness.after_repair(ws, pid, head)
+    assert node_state.load(root)["nodes"][node].get("needs_review")
+    node_state.accept_review(root, node)
+    assert readiness.after_repair(ws, pid, head) is None
+    assert _node(view.build(root), node)["state"] == "confirmed"
 
 
 def test_stale_validate_refreshes_only_changed_entries_everywhere(env):

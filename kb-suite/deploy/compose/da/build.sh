@@ -53,8 +53,11 @@ MSYS_NO_PATHCONV=1 docker run --rm -m "${DA_BUILD_MEMORY:-4g}" -e MAVEN_OPTS="${
 
 if [ "${KBS_DEPS_ONLY:-0}" = 1 ]; then exit 0; fi
 DA_DIR="$WORK/agent-solution/common/agents/deepanalyze-java"
+da_labels=()
+mapfile -t da_labels < <(build_input_labels deepanalyze-java)
 image_build --build-arg PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple \
   --build-arg JRE_IMAGE="${DA_JRE_IMAGE:-eclipse-temurin:21-jre-jammy}" \
+  "${da_labels[@]}" \
   --label "kb-suite.da-baseline=core:$core runtime:$runtime solution:$solution" \
   -t "kb-suite/deepanalyze-java:${KBS_BUILD_TAG:-$solution}" -t "kb-suite/deepanalyze-java:${DA_IMAGE_TAG:-current}" \
   -f "$HERE/Dockerfile" "$DA_DIR"

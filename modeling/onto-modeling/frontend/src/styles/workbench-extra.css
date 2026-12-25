@@ -1,5 +1,11 @@
 /* 工作台里设计稿没有单独画、产品需要的几处：消息旁的复制 / 沉淀按钮、流式光标、输入框弹出的菜单 */
 .wb-msg{position:relative}
+.wb-simulation-data{margin:10px 0;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.wb-simulation-data summary{cursor:pointer;color:var(--blue2);width:fit-content}
+.wb-simulation-data[open] summary{margin-bottom:6px}
+.wx-proc .ds.wb-simulation-wait{color:var(--blue2);font-weight:600}
+.wb-next-step{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:12px;padding:10px 0 2px;border-top:1px solid var(--line);font-size:14px;line-height:1.7;color:var(--ink2)}
+.wb-next-step strong{color:var(--blue2);font-weight:600}
 .wb-msg>p{margin:0 0 10px}
 .wb-msg>ul,.wb-msg>ol{margin:0 0 10px;padding-left:22px}
 .wb-msg>pre,.wb-msg code{font-family:var(--mono);font-size:12.5px}

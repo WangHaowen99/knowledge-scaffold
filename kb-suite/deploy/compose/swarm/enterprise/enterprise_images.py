@@ -71,10 +71,7 @@ def fingerprint(role):
     elif role == "execution":
         inputs.extend(patches / name for name in ("swarm", "agent-core", "agent-gateway", "plugins"))
         inputs.extend(p for p in sorted((HERE / "dependencies").iterdir()) if p.name != "control-plane")
-        desktop_modules = (
-            "desktop_mcp.py", "desktop_model.py", "enterprise_model_ticket.py", "desktop_extension_skill.py",
-        )
-        inputs.extend(SUITE / "desktop-enterprise/server" / module for module in desktop_modules)
+        inputs.append(SUITE / "desktop-enterprise/server")
         inputs.extend([HERE / "desktop_api.py", HERE / "Dockerfile.execution", HERE / "run-agentservers.sh",
                        HERE / "verify_runtime.py", HERE / "normalize_sources.py",
                        HERE / "migrate_plugins.py", SUITE / "harness/da-harness", SUITE / "harness/lf-harness",

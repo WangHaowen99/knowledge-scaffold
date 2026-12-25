@@ -3,8 +3,8 @@ import threading
 import time
 import pytest
 
-from evaluation.core import Failure
-from test_evaluation import consumer_data_source, environment, preparation, wait
+from evaluation.core import Failure, digest
+from test_evaluation import consumer_data_source, environment, preparation, rejecting_imports, wait
 
 
 def eval_set(client, count, name):
@@ -89,6 +89,87 @@ def test_selected_global_model_answers_every_case_and_must_stay_enabled(environm
 
 PERSONAL_MODEL = {'id': 'user:synthetic_personal', 'scope': 'user', 'name': 'Synthetic personal',
                   'model': 'synthetic-personal', 'provider': 'openai', 'enabled': True, 'is_default': False}
+
+
+def test_snapshot_tracks_only_effective_selected_parameters(environment):
+    from evaluation.artifacts import model_details
+
+    client, _app, deps, _cfg = environment
+    selected = dict(PERSONAL_MODEL)
+    deps.profiles.append(selected)
+    prep = preparation(client)
+    cases = eval_set(client, 1, 'Synthetic parameters')
+    snapshots = []
+    for index, (temperature, limit) in enumerate([(0.25, 128), (0.65, 256), (0.25, 128)]):
+        selected.update(temperature=temperature, max_tokens=limit)
+        deps.profiles[0]['name'] = f'Unrelated {index}'
+        response = start(client, prep, cases, f'run_params_{index}', model_profile_id=selected['id'])
+        result = wait(client, response.json()['id'])
+        assert result['status'] == 'completed', result
+        snapshot = result['model']
+        assert snapshot == result['summary']['model']
+        assert result['summary']['inputs']['fingerprint']['model_profile_digest'] == snapshot['revision']
+        assert 'profiles' not in snapshot
+        assert snapshot['parameters']['temperature'] == temperature
+        assert snapshot['parameters']['max_tokens'] == limit
+        assert f'max_tokens={limit}' in model_details(result)[1]
+        snapshots.append(snapshot)
+        if index == 0:
+            original = result['id']
+    assert snapshots[0] == snapshots[2]
+    assert snapshots[0]['revision'] != snapshots[1]['revision']
+    assert client.get(f'/evaluation/api/runs/{original}').json()['model'] == snapshots[0]
+
+
+@pytest.mark.parametrize('with_profile_digest', [False, True])
+@pytest.mark.parametrize('changed', [False, True])
+def test_legacy_judge_resume_preserves_original_model_and_answer(
+    environment, monkeypatch, changed, with_profile_digest,
+):
+    client, app, deps, _cfg = environment
+    deps.judge_fail = True
+    original = {'default_profile_id': 'global:synthetic', 'profiles': deps.profiles}
+    legacy = dict(id=original['default_profile_id'], revision=digest(original), profiles=original)
+    if with_profile_digest:
+        legacy['profile_digest'] = digest(deps.profiles[0])
+    with monkeypatch.context() as patch:
+        patch.setattr(app.state.engine.consumer, 'profile', lambda *_args: legacy)
+        response = start(client, preparation(client), eval_set(client, 1, 'Legacy answer'), 'legacy_answer')
+        rid = response.json()['id']
+        assert wait(client, rid)['status'] == 'interrupted'
+    assert len(deps.submissions) == 1
+    deps.judge_fail = False
+    if with_profile_digest:
+        deps.profiles.append(dict(PERSONAL_MODEL))
+    if changed:
+        deps.profiles[0]['model'] = 'synthetic-changed'
+    assert client.post(f'/evaluation/api/runs/{rid}/resume', json={}).is_success
+    result = wait(client, rid)
+    if changed:
+        assert result['status'] == 'interrupted' and result['error']['code'] == 'configuration_changed'
+    else:
+        assert result['status'] == 'completed', result
+    assert result['model'] == {key: value for key, value in legacy.items() if key != 'profiles'}
+    assert len(deps.submissions) == 1
+
+
+def test_legacy_resume_submits_unanswered_case_without_new_revision(environment, monkeypatch):
+    client, app, deps, _cfg = environment
+    original = {'default_profile_id': 'global:synthetic', 'profiles': deps.profiles}
+    selected = 'global:synthetic_alt'
+    legacy = dict(id=selected, revision=digest(original), profiles=original)
+    _, restore = rejecting_imports(deps, 'ontology_name_conflict')
+    with monkeypatch.context() as patch:
+        patch.setattr(app.state.engine.consumer, 'profile', lambda *_args: legacy)
+        response = start(client, preparation(client), eval_set(client, 1, 'Legacy submission'),
+                         'legacy_submission', model_profile_id=selected)
+        rid = response.json()['id']
+        assert wait(client, rid)['error']['code'] == 'package_name_conflict'
+    assert not deps.submissions
+    restore()
+    assert client.post(f'/evaluation/api/runs/{rid}/resume', json={}).is_success
+    assert wait(client, rid)['status'] == 'completed'
+    assert deps.submitted_models == [selected]
 
 
 def test_selected_personal_model_answers_every_case_and_must_stay_enabled(environment):

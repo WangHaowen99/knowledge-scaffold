@@ -238,6 +238,21 @@ def _states(root, **overrides) -> dict:
     return out
 
 
+def test_validation_precedes_resuming_synthetic_simulation(api):
+    _, _, _, root = api
+    context = {"interrupted": {"id": "synthetic", "node": "trace.trace", "label": "场景模拟"},
+               "stale_upstream": {"core.validate": "求解契约"}}
+    for state in ("stale", "ready"):
+        states = _states(root, core_validate=state, trace_trace="stale", core_publish="not_ready")
+        suggestion = _suggest(root, states, context)
+        assert suggestion["primary"]["action"]["command"] == "/ontology-validate"
+        assert suggestion["mode"] == "normal"
+        assert _suggest(root, states, {**context, "question": {"id": "demo"}})["mode"] == "waiting_decision"
+        other = {**context, "interrupted": {"id": "demo", "node": "core.object"}}
+        assert _suggest(root, states, other)["mode"] == "interrupted"
+    assert _suggest(root, _states(root, trace_trace="stale"), context)["primary"]["action"]["type"] == "resume_exec"
+
+
 def test_flow_rules_in_order(api):
     """推荐五级在项目装配好的流程上（每级的表驱动用例在 test_node_names_and_levels）：命中就停，一次只推一个节点。"""
     _, _, _, root = api

@@ -130,6 +130,24 @@ def test_build_inputs_and_sources_follow_knowledge_mode(tmp_path, monkeypatch, a
     assert git.call_count == (3 if authz else 4)
 
 
+def test_authz_admin_input_fingerprint_includes_frontend(tmp_path, monkeypatch):
+    import build_plan
+    refs = {name: {"sha": "1" * 40} for name in ("solution", "core", "runtime")}
+    refs["solution"]["trees"] = dict.fromkeys(build_plan.TREES, "1" * 40)
+    captured = {}
+    real_digest = build_plan.images.digest_files
+
+    def spy_digest(paths):
+        if any(Path(p).parent.name == "authz-admin" for p in paths):
+            captured["paths"] = [Path(p).name for p in paths]
+        return real_digest(paths)
+
+    monkeypatch.setattr(build_plan.images, "digest_files", spy_digest)
+    build_plan.inputs(refs, authz=True, backends=("dap", "weknora"))
+    assert "frontend" in captured.get("paths", [])
+    assert "authz_admin" in captured.get("paths", [])
+
+
 
 def test_retried_first_install_reuses_built_images_with_matching_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(start, "docker_path", lambda: "/usr/bin/docker")
@@ -185,7 +203,7 @@ def test_failed_build_records_images_that_were_built(tmp_path, monkeypatch):
     monkeypatch.setattr(releases, "pin", Mock())
 
 
-    def failing_build(targets, refs, tag, spec):
+    def failing_build(targets, refs, tag, spec, **_kwargs):
         raise ValueError("build failed")
 
     monkeypatch.setattr(releases.build_plan, "build", failing_build)
@@ -240,3 +258,49 @@ def test_offline_sources_skip_network_resolution(tmp_path, monkeypatch):
     path.write_text(json.dumps(refs))
     with pytest.raises(ValueError, match="KBS_OFFLINE_SOURCES"):
         build_plan.sources({}, False, Mock(), authz=True)
+
+
+def test_build_qualified_verifies_kb_suite_image_input_label(monkeypatch):
+    def inspect_ok(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=b"fp123 authz-admin\n")
+
+    def inspect_stale(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=b"oldfp authz-admin\n")
+
+    def inspect_unlabeled(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=b"<no value> <no value>\n")
+
+    monkeypatch.setattr(releases, "run", inspect_ok)
+    assert releases.build_qualified("/usr/bin/docker", "kb-suite/authz-admin:knowledge", "authz-admin", "fp123")
+    monkeypatch.setattr(releases, "run", inspect_stale)
+    assert not releases.build_qualified("/usr/bin/docker", "kb-suite/authz-admin:knowledge", "authz-admin", "fp123")
+    monkeypatch.setattr(releases, "run", inspect_unlabeled)
+    assert not releases.build_qualified("/usr/bin/docker", "kb-suite/authz-admin:knowledge", "authz-admin", "fp123")
+
+
+def test_context_inputs_automatically_pick_up_new_service_assets(tmp_path):
+    import build_plan
+    svc = tmp_path / "svc"
+    (svc / "frontend").mkdir(parents=True)
+    (svc / "tests").mkdir()
+    (svc / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (svc / "README.md").write_text("doc\n", encoding="utf-8")
+    (svc / "tests/test_x.py").write_text("pass\n", encoding="utf-8")
+    (svc / "frontend/app.js").write_text("console.log(1)\n", encoding="utf-8")
+    names = [p.name for p in build_plan._context_inputs(svc)]
+    assert "Dockerfile" in names and "frontend" in names
+    assert "tests" not in names and "README.md" not in names
+
+
+def test_all_apt_dockerfiles_support_apt_mirror():
+    repo_root = Path(__file__).resolve().parents[4]
+    missing = []
+    for dockerfile in sorted(repo_root.glob("kb-suite/**/Dockerfile*")):
+        if not dockerfile.is_file():
+            continue
+        text = dockerfile.read_text(encoding="utf-8")
+        if "apt-get" in text and "ARG APT_MIRROR" not in text:
+            missing.append(str(dockerfile.relative_to(repo_root)))
+    assert missing == []
+
+
