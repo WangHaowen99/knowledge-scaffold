@@ -1,5 +1,5 @@
 // The 文件 tab: the knowledge base home (pipeline numbers, status bar, folder cards) or a folder, and its files.
-import { AlertCircle, ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, ArrowRight, ChevronLeft, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
@@ -31,6 +31,49 @@ import { uploadTypeTag } from './uploadHelpers';
 import { Badge, Button, Empty, Spinner, useConfirm } from './ui';
 
 const LIST_LIMIT = 200;
+
+function pageNumbers(current: number, count: number) {
+  if (count <= 7) return Array.from({ length: count }, (_, index) => index + 1);
+  if (current <= 4) return [1, 2, 3, 4, 5, null, count];
+  if (current >= count - 3) return [1, null, count - 4, count - 3, count - 2, count - 1, count];
+  return [1, null, current - 1, current, current + 1, null, count];
+}
+
+function FilePager({ offset, total, shown, onChange }: {
+  offset: number;
+  total: number;
+  shown: number | undefined;
+  onChange: (offset: number) => void;
+}) {
+  const current = offset / LIST_LIMIT + 1;
+  const count = Math.max(current, Math.ceil(total / LIST_LIMIT));
+  if (count === 1) return null;
+  return (
+    <nav className="files-pager" aria-label="文件分页" aria-busy={shown === undefined}>
+      <span className="files-pager-range" aria-live="polite" aria-atomic="true">
+        {shown ? <><strong>{offset + 1}–{offset + shown}</strong> / 共 {total} 个</> : shown === undefined ? '加载中…' : '—'}
+      </span>
+      <div className="files-pager-controls">
+        <button type="button" aria-label="上一页" disabled={current === 1} onClick={() => onChange(offset - LIST_LIMIT)}>
+          <ChevronLeft size={16} aria-hidden="true" /><span>上一页</span>
+        </button>
+        <div className="files-pager-pages">
+          {pageNumbers(current, count).map((number, index) => number === null ? (
+            <span key={`gap-${index}`} className="files-pager-gap" aria-hidden="true">…</span>
+          ) : (
+            <button key={number} type="button" aria-label={`第 ${number} 页`} aria-current={current === number ? 'page' : undefined}
+              onClick={() => onChange((number - 1) * LIST_LIMIT)}>{number}</button>
+          ))}
+        </div>
+        <span className="files-pager-compact" aria-current="page">{current} / {count}</span>
+        <button type="button" aria-label="下一页" disabled={current >= count} onClick={() => onChange(offset + LIST_LIMIT)}>
+          <span>下一页</span><ChevronRight size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 /** The home shows the first top-level folders in the same order as the sidebar. */
 const HOME_CARDS = 3;
 /** A folder shows its subfolders as cards while they fit one row; more become a compact list. */
@@ -347,7 +390,15 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
   const filtering = Boolean(query.trim() || status);
   // a folder shows its own files; a filter looks through the folder and everything below it
   const levelOnly = foldersAvailable && !filtering;
-  const key = documentListKey(kb.id, folder, query, status, levelOnly);
+  const scope = documentListKey(kb.id, folder, query, status, levelOnly);
+  const [position, setPosition] = useState({ scope, offset: 0, total: 0 });
+  if (position.scope !== scope) setPosition({ scope, offset: 0, total: 0 });
+  const offset = position.offset;
+  const key = JSON.stringify([scope, offset]);
+  const listViewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (listViewport.current) listViewport.current.scrollTop = 0;
+  }, [key]);
   // A filtered enterprise page cannot vouch for any other page, even in the same library.
   const pages = useMemo(() => rpc.enterprise ? new DocumentListCache() : workspacePages, [key, workspacePages]);
   const activeKey = useRef<string | null>(key);
@@ -377,16 +428,23 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
         folder: folder || undefined,
         recursive: levelOnly ? false : undefined,
         limit: LIST_LIMIT,
+        offset,
         include_summary: false,
       });
       if (activeKey.current !== key || version !== requestVersion.current) return;
       const items = res.items.filter((d) => !deleted.current.has(d.id));
+      const visibleTotal = Math.max(0, res.total - res.items.length + items.length);
+      if (offset > 0 && offset >= visibleTotal) {
+        pages.forget(key);
+        setPosition({ scope, offset: Math.max(0, Math.ceil(visibleTotal / LIST_LIMIT) - 1) * LIST_LIMIT, total: visibleTotal });
+        return;
+      }
       const opened = detail.current.openDoc;
-      if (rpc.enterprise && !filtering && opened && res.total <= res.items.length &&
+      if (rpc.enterprise && !filtering && !offset && opened && res.total <= res.items.length &&
           pages.get(key)?.items.some((item) => item.id === opened) && !items.some((item) => item.id === opened)) {
         detail.current.onOpenDoc(null);
       }
-      pages.set(key, { items, total: Math.max(0, res.total - res.items.length + items.length) });
+      pages.set(key, { items, total: visibleTotal });
       setFailedKey(null);
       refreshView((n) => n + 1);
       if (!filtering) {
@@ -403,7 +461,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
       setFailedKey(key);
       notify(errorText(err), true);
     }
-  }, [kb.id, key, pages, query, status, folder, levelOnly, filtering, notify]);
+  }, [kb.id, scope, offset, key, pages, query, status, folder, levelOnly, filtering, notify]);
 
   useEffect(() => {
     lastTotal.current = null;
@@ -449,7 +507,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
   const listed = !atRoot && children.length > SUBFOLDER_CARDS;
   const showQuestions = has(kb, 'questions');
   const documentIds = new Set(docs?.map((doc) => doc.id));
-  const transfers = uploads.filter((u) => !u.error && !status && !documentIds.has(u.docId ?? '')
+  const transfers = offset ? [] : uploads.filter((u) => !u.error && !status && !documentIds.has(u.docId ?? '')
     && (!foldersAvailable || (filtering ? !folder || u.folder === folder || u.folder.startsWith(folder + '/') : u.folder === folder))
     && u.fileName.toLowerCase().includes(query.trim().toLowerCase()));
   const canUpload = has(kb, 'ingest.file');
@@ -587,6 +645,12 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
     </table>
   );
 
+  const pagerTotal = docs === null ? position.total : total;
+  const pager = (
+    <FilePager offset={offset} total={pagerTotal} shown={docs?.length}
+      onChange={(nextOffset) => setPosition({ scope, offset: nextOffset, total: pagerTotal })} />
+  );
+
   const listBody =
     transfers.length ? <div className="files-table-scroll">{table(docs ?? [])}</div> : docs === null ? (
       <div className="empty">
@@ -604,10 +668,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
           hint={canUpload ? '用右上角的「上传」添加文件，或者把文件拖到页面上。' : undefined} />
       )
     ) : (
-      <>
-        <div className="files-table-scroll">{table(docs)}</div>
-        {total > docs.length ? <div className="muted list-more">仅显示最近 {docs.length} 个，共 {total} 个</div> : null}
-      </>
+      <div className="files-table-scroll">{table(docs)}</div>
     );
 
   if (openDoc) {
@@ -627,7 +688,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
       <div className={`files-split ${listHidden ? 'files-split-hidden' : ''}`}>
         {listHidden ? null : (
           <div className="file-list">
-            <div className="file-list-body">
+            <div className="file-list-body" key={key}>
               {(docs ?? []).map((doc) => (
                 <button key={doc.id} className={`file-item ${openDoc === doc.id ? 'file-item-active' : ''}`} onClick={() => onOpenDoc(doc.id)}>
                   <TypeTag type={typeTag(doc)} />
@@ -651,6 +712,7 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
                 </button>
               ))}
             </div>
+            {pager}
           </div>
         )}
         <DocDrawer
@@ -690,14 +752,14 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
 
   const failures = failureSummary(docs ?? []);
   return (
-    <div className="files">
+    <div className="files-layout">
       {empty ? (
         <div className="files-empty">
           <Empty icon={canUpload ? <Upload size={28} /> : <FileText size={28} />}
             title={canUpload ? '还没有文档' : '暂无可读文档'} action={canUpload ? emptyAction : undefined} />
         </div>
       ) : (
-        <>
+        <div className="files" ref={listViewport}>
           {atRoot ? (
             <Overview
               kb={kb}
@@ -769,8 +831,9 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
             </div>
           ) : null}
           {listBody}
-        </>
+        </div>
       )}
+      {!empty && pager}
     </div>
   );
 }

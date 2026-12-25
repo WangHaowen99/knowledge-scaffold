@@ -651,7 +651,12 @@ audio.file-media { background: transparent; }
 @media (max-width: 720px) { .media-fields { grid-template-columns: minmax(0, 1fr); } }
 
 /* 文件 tab: knowledge base home and folders */
-.files { display: flex; flex-direction: column; gap: 16px; container: file-list / inline-size; }
+.files-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.files {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto;
+  gap: 16px; container: file-list / inline-size;
+}
+.files > * { flex-shrink: 0; }
 .overview {
   display: grid; grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); align-items: center; gap: 28px; padding: 22px 0 22px 28px;
   border: 1px solid var(--color-border-default); border-radius: var(--radius-xl, 16px);
@@ -791,7 +796,39 @@ audio.file-media { background: transparent; }
 .filter-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); }
 .select.filter-select { width: auto; height: 32px; padding: 0 28px 0 12px; border-radius: var(--radius-full, 9999px); }
 .list-empty { padding: 18px 4px; font-size: var(--font-size-sm); }
-.list-more { margin-top: 10px; font-size: var(--font-size-sm); }
+.main-body:has(> .files-layout > .files-pager) { padding-bottom: 14px; }
+.files-pager {
+  container: pager / inline-size;
+  display: flex; align-items: center; justify-content: space-between; flex: none; flex-wrap: wrap; gap: 8px;
+  padding: 12px 0 0; border-top: 1px solid var(--color-border-default);
+  font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; color: var(--color-text-tertiary);
+}
+.files-pager-range { white-space: nowrap; }
+.files-pager-range strong { font-weight: 600; color: var(--color-text-primary); }
+.files-pager-controls, .files-pager-pages { display: flex; align-items: center; gap: 4px; }
+.files-pager-controls { gap: 8px; }
+.files-pager button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-width: 32px; height: 32px; padding: 0 9px; border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md); background: var(--color-surface-card); cursor: pointer;
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+.files-pager-pages button { padding: 0 6px; border-color: transparent; }
+.files-pager button:hover:not(:disabled):not([aria-current]) { color: var(--color-text-primary); background: var(--color-surface-hover); }
+.files-pager button[aria-current] {
+  color: var(--color-action-primary); background: var(--color-action-primary-subtle); font-weight: 600; cursor: default;
+}
+.files-pager button:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: -2px; }
+.files-pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+.files-pager-gap { min-width: 24px; text-align: center; color: var(--color-text-secondary); }
+.files-pager-compact { display: none; }
+@container pager (max-width: 640px) {
+  .files-pager-range { font-size: var(--font-size-xs); }
+  .files-pager-pages, .files-pager-controls button span { display: none; }
+  .files-pager-controls button { width: 34px; height: 34px; padding: 0; }
+  .files-pager-compact { display: inline; white-space: nowrap; color: var(--color-text-primary); font-weight: 500; }
+}
+.file-list > .files-pager { padding-top: 8px; }
 .crumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 15px; color: var(--color-text-secondary); }
 .crumbs button { border: 0; background: none; padding: 2px 4px; border-radius: var(--radius-sm); cursor: pointer; color: inherit; }
 .crumbs button:hover { background: var(--color-surface-hover); color: var(--color-text-primary); }
