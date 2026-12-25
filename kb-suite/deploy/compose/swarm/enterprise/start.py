@@ -47,14 +47,21 @@ ADAPTER_KEY_ENVS = {"dap": "DA_KB_ADAPTER_KEY", "weknora": "WEKNORA_ADAPTER_KEY"
 CHECK_PORTS = """import socket, sys, time
 pending = [('agentserver', int(sys.argv[1]) + index) for index in range(int(sys.argv[4]))]
 pending.append(('gateway', int(sys.argv[2])))
-deadline = time.monotonic() + int(sys.argv[3])
+started = time.monotonic()
+last_log = started
+deadline = started + int(sys.argv[3])
 while pending:
     try:
         with socket.create_connection(pending[0], timeout=2):
             pending.pop(0)
     except OSError:
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             sys.exit('Not ready: %s:%s' % pending[0])
+        if now - last_log >= 10:
+            print('  [等待] 仍在等待 %s:%s 就绪（已等待 %ds）...' % (pending[0][0], pending[0][1], int(now - started)),
+                  file=sys.stderr, flush=True)
+            last_log = now
         time.sleep(2)
 """
 
@@ -66,7 +73,9 @@ def get(url):
 plugins = get(f'http://gateway:{sys.argv[1]}/api/application-plugins')['plugins']
 if not any(p.get('plugin_id') == 'kb-manager' and p.get('enabled') and p.get('entry_url') for p in plugins):
     sys.exit('Gateway did not load kb-manager. Check EXTENSION_DIRS and the execution image.')
-deadline = time.monotonic() + int(sys.argv[2])
+started = time.monotonic()
+last_log = started
+deadline = started + int(sys.argv[2])
 while True:
     try:
         health = get('http://kb-gateway:8080/healthz')
@@ -78,8 +87,13 @@ while True:
             print('Knowledge gateway mode differs from Compose:', health.get('authz_mode'), file=sys.stderr)
         print('Knowledge gateway: authz_mode=%s, ready=%s' % (health.get('authz_mode'), ','.join(sys.argv[4:])))
         break
-    if time.monotonic() >= deadline:
+    now = time.monotonic()
+    if now >= deadline:
         sys.exit('Knowledge backends not ready: ' + ', '.join(pending))
+    if now - last_log >= 10:
+        print('  [等待] 知识后端尚未全部就绪（待就绪：%s，已等待 %ds）...' % (','.join(pending), int(now - started)),
+              file=sys.stderr, flush=True)
+        last_log = now
     time.sleep(2)
 """  # NOSONAR(S5332) Service discovery and health checks on private Compose networks.
 
@@ -331,7 +345,8 @@ def frontend_url(config, service):
 
 def wait_http(user, manager, timeout, *, authorized=False, check_identity=False, refresh_manager=None):
     opener = build_opener(ProxyHandler({}))
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
     checks = [(manager, 200), (user, 200), (contexts, 401)]
     if authorized:
@@ -339,6 +354,7 @@ def wait_http(user, manager, timeout, *, authorized=False, check_identity=False,
     if check_identity:
         checks.extend((urljoin(base, "/idp/v1/auth/public_key"), 200) for base in (manager, user))
     for endpoint, expected in checks:
+        last_log = time.monotonic()
         while True:
             wrong_page = False
             try:
@@ -360,8 +376,13 @@ def wait_http(user, manager, timeout, *, authorized=False, check_identity=False,
                 refresh_manager = None
             elif wrong_page:
                 raise ValueError("Manager did not serve enterprise authz-admin. Check the nginx template mount.")
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise ValueError(f"Readiness timeout: {endpoint} (HTTP {status})")
+            if now - last_log >= 10:
+                LOG.info("  [等待] 正在探测 %s（当前状态=%s，已等待 %ds）...",
+                         endpoint, status or "未响应", int(now - started))
+                last_log = now
             time.sleep(2)
 
 
@@ -569,15 +590,23 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         # Make the authorization page available before starting Manager Web.
         run_up(app, PLATFORM[:5], timeout, reconcile=True)
         run_up(kb, ("authz-postgres",), timeout, reconcile=True)
-        run(*kb, "run", "--rm", "--no-deps", "authz-migrate")  # NOSONAR(S4721) Fixed Compose migration service
+        LOG.info("[初始化] 正在执行知识权限库迁移（authz-migrate）...")
+        migrate_flags = ["--pull", "never"] if os.getenv("KBS_OFFLINE_BUNDLE") else []
+        run(  # NOSONAR(S4721) Fixed Compose migration service
+            *kb, "run", "--rm", "--no-deps", *migrate_flags, "authz-migrate",
+        )
         run_up(kb, ("openfga",), timeout, reconcile=True)
         run_up(kb, ("authz", "authz-admin"), timeout, reconcile=True)
         if settings is None and "dap" in backends:
             run_up(kb, ("dap-postgres",), timeout, reconcile=True)
+            LOG.info("[初始化] 正在初始化 DA 知识库结构与模型配置 ...")
             provision.configure_dap(kb, knowledge["services"]["da-engine"]["environment"], preserve_existing=True)
         if "weknora" in backends:
             run_up(kb, PROVIDERS["weknora"][1][:-1], timeout, reconcile=True)
+            LOG.info("[初始化] 正在初始化 WeKnora 知识后端（注册租户与模型配置）...")
             provision.configure_weknora(kb, config_dir)
+            if settings is not None and not (settings / "enterprise/weknora.ready").exists():
+                first_install.private_write(settings / "enterprise/weknora.ready", "1\n")
             run_up(kb, ("weknora-adapter",), timeout, reconcile=True)
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
@@ -589,10 +618,12 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
     verify_running(app, expected, verify_control_plane.SERVICES)
     if settings is not None:
         model = first_install.values(settings / "secrets.env")
+        LOG.info("[初始化] 正在检查并初始化知识库存储 ...")
         provision.initialize_knowledge(kb, settings, model, run_up, timeout)
     run_up(kb, stores, timeout, reconcile=bool(backends))
     run_up(kb, ENGINES, timeout, reconcile=bool(backends))
     if settings is not None:
+        LOG.info("[初始化] 正在校验并同步应用插件数据（seed_plugins）...")
         seed_plugins(app)
     if (desktop or desktop_cleared) and "desktop-https" not in services:
         desktop_tls.stop_gateway(docker_path(), app, project=platform["name"], runner=run)
@@ -603,17 +634,27 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         reconcile_service(app, "desktop-https", timeout)
     if settings is not None:
         verify_running(app, expected, PLATFORM[6:])
+    LOG.info("[检查] 正在等待 agentserver 与 gateway 端口就绪 ...")
     check_ports(app, platform, timeout)
     if backends:
+        LOG.info("[检查] 正在等待知识网关及后端就绪（%s）...", ",".join(backends))
         check_knowledge(app, platform, timeout, backends, knowledge)
     if settings is not None:
+        LOG.info("[初始化] 正在初始化管理台、默认组织与权限配置 ...")
         provision.initialize_manager(app, settings, platform, model)
         if backends:
             provision.initialize_authorization(kb, settings)
         provision.connect_hub_sources(app, settings, platform, LOG)
         LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
+        if employee.demonstration():
+            LOG.info("Demo employee password files: %s | %s",
+                     settings / "enterprise/demo/pw-owner", settings / "enterprise/demo/pw-reader")
+        elif employee.external_oauth2():
+            LOG.info("Enterprise OAuth 2.0 config file: %s", settings / "federation/connections.json")
+    LOG.info("[检查] 正在探测用户端与管理台 HTTP 入口 ...")
     user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends), app=app)
     if settings is not None:
+        LOG.info("[检查] 正在验证首次登录入口 ...")
         try:
             provision.verify_first_access(settings, user, min(90, timeout))
         except (OSError, KeyError, json.JSONDecodeError) as exc:
@@ -632,7 +673,12 @@ def check_ports(app, platform, timeout):
 
 
 def reconcile_service(app, name, timeout):
-    run(*app, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", str(timeout), name)
+    flags = ["--no-build", "--no-deps"]
+    if os.getenv("KBS_OFFLINE_BUNDLE"):
+        flags.extend(["--pull", "never"])
+    run(  # NOSONAR(S4721) Fixed Compose service reconciliation with validated argv.
+        *app, "up", "-d", *flags, "--wait", "--wait-timeout", str(timeout), name,
+    )
 
 
 def check_http(platform, timeout, managed, *, authorized=False, app=None):
@@ -660,8 +706,8 @@ def check_knowledge(app, platform, timeout, backends, knowledge):
     )
 
 
-def offline_groups():
-    return PLATFORM + ("desktop-https",), stores_for(("dap",)) + ENGINES + AUTHORIZATION
+def offline_groups(backends=('dap',)):
+    return PLATFORM + ("desktop-https",), stores_for(backends) + ENGINES + AUTHORIZATION
 
 
 def managed_groups(platform_config=None):

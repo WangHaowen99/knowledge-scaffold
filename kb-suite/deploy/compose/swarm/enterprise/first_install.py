@@ -76,16 +76,71 @@ def add_values(path, additions):
 
 DEMO_OFFLINE = "http://127.0.0.1:1/v1"
 MODEL_FIELDS = ("KBS_LLM_BASE_URL", "KBS_LLM_API_KEY")
+OPTIONAL_MODEL_FIELDS = (
+    "DA_MODEL_NAME", "LF_MODEL_NAME", "DA_KB_CHAT_MODEL", "DA_KB_EMBED_MODEL",
+    "WEKNORA_CHAT_MODEL", "WEKNORA_EMBED_MODEL", "WEKNORA_EMBED_DIM",
+)
 
 
-def _prompt_model_setting(name):
+def _prompt_model_setting(message, *, secret=False):
     # Keep the prompt on stderr and on the same line as the user's input.
     prompt = logging.Logger("enterprise.install.prompt", level=logging.INFO)
     handler = logging.StreamHandler()
     handler.terminator = ""
     prompt.addHandler(handler)
-    prompt.info("WorkSwarm 首次部署，请输入 %s: ", name)
-    return (getpass.getpass("") if name.endswith("KEY") else input()).strip()
+    prompt.info("%s", message)
+    return (getpass.getpass("") if secret else input()).strip()
+
+
+def _record_setting(additions, current, name, value, *, quote=True):
+    if any(c in value for c in "\r\n'"):
+        raise ValueError(f"Unsupported format for {name}")
+    additions[name] = f"'{value}'" if quote else value
+    current[name] = value
+
+
+def _prompt_interactive_models(current, additions, *, path, weknora_enabled):
+    if not current.get("KBS_LLM_BASE_URL"):
+        value = os.getenv("KBS_LLM_BASE_URL", "").strip()
+        if not value:
+            value = _prompt_model_setting(
+                f"WorkSwarm 首次部署，请输入 KBS_LLM_BASE_URL [{DEMO_OFFLINE}，回车使用演示占位]: "
+            ) or DEMO_OFFLINE
+        _record_setting(additions, current, "KBS_LLM_BASE_URL", value)
+    placeholder = current["KBS_LLM_BASE_URL"] == DEMO_OFFLINE
+    if not current.get("KBS_LLM_API_KEY"):
+        value = os.getenv("KBS_LLM_API_KEY", "").strip()
+        if not value:
+            hint = "留空自动生成随机占位密钥" if placeholder else "不回显，必填"
+            value = _prompt_model_setting(
+                f"WorkSwarm 首次部署，请输入 KBS_LLM_API_KEY [{hint}]: ", secret=True
+            )
+            if not value and placeholder:
+                value = secrets.token_urlsafe(32)
+        if not value:
+            raise ValueError(f"Set KBS_LLM_API_KEY in {path} or the environment, then run ./kbsuite.sh again")
+        _record_setting(additions, current, "KBS_LLM_API_KEY", value)
+    chat_default = "login-only" if placeholder else "qwen-plus"
+    embed_default = "login-only" if placeholder else "text-embedding-v4"
+    chat_entered = None
+    if not current.get("DA_KB_CHAT_MODEL") and not os.getenv("DA_KB_CHAT_MODEL", "").strip():
+        chat_entered = _prompt_model_setting(
+            f"WorkSwarm 首次部署，请输入对话模型名 DA_KB_CHAT_MODEL [{chat_default}]: "
+        )
+        chat_value = chat_entered or chat_default
+        _record_setting(additions, current, "DA_KB_CHAT_MODEL", chat_value)
+        if weknora_enabled or chat_entered or placeholder:
+            for alias in ("DA_MODEL_NAME", "LF_MODEL_NAME", "WEKNORA_CHAT_MODEL"):
+                if not current.get(alias) and not os.getenv(alias, "").strip():
+                    _record_setting(additions, current, alias, chat_value)
+    if not current.get("DA_KB_EMBED_MODEL") and not os.getenv("DA_KB_EMBED_MODEL", "").strip():
+        embed_entered = _prompt_model_setting(
+            f"WorkSwarm 首次部署，请输入向量模型名 DA_KB_EMBED_MODEL [{embed_default}]: "
+        )
+        embed_value = embed_entered or embed_default
+        _record_setting(additions, current, "DA_KB_EMBED_MODEL", embed_value)
+        if not current.get("WEKNORA_EMBED_MODEL") and not os.getenv("WEKNORA_EMBED_MODEL", "").strip():
+            _record_setting(additions, current, "WEKNORA_EMBED_MODEL", embed_value)
 
 
 def model_settings(settings):
@@ -93,7 +148,11 @@ def model_settings(settings):
     current = values(path)
     additions = {}
     import employee
-    if employee.demonstration() and not any(current.get(n) or os.getenv(n) for n in MODEL_FIELDS):
+    missing_core = any(not (current.get(n) or os.getenv(n, "").strip()) for n in MODEL_FIELDS)
+    if sys.stdin.isatty() and missing_core:
+        weknora_enabled = (not employee.authz_enabled()) or ("weknora" in employee.knowledge_backends())
+        _prompt_interactive_models(current, additions, path=path, weknora_enabled=weknora_enabled)
+    elif employee.demonstration() and not any(current.get(n) or os.getenv(n) for n in MODEL_FIELDS):
         additions.update(KBS_LLM_BASE_URL=DEMO_OFFLINE, KBS_LLM_API_KEY=secrets.token_urlsafe(32),
                          DA_KB_CHAT_MODEL="login-only", DA_KB_EMBED_MODEL="login-only")
         current.update(additions)
@@ -101,21 +160,16 @@ def model_settings(settings):
         if current.get(name):
             continue
         value = os.getenv(name, "").strip()
-        if not value and sys.stdin.isatty():
-            value = _prompt_model_setting(name)
         if not value:
             raise ValueError(f"Set {name} in {path} or the environment, then run ./kbsuite.sh again")
         if any(c in value for c in "\r\n'"):
             raise ValueError(f"Unsupported format for {name}; set it in {path}")
         additions[name] = f"'{value}'"
         current[name] = value
-    for name in ("DA_MODEL_NAME", "LF_MODEL_NAME", "DA_KB_CHAT_MODEL", "DA_KB_EMBED_MODEL",
-                 "WEKNORA_CHAT_MODEL", "WEKNORA_EMBED_MODEL", "WEKNORA_EMBED_DIM"):
+    for name in OPTIONAL_MODEL_FIELDS:
         value = os.getenv(name, "").strip()
         if value and not current.get(name):
-            if any(c in value for c in "\r\n'"):
-                raise ValueError(f"Unsupported format for {name}")
-            additions[name] = f"'{value}'"
+            _record_setting(additions, current, name, value)
     url = urlsplit(current["KBS_LLM_BASE_URL"])
     if url.scheme not in ("http", "https") or not url.hostname:
         raise ValueError("KBS_LLM_BASE_URL must be an HTTP(S) model endpoint")
@@ -196,8 +250,10 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
     import employee
     knowledge_store = (("authz", knowledge, "enterprise-authz-db") if employee.authz_enabled()
                        else ("weknora", knowledge, "weknora-pg"))
-    for phase, project, volume in (("manager", platform, "postgres"), ("dap", knowledge, "dap-pg"),
-                                   knowledge_store):
+    checks = [("manager", platform, "postgres"), knowledge_store]
+    if not employee.authz_enabled() or "dap" in employee.knowledge_backends():
+        checks.append(("dap", knowledge, "dap-pg"))
+    for phase, project, volume in checks:
         if (directory / (phase + ".ready")).exists() and project["volumes"][volume]["name"] not in volumes:
             raise ValueError(f"Missing {phase} database volume. Restore it with its configuration before starting.")
     if employee.authz_enabled() and "weknora" in employee.knowledge_backends():

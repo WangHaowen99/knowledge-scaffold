@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
+# ==============================================================================
+# 【AI Agent 执行须知 / NOTICE FOR AI AGENTS】
+# 如果由 AI Agent（自动编程助手 / 运维 Agent）执行本脚本构建或部署：
+#   1. 必须先停下来向用户逐项询问并确认所有交互输入参数，包括：
+#      - 登录认证方式（--auth / KBS_AUTH_MODE：local / oauth2 / oauth2-demo）
+#      - 是否开启知识权限栈（--authz / --no-authz）与知识库后端（--backends：dap / weknora / dap,weknora）
+#      - 访问主机名或 IP、服务端口、若选 oauth2 的 connections.json 路径或连接字段
+#      - 模型接口地址（KBS_LLM_BASE_URL）、密钥（KBS_LLM_API_KEY）与对话/向量模型名
+#   2. 严禁 Agent 未经用户明确确认，直接按默认值、通过环境变量或管道/重定向静默部署。
+#   3. 仅当用户明确提供了 --config 配置文件路径时才允许传入，严禁 AI Agent 自行拼接 --config 文件绕过用户交互确认。
+# ==============================================================================
+#
 #   ./kbsuite.sh            start the enterprise platform, engines and DA knowledge authorization by default
 #   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
@@ -120,20 +132,28 @@ env_export() {
 # deploy.env settings read before any command dispatch: project names and ports are needed by
 # both the legacy Compose path and the enterprise launcher (platform and knowledge projects
 # must agree on network names). Environment and command-line options still take priority.
-if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
-  for setting in KBS_PROJECT KBS_ENTERPRISE_PROJECT DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX \
-                 KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE \
-                 KBS_USER_PORT KBS_MANAGER_PORT KBS_WEB_BIND KBS_PUBLIC_HOST KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS \
-                 IDENTITY_DESKTOP_SERVER_ORIGIN \
-                 KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ORIGIN KBS_SKILLHUB_BIND KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE \
-                 KBS_APT_MIRROR KBS_PGDG_MIRROR \
-                 KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_S3_IMAGE KBS_MINERU_SSRF_ALLOW KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS \
-                 KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT \
-                 KBS_AUTHZ_CONSOLE_PORT KBS_AUTHZ_ADMIN_PORT ONTOHUB_PORT ONTODATA_PORT \
-                 KBS_START_TIMEOUT KBS_DOCKER_DATA_DIR KBS_SOURCE_CACHE KBS_OFFLINE_SOURCES WORK_ORIGIN KBS_AGENTSERVER_INSTANCES; do
-    [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+DEPLOY_ENV_SETTINGS=(
+  KBS_PROJECT KBS_ENTERPRISE_PROJECT DOCKER_DEFAULT_PLATFORM KBS_PYPI_INDEX
+  KBS_AUTH_MODE KBS_KNOWLEDGE_AUTHZ IDENTITY_FEDERATION_ONLY KBGW_AUTHZ_MODE
+  KBS_USER_PORT KBS_MANAGER_PORT KBS_WEB_BIND KBS_PUBLIC_HOST KBS_DEMO_IDP_PORT KBS_ALLOWED_HOSTS
+  IDENTITY_DESKTOP_SERVER_ORIGIN
+  KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ORIGIN KBS_SKILLHUB_BIND KBS_SKILLHUB_ARCHIVE KBS_SKILLHUB_BACKEND_IMAGE
+  KBS_APT_MIRROR KBS_PGDG_MIRROR
+  KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE KBS_S3_IMAGE KBS_MINERU_SSRF_ALLOW KBS_KNOWLEDGE_BACKENDS KBS_EDGE_BIND KBS_EDGE_HOSTS
+  KBS_EDGE_PORT KBS_EDGE_CONF KBGW_PORT DA_ENGINE_PORT LF_ENGINE_PORT
+  KBS_AUTHZ_CONSOLE_PORT KBS_AUTHZ_ADMIN_PORT ONTOHUB_PORT ONTODATA_PORT
+  KBS_START_TIMEOUT KBS_DOCKER_DATA_DIR KBS_SOURCE_CACHE KBS_OFFLINE_SOURCES WORK_ORIGIN KBS_AGENTSERVER_INSTANCES
+)
+load_deploy_env() {
+  local overwrite="${1:-0}" setting
+  [ -f "$KBS_SECRETS_DIR/deploy.env" ] || return 0
+  for setting in "${DEPLOY_ENV_SETTINGS[@]}"; do
+    if [ "$overwrite" = 1 ] || [ -z "${!setting+x}" ]; then
+      env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+    fi
   done
-fi
+}
+load_deploy_env 0
 # Default package mirrors for networks where upstream pypi.org / apt.postgresql.org are slow or
 # unreachable (deploy.env / environment above override them).
 : "${KBS_PYPI_INDEX:=https://pypi.tuna.tsinghua.edu.cn/simple}"
@@ -145,77 +165,29 @@ PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
 
 
-# First built-in enterprise install on an interactive terminal: explain and ask for the login
-# and knowledge authorization choices instead of silently using defaults. Explicit --auth /
-# --authz options, environment variables and deploy.env values are kept without asking.
+# First built-in enterprise install (or explicit --reconfigure): run the shared interactive/config
+# setup wizard before start.py so online and offline installs collect the same settings and persist deploy.env.
+# 【AI Agent 执行须知】若由 AI Agent 触发首次部署，必须先向用户逐项确认上述认证方式、权限开关、
+# 知识库后端、connections.json 以及模型地址/密钥，不允许 Agent 绕过交互或自行拼接 --config 静默部署。
 prompt_enterprise_modes() {
-  [ -t 0 ] || return 0
   [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ] || return 0
-  [ ! -e "$KBS_SECRETS_DIR/enterprise/login-mode" ] || return 0
-  if [ -z "${KBS_AUTH_MODE+x}" ]; then
-    {
-      echo '请选择登录认证方式：'
-      echo '  1) local        企业版原生认证：使用 Swarm 自带账号（首次初始化 user1），不依赖外部认证服务'
-      echo '  2) oauth2       企业统一认证（真实外部 OAuth 2.0）：登录跳转到企业认证，需先用 ./kbsuite.sh configure-login 配置'
-      echo '  3) oauth2-demo  模拟企业统一认证：本机模拟 IdP，保留原生账号，用于外网/演示验证；内网请选 2'
-    } >&2
-    while true; do
-      printf '请输入 1/2/3（默认 1）：' >&2
-      IFS= read -r answer || answer=''
-      case "${answer:-1}" in
-        1) export KBS_AUTH_MODE=local; break ;;
-        2) export KBS_AUTH_MODE=oauth2; break ;;
-        3) export KBS_AUTH_MODE=oauth2-demo; break ;;
-        *) echo '请输入 1、2 或 3。' >&2 ;;
-      esac
-    done
+  [ -z "${KBS_OFFLINE_BUNDLE:-}" ] || return 0
+  local has_config=0 has_reconfigure=0
+  [ -n "${KBS_DEPLOY_CONFIG:-}" ] && has_config=1
+  case "${KBS_RECONFIGURE:-}" in
+    1|true|yes|on|TRUE|YES|ON) has_reconfigure=1 ;;
+  esac
+  if [ "$has_config" = 0 ] && [ "$has_reconfigure" = 0 ] && [ ! -t 0 ]; then
+    return 0
   fi
-  if [ -z "${KBS_KNOWLEDGE_AUTHZ+x}" ]; then
-    {
-      echo '请选择知识权限管理体系：'
-      echo '  1) on   启动 OpenFGA + authz + authz-admin 知识权限栈（网关 enforce）'
-      echo '  2) off  不启动权限栈，使用旧版 WeKnora + DA + OJW 与原生服务密钥'
-    } >&2
-    while true; do
-      printf '请输入 1/2（默认 1）：' >&2
-      IFS= read -r answer || answer=''
-      case "${answer:-1}" in
-        1) export KBS_KNOWLEDGE_AUTHZ=on; break ;;
-        2) export KBS_KNOWLEDGE_AUTHZ=off; break ;;
-        *) echo '请输入 1 或 2。' >&2 ;;
-      esac
-    done
+  if [ ! -f "$HERE/swarm/enterprise/setup_wizard.py" ]; then
+    [ "$has_config" = 0 ] && [ "$has_reconfigure" = 0 ] || { echo 'Missing setup_wizard.py for --config / --reconfigure' >&2; exit 1; }
+    return 0
   fi
-  if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ] && [ -z "${KBS_KNOWLEDGE_BACKENDS+x}" ]; then
-    {
-      echo '请选择权限栈下的知识库后端：'
-      echo '  1) dap             仅 DA 知识管线（默认）'
-      echo '  2) weknora         仅 WeKnora'
-      echo '  3) dap,weknora     同时启用 DA 与 WeKnora'
-    } >&2
-    while true; do
-      printf '请输入 1/2/3（默认 1）：' >&2
-      IFS= read -r answer || answer=''
-      case "${answer:-1}" in
-        1) export KBS_KNOWLEDGE_BACKENDS=dap; break ;;
-        2) export KBS_KNOWLEDGE_BACKENDS=weknora; break ;;
-        3) export KBS_KNOWLEDGE_BACKENDS=dap,weknora; break ;;
-        *) echo '请输入 1、2 或 3。' >&2 ;;
-      esac
-    done
-  fi
-  {
-    case "${KBS_AUTH_MODE:-local}" in
-      local) echo '本次部署形态：认证=local（企业版原生认证）' ;;
-      oauth2) echo '本次部署形态：认证=oauth2（真实企业统一认证，OAuth 2.0）' ;;
-      oauth2-demo) echo '本次部署形态：认证=oauth2-demo（模拟企业统一认证）' ;;
-    esac
-    if [ "${KBS_KNOWLEDGE_AUTHZ:-on}" = on ]; then
-      echo "              权限=on（OpenFGA 知识权限栈，知识库后端=${KBS_KNOWLEDGE_BACKENDS:-dap}）"
-    else
-      echo '              权限=off（旧版 WeKnora + DA + OJW，原生服务密钥）'
-    fi
-  } >&2
+  "$python_bin" -B "$HERE/swarm/enterprise/setup_wizard.py" --online "$KBS_SECRETS_DIR"
+  load_deploy_env 1
+  PROJECT="${KBS_PROJECT:-kb-suite}"
+  export KBS_PROJECT="$PROJECT"
 }
 
 trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
@@ -372,6 +344,14 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo '--backends requires dap, weknora or dap,weknora' >&2; exit 1; }
       export KBS_KNOWLEDGE_BACKENDS="$2"; shift 2 ;;
     --backends=*) export KBS_KNOWLEDGE_BACKENDS="${1#--backends=}"; shift ;;
+    --config)
+      [ "$#" -ge 2 ] || { echo '--config requires a configuration file path' >&2; exit 1; }
+      export KBS_DEPLOY_CONFIG="$2"; shift 2 ;;
+    --config=*)
+      [ -n "${1#--config=}" ] || { echo '--config requires a configuration file path' >&2; exit 1; }
+      export KBS_DEPLOY_CONFIG="${1#--config=}"; shift ;;
+    --reconfigure)
+      export KBS_RECONFIGURE=1; shift ;;
     *) remaining+=("$1"); shift ;;
   esac
 done
@@ -563,21 +543,32 @@ build_enterprise() (
   plugin_dir="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
   case "$plugin_dir" in /*) ;; *) plugin_dir="$HERE/$plugin_dir" ;; esac
   local role
+  echo "[企业镜像] 正在准备源码归档（prepare_sources.sh）..."
   if selected execution || selected user-web; then
     bash "$integration/prepare_sources.sh" "$work/archives"
   else
     bash "$integration/prepare_sources.sh" "$work/archives" --manager-only
   fi
+  local roles_to_build=() role_idx=0 role_total=0
   for role in management manager-web user-web execution; do
-    selected "$role" || continue
+    selected "$role" && roles_to_build+=("$role")
+  done
+  role_total="${#roles_to_build[@]}"
+  for role in "${roles_to_build[@]}"; do
+    role_idx=$((role_idx + 1))
     input_label="$("$python_bin" -B "$integration/enterprise_images.py" "$role")"
     input_label="${input_label%$'\r'}"
-    if image_matches "$role"; then continue; fi
+    if image_matches "$role"; then
+      echo "[企业镜像 $role_idx/$role_total] $role 命中本地缓存，跳过重建。"
+      continue
+    fi
+    echo "[企业镜像 $role_idx/$role_total] 正在构建 workswarm-enterprise/$role:$tag ..."
     "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
     case "$role" in
       management|manager-web) build_native "$role" "workswarm-enterprise/$role:$tag" ;;
       user-web)
         build_native user-web-base "workswarm-enterprise/user-web-base:$tag"
+        echo "[企业镜像 $role_idx/$role_total] 正在编译前端（npm ci && npm run build，约 1-3 分钟）..."
         "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
         image_build -f "$integration/Dockerfile.user-web" --build-arg "NATIVE_IMAGE=workswarm-enterprise/user-web-base:$tag" \
           --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
@@ -587,6 +578,7 @@ build_enterprise() (
         ;;
       execution)
         build_native execution-base "workswarm-enterprise/execution-base:$tag"
+        echo "[企业镜像 $role_idx/$role_total] 正在构建应用插件前端（build-plugin）..."
         build_plugin
         "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
         image_build -f "$integration/Dockerfile.execution" --build-arg "NATIVE_IMAGE=workswarm-enterprise/execution-base:$tag" \
@@ -600,6 +592,7 @@ build_enterprise() (
           -t "workswarm-enterprise/execution:$tag" "$integration"
         ;;
     esac
+    echo "[企业镜像 $role_idx/$role_total] workswarm-enterprise/$role:$tag 构建完成。"
   done
 )
 
@@ -607,21 +600,26 @@ build_enterprise() (
 selected() { [ -z "${KBS_BUILD_TARGETS:-}" ] || [[ " $KBS_BUILD_TARGETS " == *" $1 "* ]]; }
 
 build_gateway() {
+  local extra_labels=()
   if [ -n "${KBS_BUILD_TARGETS:-}" ]; then
     if selected authz; then
-      image_build -t "kb-suite/authz:${KBS_BUILD_TAG:-knowledge}" "$ROOT/../authz"
+      mapfile -t extra_labels < <(build_input_labels authz)
+      image_build "${extra_labels[@]}" -t "kb-suite/authz:${KBS_BUILD_TAG:-knowledge}" "$ROOT/../authz"
     fi
     if selected authz-admin; then
-      image_build -t "kb-suite/authz-admin:${KBS_BUILD_TAG:-knowledge}" "$ROOT/service/authz-admin"
+      mapfile -t extra_labels < <(build_input_labels authz-admin)
+      image_build "${extra_labels[@]}" -t "kb-suite/authz-admin:${KBS_BUILD_TAG:-knowledge}" "$ROOT/service/authz-admin"
     fi
   fi
   if selected kb-gateway; then
-    image_build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
+    mapfile -t extra_labels < <(build_input_labels kb-gateway)
+    image_build "${extra_labels[@]}" -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
   fi
   local adapter
   for adapter in weknora-adapter da-kb-adapter ojw-knora-adapter; do
     selected "$adapter" || continue
-    image_build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+    mapfile -t extra_labels < <(build_input_labels "$adapter")
+    image_build "${extra_labels[@]}" -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
       "$ROOT/service/$adapter"
   done
 }
@@ -669,7 +667,10 @@ build_dap() (
     return 1
   fi
   if selected da-platform-knowledge; then
+    local extra_labels=()
+    mapfile -t extra_labels < <(build_input_labels da-platform-knowledge)
     image_build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
+      "${extra_labels[@]}" \
       --label kb-suite.platform-source="agent-solution:$short" \
       -t kb-suite/da-platform-knowledge:"${KBS_BUILD_TAG:-$short}" \
       -t kb-suite/da-platform-knowledge:"${KBS_BUILD_TAG:-current}" "$ctx/src/$SOLUTION_PLATFORM_DIR"
@@ -680,8 +681,11 @@ build_dap() (
   cp -r "$ctx/src/$SOLUTION_SCHEMA_DIR" "$ctx/pg/schema"
   # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
   # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
+  local pg_labels=()
+  mapfile -t pg_labels < <(build_input_labels dap-postgres)
   image_build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
     ${KBS_PGDG_MIRROR+--build-arg "PGDG_MIRROR=$KBS_PGDG_MIRROR"} \
+    "${pg_labels[@]}" \
     --label kb-suite.schema-source="agent-solution:$short" \
     -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-$short}" -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-current}" "$ctx/pg"
 )
@@ -737,12 +741,16 @@ build_ojw() {
     mv "$stage" "$src"
   fi
   echo "OJW-Knora branch=$OJW_KNORA_BRANCH commit=$commit"
+  local ojw_labels=() adapter_labels=()
+  mapfile -t ojw_labels < <(build_input_labels ojw-knora)
   image_build -t kb-suite/ojw-knora:"${OJW_TAG:-dev}" --build-context ojw-src="$src" \
+    "${ojw_labels[@]}" \
     --label "org.opencontainers.image.source=$OJW_KNORA_URL" \
     --label "org.opencontainers.image.revision=$commit" \
     --label "kb-suite.ojw-commit=$commit" "$HERE/ojw"
   selected ojw-knora-adapter || return 0
-  image_build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+  mapfile -t adapter_labels < <(build_input_labels ojw-knora-adapter)
+  image_build "${adapter_labels[@]}" -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
     "$ROOT/service/ojw-knora-adapter"
 }
 

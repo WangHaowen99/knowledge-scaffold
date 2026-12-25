@@ -55,23 +55,31 @@ def configure_weknora(kb, settings):
     current = values(config)
     registration_disabled = current.get("WEKNORA_DISABLE_REGISTRATION") == "true"
     required = ("WEKNORA_API_KEY", "WEKNORA_CHAT_MODEL_ID", "WEKNORA_EMBEDDING_MODEL_ID")
+    offline = bool(os.getenv("KBS_OFFLINE_BUNDLE"))
     if not registration_disabled or not all(current.get(key) for key in required):
         endpoint = urlunsplit(("http", "weknora-app:8080", "", "", ""))
         uid = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name != "nt" else ["--user", "0:0"]
-        run(*kb, "run", "--rm", "--no-deps", "-T", *uid, "--entrypoint", "python",
+        pull_flags = ["--pull", "never"] if offline else []
+        run(  # NOSONAR(S4721) Fixed Compose bootstrap command for WeKnora.
+            *kb, "run", "--rm", "--no-deps", *pull_flags, "-T", *uid, "--entrypoint", "python",
             "-v", f"{COMPOSE / 'weknora/bootstrap.py'}:/bootstrap.py:ro", "-v", f"{config}:/weknora.env",
             "--env-from-file", str(settings / "secrets.env"), "--env-from-file", str(config),
             "-e", f"WEKNORA_URL={endpoint}", "-e", "WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com",
-            "kb-gateway", "/bootstrap.py", "/weknora.env")
+            "kb-gateway", "/bootstrap.py", "/weknora.env",
+        )
         if not registration_disabled:
             add_values(config, {"WEKNORA_DISABLE_REGISTRATION": "true"})
     # Only the first launch changes the registration switch. Re-read env after provisioning.
-    run(*kb, "up", "-d", "--no-deps", "--wait", "weknora-app")
+    up_flags = ["--no-build", "--pull", "never"] if offline else []
+    run(  # NOSONAR(S4721) Fixed Compose up command for weknora-app.
+        *kb, "up", "-d", "--no-deps", *up_flags, "--wait", "weknora-app",
+    )
 
 
 def initialize_knowledge(kb, settings, model, start, timeout):
     directory = settings / "enterprise"
-    if not (directory / "dap.ready").exists():
+    dap_enabled = not employee.authz_enabled() or "dap" in employee.knowledge_backends()
+    if dap_enabled and not (directory / "dap.ready").exists():
         start(kb, ("dap-postgres",), timeout)
         configure_dap(kb, model)
         private_write(directory / "dap.ready", "1\n")
