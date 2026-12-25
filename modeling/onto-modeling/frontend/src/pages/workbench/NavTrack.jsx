@@ -62,9 +62,13 @@ export function NavTrack({
           <span key={n.id} style={{ display: 'contents' }}>
             {i ? <span className={cx('wx-ln', prevOk && 'ok')} /> : null}
             <span className="wx-nd">
-              <span className={cx('wx-st', k, !menu.empty && 'act', open === n.id && 'on')} onClick={toggle}>
-                <span className="dt">{k === 'ok' ? <Icon name="check" /> : k === 'blocked' ? <Icon name="lock" /> : k === 'stale' ? <Icon name="refresh" /> : null}</span>
+              <span className={cx('wx-st', k, !menu.empty && 'act', open === n.id && 'on')} onClick={toggle}
+                title={k === 'backfill' ? '后续步骤已有产物，可按需补做这一步，不影响继续建模。' : undefined}>
+                {k !== 'backfill' ? (
+                  <span className="dt">{k === 'ok' ? <Icon name="check" /> : k === 'blocked' ? <Icon name="lock" /> : k === 'stale' ? <Icon name="refresh" /> : null}</span>
+                ) : null}
                 {n.title.replace('（按段）', '')}
+                {k === 'backfill' ? <St k="backfill" sm /> : null}
                 {n.progress?.label ? <span className="x">{n.progress.label}</span> : null}
                 {!menu.empty && !menu.direct ? <Icon name="chevd" size={12} className="cv" /> : null}
               </span>

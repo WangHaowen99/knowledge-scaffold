@@ -99,7 +99,7 @@ export default function ImportPage() {
       const meta = await api.importProject(body);
       toast(pane === 'conflict' ? `导入完成（已改名为「${meta.name}」）` : '导入完成', 'download');
       setUpload(null);
-      setTimeout(() => navigate(pagePath(meta.landing_page || 'wb-l2', meta.id)), 700);
+      navigate(pagePath('studio', meta.id));
     } catch (e) {
       if (e.code === 'project_name_conflict') {
         setInspect((i) => ({ ...i, name_check: { ...(i.name_check || {}), conflict: e.details?.conflict } }));
@@ -199,6 +199,7 @@ export default function ImportPage() {
                 <div className="card pad">
                   <div className="sm b">导入后</div>
                   <div className="xs muted mt4" style={{ lineHeight: 1.8 }}>
+                    在 Studio 中查看导入的知识包。<br />
                     {caps ? <>能力：{caps}<br /></> : null}
                     流程：{inspect.after_import?.start_title ? `从「${inspect.after_import.start_title}」开始` : '根据已有内容计算进度'}{inspect.after_import?.mark_needs_review ? '，已有产物标「需复核」' : ''}
                   </div>

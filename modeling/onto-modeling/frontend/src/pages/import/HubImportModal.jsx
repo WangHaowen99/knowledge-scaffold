@@ -24,7 +24,7 @@ import HubPackageCurlDialog from './HubPackageCurlDialog.jsx';
 import HubPackageVersionDetails from './HubPackageVersionDetails.jsx';
 import './HubPackagesDialog.css';
 
-export default function HubImportModal({ open, onClose, onImported }) {
+export default function HubImportModal({ open, onClose }) {
   const { api } = useApp();
   const [packages, setPackages] = useState(emptyHubPage);
   const [packagesLoading, setPackagesLoading] = useState(false);
@@ -236,10 +236,9 @@ export default function HubImportModal({ open, onClose, onImported }) {
     setImportError(null);
     try {
       const result = await api.importHubPackage(body);
-      message.success('已导入，可继续建模');
+      message.success('知识包已导入');
       onClose();
-      if (onImported) await onImported(result);
-      else navigate(pagePath(result.landing_page || 'wb-l2', result.id));
+      navigate(pagePath('studio', result.id));
     } catch (error) {
       setImportError(error);
     } finally {
@@ -305,7 +304,7 @@ export default function HubImportModal({ open, onClose, onImported }) {
       <Input className="hub-footer-name" aria-label="新建模项目名称" placeholder="新建模项目名称"
         value={name} maxLength={128} disabled={importing} onChange={(event) => setName(event.target.value)} />
       <div className="hub-footer-actions"><Button disabled={importing} onClick={onClose}>关闭</Button>
-        <Button type="primary" loading={importing} disabled={!release || !name.trim()} onClick={importPackage}>导入并继续建模</Button></div>
+        <Button type="primary" loading={importing} disabled={!release || !name.trim()} onClick={importPackage}>导入并打开 Studio</Button></div>
     </div>}>
     <div className="hub-packages-body">
       <div className="hub-package-browser" data-mobile-step={mobileStep}>

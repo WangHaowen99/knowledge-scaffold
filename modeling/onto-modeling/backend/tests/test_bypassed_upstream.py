@@ -74,6 +74,7 @@ def test_imported_package_starts_from_validate(env):
     assert inspected["after_import"]["start_title"] == "校验"
     created = client.post("/api/v1/projects/import", json={"upload_id": upload_id, "name": "导入"})
     assert created.status_code == 201, created.text
+    assert created.json()["landing_page"] == "studio"
     built = view.build(manager.project_root(created.json()["id"]))
     assert _node(built, "core.research")["flags"]["backfill"] is True
     for node_id in ("core.object", "core.operation"):

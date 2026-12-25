@@ -401,7 +401,7 @@ async def import_project(request: Request, body: dict = Body(...)):
         from ..services.flow import state as node_state
 
         await asyncio.to_thread(node_state.mark_imported, deps.workspaces.project_root(created["id"]))
-    return JSONResponse(status_code=201, content={**_meta(created["id"]), "landing_page": "wb-l2"})
+    return JSONResponse(status_code=201, content={**_meta(created["id"]), "landing_page": "studio"})
 
 
 # ---- P-04～P-09 ----

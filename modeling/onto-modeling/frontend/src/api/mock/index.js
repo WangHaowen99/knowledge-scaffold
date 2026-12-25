@@ -417,7 +417,7 @@ export function createMockServer() {
     }
     const c = { ...F.projectCards()[0], id: `retail-restock-${uid().padStart(8, '0')}`, name, build_mode: body.build_mode || 'L2', created_from: 'import', last_activity_at: new Date().toISOString() };
     db.cards.unshift(c);
-    return json(201, { ...F.projectMeta(c), landing_page: 'wb-l2' });
+    return json(201, { ...F.projectMeta(c), landing_page: 'studio' });
   });
   on('GET', '/projects/([^/]+)', ({ m, user }) => {
     const c = cardOf(m[1]);

@@ -160,11 +160,11 @@ test('flow.updated 带来新的 flow_hash（节点集合变了，如启用图示
   assert.equal(flowNeedsReload(merged, added), false, '同一批事件只重取一次');
 });
 
-test('顶栏轨迹：需复核、自主完成、通过都算完成，可补做淡显（导入知识包后建模已有、资料分析越过）', () => {
+test('顶栏轨迹区分已完成、可补做和未开始的步骤', () => {
   assert.equal(trackClass('confirmed'), 'ok');
   assert.equal(trackClass('needs_review'), 'ok');
   assert.equal(trackClass('auto'), 'ok');
-  assert.equal(trackClass('backfill'), 'skip');
+  assert.equal(trackClass('backfill'), 'backfill');
   assert.equal(trackClass('stale'), 'stale'); // 过期：做过、要重跑，和没做过的空圈分开
   assert.equal(trackClass('ready'), '');
   assert.equal(trackClass(undefined), '');

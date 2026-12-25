@@ -158,6 +158,7 @@ def test_project_import_api_accepts_transfer_without_source_plugin(environments,
     assert preview.json()["kind"] == "transfer"
     imported = client.post("/api/v1/projects/import", json=body)
     assert imported.status_code == 201, imported.text
+    assert imported.json()["landing_page"] == "studio"
     restored = target.project_root(imported.json()["id"])
     assert load_lock(restored)["deps"] == {}
     assert (restored / REL).read_text(encoding="utf-8") == CONTENT

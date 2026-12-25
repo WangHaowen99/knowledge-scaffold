@@ -1041,7 +1041,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 - 导入作为一个变更集校验通过后合入，可撤回（详设 8.2）。
 - 导入不写对象来源（`schema_mode`），按没选过的旧项目处理：生效值 `free`、`explicit=false`，有表时「对照数据表」按可选出现，
   带进来的进度不掉；迁移包沿用原项目元数据里的（原项目没写就不写）。HB-04 从 Hub 导入同此。
-- 响应 `201`：`ProjectMeta`，加 `landing_page: "wb-l2"`。
+- 响应 `201` 返回 `ProjectMeta` 和 `landing_page: "studio"`。导入成功后打开新项目的 Studio 查看知识包，工作台仍按已有产物推荐下一步。
 - 错误：
   - `unsupported_archive_kind`（带 `blockers`）、`archive_invalid`；
   - `project_name_conflict`（`name_strategy=exact` 时）、`project_name_too_long`；

@@ -295,6 +295,7 @@ def test_import_checks_name_at_preview_and_again_on_confirm(client, manager):
     imported = _import(client, "订单知识包（3）", archive)
 
     assert imported.status_code == 201 and imported.json()["name"] == "订单知识包（3）"
+    assert imported.json()["landing_page"] == "studio"
 
 
 def test_import_preview_shows_blockers_before_name_conflict(client, manager):
