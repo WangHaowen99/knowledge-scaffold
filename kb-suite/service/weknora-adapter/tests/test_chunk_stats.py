@@ -54,15 +54,15 @@ def clock():
 
 @pytest.fixture
 def stats(backend, clock):
-    return ChunkStats(backend.list_docs, backend.count, ttl_s=TTL, clock=lambda: clock[0])
+    return ChunkStats(backend.list_docs, backend.count, ttl_s=TTL, cooldown_s=0.0, clock=lambda: clock[0])
 
 
 KB = {"id": "kb1", "knowledge_count": 3, "processing_count": 2, "chunk_count": 0}
 
 
-async def _settled(stats: ChunkStats, kb: dict | None = None) -> int | None:
+async def _settled(stats: ChunkStats, kb: dict | None = None, *, docs: list[dict] | None = None) -> int | None:
     kb = kb or KB
-    stats.peek(kb)
+    stats.peek(kb, docs=docs)
     await stats.settle([kb["id"]], 5)
     return stats.peek(kb)
 
@@ -139,3 +139,93 @@ async def test_closing_cancels_running_refreshes(stats, backend):
     backend.release.set()
     await asyncio.sleep(0)
     assert backend.listed == 1 and backend.asked == []
+
+
+async def test_cached_is_read_only_and_never_schedules_background_work(stats, backend):
+    assert stats.cached(KB) is None
+    assert stats.cached({**KB, "chunk_count": 9}) == 9
+    assert stats.cached({**KB, "knowledge_count": 0}) == 0
+    await asyncio.sleep(0)
+    assert backend.listed == 0 and backend.asked == []
+    assert await _settled(stats) == 7
+    assert stats.cached(KB) == 7
+    stats.forget("kb1")
+    assert stats.cached(KB) is None
+
+
+async def test_cooldown_debounces_changes_during_writes(backend, clock):
+    stats = ChunkStats(backend.list_docs, backend.count, ttl_s=180.0, cooldown_s=30.0, clock=lambda: clock[0])
+    assert await _settled(stats) == 7 and backend.listed == 1
+    # document counts change inside the cooldown window: keep cached value without re-scanning
+    clock[0] = 10.0
+    backend.totals["d2"] = 9
+    assert await _settled(stats, {**KB, "knowledge_count": 4}) == 7 and backend.listed == 1
+    # once past cooldown_s, the signature change triggers a refresh
+    clock[0] = 31.0
+    assert await _settled(stats, {**KB, "knowledge_count": 4}) == 5 + 9 and backend.listed == 2
+
+
+async def test_peek_reuses_caller_docs_without_calling_list_docs(stats, backend):
+    docs = [dict(d) for d in backend.docs]
+    assert await _settled(stats, docs=docs) == 7
+    assert backend.listed == 0
+    assert sorted(backend.asked) == ["d1", "d2"]
+
+
+async def test_max_kbs_bounds_concurrent_refreshes():
+    active = 0
+    peak = 0
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    entered = 0
+
+    async def list_docs(kb_id: str) -> list[dict]:
+        nonlocal active, peak, entered
+        active += 1
+        peak = max(peak, active)
+        entered += 1
+        if entered >= 2:
+            started.set()
+        await gate.wait()
+        active -= 1
+        return [{"id": f"{kb_id}_d1", "parse_status": "completed", "updated_at": "t1"}]
+
+    async def count(_doc_id: str) -> int:
+        return 3
+
+    stats = ChunkStats(list_docs, count, ttl_s=60.0, max_kbs=2)
+    kbs = [{"id": f"kb{i}", "knowledge_count": 1, "processing_count": 0, "chunk_count": 0} for i in range(6)]
+    for kb in kbs:
+        stats.peek(kb)
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    await asyncio.sleep(0.02)
+    assert peak == 2
+    gate.set()
+    await stats.settle([kb["id"] for kb in kbs], 5.0)
+    assert peak == 2
+    assert all(stats.cached(kb) == 3 for kb in kbs)
+
+
+async def test_max_docs_skips_oversized_knowledge_base(backend, clock):
+    stats = ChunkStats(backend.list_docs, backend.count, ttl_s=60.0, max_docs=2, clock=lambda: clock[0])
+    # backend.docs has 3 docs > max_docs=2, so _count_chunks is skipped
+    assert await _settled(stats) is None
+    assert backend.asked == []
+
+
+async def test_budget_stops_scanning_and_keeps_previous_total(clock):
+    asked: list[str] = []
+
+    async def list_docs(_kb_id: str) -> list[dict]:
+        return [{"id": f"d{i}", "parse_status": "completed", "updated_at": "t1"} for i in range(10)]
+
+    async def count(doc_id: str) -> int:
+        asked.append(doc_id)
+        # advance synthetic clock beyond budget after 2 docs
+        clock[0] += 10.0
+        return 4
+
+    stats = ChunkStats(list_docs, count, ttl_s=60.0, concurrency=1, budget_s=15.0, clock=lambda: clock[0])
+    kb = {"id": "kb1", "knowledge_count": 10, "processing_count": 0, "chunk_count": 0}
+    assert await _settled(stats, kb) is None
+    assert len(asked) == 2

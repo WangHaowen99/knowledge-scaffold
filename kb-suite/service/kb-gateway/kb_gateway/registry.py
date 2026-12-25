@@ -68,19 +68,24 @@ class Backend:
     async def knowledge_bases(self) -> list[dict]:
         """Share only provider metadata. The caller applies its own access policy on every read."""
         if self.enterprise:
-            data = await self.json("GET", "/v1/kbs", timeout=get_settings().search_timeout_s)
-            return [item for item in data["items"] if isinstance(item.get("id"), str) and self.owns(item["id"])]
+            entry = enterprise_request.get()
+            if not entry or not entry.principal:
+                raise UpstreamError(401, "auth", "missing enterprise context")
         async with self._list_lock:
             if self._listed is not None and self._listed[0] > monotonic():
                 return copy.deepcopy(self._listed[1])
             generation = self._list_generation
             data = await self.json("GET", "/v1/kbs", timeout=get_settings().search_timeout_s)
-            items = (data or {}).get("items", [])
-            names = {item["id"]: str(item.get("name") or item["id"]) for item in items}
+            raw_items = (data or {}).get("items", [])
+            if self.enterprise:
+                items = [item for item in raw_items if isinstance(item.get("id"), str) and self.owns(item["id"])]
+            else:
+                items = raw_items
             if generation == self._list_generation and self.healthy:
-                self.kb_names = names
+                if not self.enterprise:
+                    self.kb_names = {item["id"]: str(item.get("name") or item["id"]) for item in items}
                 self._listed = (monotonic() + KB_LIST_TTL_S, copy.deepcopy(items))
-            return items
+            return copy.deepcopy(items)
 
     @property
     def id(self) -> str:
