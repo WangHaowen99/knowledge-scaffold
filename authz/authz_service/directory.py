@@ -18,7 +18,8 @@ async def apply_members(service, conn, tenant, joined, left, *, rejoined=False):
     )
     await service.ensure_defaults(conn, tenant)
     project = left or rejoined or await conn.fetchval(
-        "SELECT 1 FROM knowledge_assignments WHERE tenant_id=$1 AND subject_type='all' LIMIT 1", tenant,
+        """SELECT 1 FROM knowledge_assignments WHERE tenant_id=$1 AND subject_type='all'
+           UNION ALL SELECT 1 FROM enterprise_manuals WHERE tenant_id=$1 AND active LIMIT 1""", tenant,
     )
     if project:
         before = await store.edges(conn, tenant_id=tenant)

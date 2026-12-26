@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 import enterprise_images as images
@@ -46,6 +47,16 @@ def _elapsed(started):
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def manual_digest():
+    """Use the same offline renderer as the gateway image."""
+    result = run(sys.executable, "-B", "-m", "kb_gateway.manual_bundle",
+                 cwd=SERVICE / "kb-gateway", capture=True, timeout=30)
+    value = result.stdout.decode().strip()
+    if not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError("Invalid manual digest")
+    return value
 
 
 def git(*args, timeout=20):

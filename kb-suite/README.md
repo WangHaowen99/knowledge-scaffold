@@ -58,6 +58,12 @@
 
 设计文档见 `docs/`，架构决策见 `docs/decisions/`。第三方代码来源见 `NOTICE`。
 
+## 系统使用手册
+
+内置企业版在 DA、模型及强制授权可用时自动部署「Knowledge Swarm使用手册」。每个组织共享同一版本的 6 篇 Markdown 指南。有效成员可以查阅、检索、引用及下载原文件。参见[企业版部署说明](deploy/compose/swarm/enterprise/README.md)、[快速上手](service/kb-gateway/kb_gateway/manual/01-快速上手.md)、[解析组件配置](service/kb-gateway/kb_gateway/manual/04-解析组件配置.md)、[文件格式速查](service/kb-gateway/kb_gateway/manual/05-文件格式速查.md)和[常见问题](service/kb-gateway/kb_gateway/manual/06-常见问题.md)。
+
+维护手册时直接修改[六篇源文档](service/kb-gateway/kb_gateway/manual/)。部署会根据实际文件内容识别新版本。详见[内容更新与离线交付](deploy/ks-offline/README.md#使用手册更新)。
+
 ## 测试
 
 Python 包要求 3.11 及以上，各包独立安装：

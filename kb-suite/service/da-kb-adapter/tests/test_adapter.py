@@ -582,6 +582,31 @@ def test_backend_errors_keep_status(client):
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
 
 
+@pytest.mark.parametrize("operation", ["library", "chapter"])
+@pytest.mark.parametrize("failure, code", [
+    (httpx.ConnectError, "request_not_sent"),
+    (httpx.ConnectTimeout, "request_not_sent"),
+    (httpx.PoolTimeout, "request_not_sent"),
+    (httpx.WriteTimeout, "backend_unavailable"),
+    (httpx.ReadTimeout, "backend_unavailable"),
+    (502, "backend_error"),
+])
+def test_create_reports_only_confirmed_unsent_requests(monkeypatch, operation, failure, code):
+    def unavailable(request):
+        if isinstance(failure, int):
+            return httpx.Response(failure, json={"error": "request_not_sent"})
+        raise failure("synthetic transport failure", request=request)
+
+    with _client(unavailable, monkeypatch) as client:
+        if operation == "library":
+            response = client.post("/v1/kbs", json={"name": "synthetic"})
+        else:
+            response = client.post("/v1/kbs/da_k1/documents", files={"file": ("demo.md", b"# synthetic")})
+        assert response.status_code == 502
+        assert response.json().get("error", {}).get("code") == code
+        assert client.get("/v1/kbs").json().get("error", {}).get("code") != "request_not_sent"
+
+
 def test_structure_and_grep_use_the_full_text(client):
     win = client.get("/v1/documents/da_d1/structure", params={"heading": "泵房规程"}).json()
     assert "联锁停机" in win["content"] and win["anchors"][0]["id"].startswith("da_d1:")

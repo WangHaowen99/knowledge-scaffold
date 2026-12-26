@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from .. import __version__, media, mineru
+from .. import __version__, manuals, media, mineru
 from ..auth import AuthError, KeyRing, parse_keys
 from ..authz import END_USER_TOKEN_REQUIRED_CODE, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..config import get_settings, load_backends
@@ -49,10 +50,18 @@ async def lifespan(app: FastAPI):
     for backend in registry.backends:
         logger.info("backend %s (%s): %s", backend.id, backend.type, "ok" if backend.healthy else backend.last_error)
     registry.start(settings.refresh_interval_s)
+    worker = None
+    managed = settings.enterprise and settings.authz_mode == "enforce"
+    if settings.manual_enabled and managed and "dap" in registry.by_id:
+        worker = asyncio.create_task(manuals.follow_organizations())
     try:
         async with mcp.session_manager.run():
             yield
     finally:
+        if worker:
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
         registry.on_ready.remove(hand_over)
         await state().authz.close()
         await registry.close()

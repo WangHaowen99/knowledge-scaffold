@@ -27,6 +27,14 @@ class DirectoryPage(BaseModel):
     members: list[DirectoryEntry] = Field(max_length=256)
 
 
+class OrganizationPage(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    offset: int = Field(ge=0)
+    scanned: int = Field(ge=0, le=256)
+    total: int = Field(ge=0)
+    groups: list[Identifier] = Field(max_length=256)
+
+
 class MembershipVerifier:
     def __init__(self, client: httpx.AsyncClient, base_url: str, key: str):
         self.client = client
@@ -59,6 +67,33 @@ class MembershipVerifier:
                 offset += page.scanned
                 if offset == total:
                     return dict(members)
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+            raise MembershipUnavailable("Identity directory unavailable") from None
+
+    async def organizations(self) -> set[str]:
+        groups: set[str] = set()
+        offset, total = 0, None
+        try:
+            while True:
+                response = await self.client.post(
+                    f"{self.base_url}/organizations", headers={"Authorization": f"Bearer {self.key}"},
+                    json={"offset": offset},
+                )
+                response.raise_for_status()
+                page = OrganizationPage.model_validate_json(response.content)
+                if total is None:
+                    total = page.total
+                invalid_page = page.total != total or page.offset != offset or len(page.groups) > page.scanned
+                stalled = not page.scanned and offset < total
+                if invalid_page or offset + page.scanned > total or stalled:
+                    raise ValueError("inconsistent organization directory")
+                for group in page.groups:
+                    if group == NO_GROUP or group in groups:
+                        raise ValueError("unexpected organization")
+                    groups.add(group)
+                offset += page.scanned
+                if offset == total:
+                    return groups
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
             raise MembershipUnavailable("Identity directory unavailable") from None
 

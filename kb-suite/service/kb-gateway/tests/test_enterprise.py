@@ -53,6 +53,7 @@ class Policy:
         self.permissions = {}
         self.share_options = {"users": [], "groups": [], "roles": [], "policy": {}, "assignments": []}
         self.share_error = None
+        self.manual_id = None
         self.spaces = {"dap_default": "Default"}
         self.weknora_spaces = {"wk_default": "WeKnora"}
         self.documents = {("dap_kb9", "dap_d1"): "a.md"}
@@ -99,6 +100,8 @@ class Policy:
                 if actor in self.disabled:
                     return httpx.Response(403)
                 self.members.add(actor)
+                if self.manual_id:
+                    return httpx.Response(200, json={"recorded": True, "manual_id": self.manual_id})
                 return httpx.Response(200)
             if path.endswith("/spaces"):
                 if body.get("backend_id") == "weknora":

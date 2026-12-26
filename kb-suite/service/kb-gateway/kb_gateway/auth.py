@@ -38,6 +38,7 @@ class Principal:
     restricted: bool = False
     # the user the call is made for (a verified delegation token, see trust.py), None for a bare service key
     user: Any = None
+    manual_id: str | None = None
 
     @property
     def scoped(self) -> bool:

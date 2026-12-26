@@ -49,6 +49,10 @@ class Store:
         async with self.exclusive() as connection:
             for migration in sorted((ROOT / "migrations").glob("*.sql")):
                 await connection.execute(migration.read_text())
+            if self.enterprise:
+                from .manuals import initialize
+
+                await initialize(connection)
             state = await self.state(connection)
             if state:
                 if state["enterprise"] != self.enterprise:

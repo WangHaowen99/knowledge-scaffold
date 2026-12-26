@@ -164,16 +164,26 @@ class Authorization:
             raise AuthError(401, "missing enterprise delegation")
         return {"user_id": user.user, "group_id": user.tenant, "tenant_id": user.tenant}
 
+    async def manual_request(self, action: str, **fields) -> dict:
+        if (not self.settings.manual_enabled or self.settings.authz_mode != "enforce"
+                or action not in {"inventory", "publish"}):
+            raise AuthzUnavailable()
+        response = await self._service_post(f"manual/{action}", fields, timeout=120)
+        return response.json()
+
     async def enterprise_post(self, path: str, principal: Principal, **fields) -> httpx.Response:
+        return await self._service_post(path, {**fields, **self.identity(principal)}, self.settings.authz_timeout)
+
+    async def _service_post(self, path: str, fields: dict, timeout: float) -> httpx.Response:
         key = self.settings.authz_key.get_secret_value()
         if not self.settings.enterprise or not self.settings.authz_url or not key:
             raise AuthzUnavailable()
         try:
-            async with asyncio.timeout(self.settings.authz_timeout):
+            async with asyncio.timeout(timeout):
                 response = await self._client.post(
                     f"{self.settings.authz_url.rstrip('/')}/enterprise/v1/{path}",
                     headers={"Authorization": f"Bearer {key}"},
-                    json={**fields, **self.identity(principal)},
+                    json=fields, timeout=timeout,
                 )
             if path in {"shares/query", "shares/change", "kbs/rename"} and response.status_code in (403, 409, 422):
                 # Only expose the authorization service's business reason, never raw validation inputs.

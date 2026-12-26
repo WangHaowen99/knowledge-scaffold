@@ -48,7 +48,10 @@ async def sync_metadata(conn, body, owner):
                WHERE (tenant_id<>$1 OR kb_id<>$2) AND doc_id=ANY(CAST($3 AS text[])) LIMIT 1""",
             *target, [item.doc_id for item in body.items],
         )
-        if conflict:
+        if conflict or await conn.fetchval(
+            "SELECT 1 FROM enterprise_manual_documents WHERE doc_id=ANY($1::text[])",
+            [item.doc_id for item in body.items],
+        ):
             raise HTTPException(409, "document ownership conflict")
         await conn.executemany(
             """INSERT INTO enterprise_documents(tenant_id, kb_id, doc_id, name) VALUES($1,$2,$3,$4)

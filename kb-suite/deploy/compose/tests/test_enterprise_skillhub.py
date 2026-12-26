@@ -167,6 +167,10 @@ def test_activation_uses_target_release_and_stops_only_after_verification(tmp_pa
     monkeypatch.setenv('KBS_PRIVATE_SKILLHUB', 'off' if port else 'on')
     releases.activate(api, tmp_path / 'releases', release, set())
     order = [call[0] for call in api.mock_calls]
+    api.provision.ensure_manual.assert_called_once_with(
+        [], {}, api.start_timeout.return_value, api.LOG, abandon_pending=None,
+    )
+    assert order.index('verified') < order.index('provision.ensure_manual')
     gateway_starts = [c for c in api.run_up.call_args_list if 'desktop-https' in c.args[1]]
     assert len(gateway_starts) == int(https)
     if port:
@@ -177,6 +181,41 @@ def test_activation_uses_target_release_and_stops_only_after_verification(tmp_pa
         assert order.index('verified') < order.index('skillhub.stop')
         api.skillhub.prepare.assert_not_called()
         api.provision.connect_hub_sources.assert_not_called()
+
+
+def test_manual_recovery_runs_only_on_retried_upgrade(tmp_path, monkeypatch):
+    api = Mock(PLATFORM=(), KNOWLEDGE=(), ENGINES=(), provision=start.provision)
+    api.stores_for.return_value = ()
+    api.start_timeout.return_value = 60
+    api.check_http.return_value = ('http://localhost', 'http://localhost')
+    old = {'version': 'old', 'images': {}, 'ids': {}}
+    new = {'version': 'new', 'images': {}, 'ids': {}}
+    enabled = {'KBGW_MANUAL_ENABLED': 'true', 'KBGW_AUTHZ_MODE': 'enforce'}
+    reference = 'manual-' + 'a' * 32
+
+    def project(command, _names):
+        if command == ['app']:
+            return {'name': 'demo', 'services': {'identity': {}}}
+        environment = enabled if command == ['new'] else {}
+        return {'services': {'kb-gateway': {'environment': environment}}}
+
+    api.read_project.side_effect = project
+    monkeypatch.setattr(releases, 'release_commands', lambda _, root, release: (['app'], [release.get('version')]))
+    monkeypatch.setattr(releases, 'verify', Mock())
+    command = Mock(side_effect=[ValueError('synthetic lost response'), None, None])
+    monkeypatch.setattr(start.provision, 'run', command)
+    monkeypatch.delenv('KBS_MANUAL_ABANDON_PENDING', raising=False)
+    releases.save(tmp_path / 'history.json', {'current': old})
+    with pytest.raises(ValueError, match='restored'):
+        releases.switch(api, tmp_path, old, new, {'kb-gateway'})
+    assert releases.load(tmp_path / 'history.json').get('current') == old
+    monkeypatch.setenv('KBS_MANUAL_ABANDON_PENDING', reference)
+    releases.switch(api, tmp_path, old, new, {'kb-gateway'})
+    assert releases.load(tmp_path / 'history.json').get('current') == new
+    assert [c.args[0] for c in command.call_args_list] == ['new'] * 3
+    assert [c.args[8:] for c in command.call_args_list] == [('60',), ('--abandon-pending', reference), ('60',)]
+    releases.switch(api, tmp_path, new, old, {'kb-gateway'}, rollback=True)
+    assert command.call_count == 3
 
 
 @pytest.mark.parametrize('action', ['status', 'logs', 'restart', 'stop'])

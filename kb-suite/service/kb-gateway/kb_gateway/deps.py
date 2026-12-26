@@ -158,7 +158,11 @@ async def _enterprise_principal(current: State, principal: Principal, headers: M
         raise AuthError(403, "conflicting enterprise context")
     if headers.get(current.authz.settings.user_token_header.lower()) is not None:
         raise AuthError(401, "enterprise calls require a single delegated identity")
-    await current.authz.enterprise_post("session", principal)
+    session = await current.authz.enterprise_post("session", principal)
+    if current.authz.settings.manual_enabled and current.authz.settings.authz_mode == "enforce":
+        manual_id = session.json().get("manual_id") if session.content else None
+        if isinstance(manual_id, str) and manual_id.startswith("dap_"):
+            principal = replace(principal, manual_id=manual_id)
     if with_allowlist:
         allowed = await current.authz.list_ids(principal, META)
         principal = replace(principal, kb_allowlist=tuple(sorted(allowed or ())), restricted=True)

@@ -254,6 +254,8 @@ def projects(settings, options=None, *, action="status"):
         credentials = ["--env-file", required(settings / "enterprise-authz.env")]
         os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
         os.environ["KBS_AUTHZ_ENABLED_BACKENDS"] = ",".join(selected)
+        manual = internal and "dap" in selected and provision.manual_supported(settings)
+        os.environ["KBS_MANUAL_ENABLED"] = str(manual).lower()
         os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_URL"] = _adapter_url("weknora") if "weknora" in selected else ""
         # Compose takes the ordinary adapter key from gateway.env only when the URL is enabled.
         os.environ["AUTHZ_ADMIN_WEKNORA_ADAPTER_KEY"] = ""
@@ -660,6 +662,7 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
         except (OSError, KeyError, json.JSONDecodeError) as exc:
             raise ValueError("First login verification failed. Check KBS_AUTH_MODE, Identity and Manager grants "
                              f"({type(exc).__name__}).") from exc
+        provision.ensure_manual(kb, knowledge, timeout, LOG)
     LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
 
 
