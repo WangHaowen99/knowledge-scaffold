@@ -430,8 +430,8 @@ def load_doc(path: Path, doc_type: str) -> OntologyDoc:
             sections['对象属性清单'] = sections['字段']
             raw_rows = parse_markdown_table(sections['字段'])
             col_map = {
-                '字段 key': '英文名称', '中文名': '中文名称', '业务说明': '描述',
-                '必填': '主键', '属性规则': '规则',
+                '字段 key': '英文名称', '字段key': '英文名称', '中文名': '中文名称',
+                '业务说明': '描述', '必填': '主键', '别名': '属性别名', '属性规则': '规则',
             }
             attribute_rows = [
                 {col_map.get(k, k): v for k, v in row.items()}
@@ -1114,7 +1114,8 @@ def _relation_node(value: str) -> str:
     return (link.full_name if link else value).strip()
 
 
-_RELATIONS_HEADING_RE = re.compile(r'^#{1,3}\s+关联对象\s*[:：]?\s*$')
+_RELATIONS_HEADING_RE = re.compile(r'^#{1,3}\s+(?:关联对象|关系)\s*[:：]?\s*$')
+_RELATION_TABLE_EMPTY = ('', '无', '-', '—', '–', 'n/a')
 
 
 def _is_relation_placeholder(value: str) -> bool:
@@ -1122,29 +1123,94 @@ def _is_relation_placeholder(value: str) -> bool:
     return not value or value.startswith(('>', '|', '{')) or value in ('无', '-', '—')
 
 
-def _object_relations(doc: OntologyDoc, all_docs: Optional[dict] = None) -> list:
-    """「# 关联对象」的关系行 → [(行号, 源, 关系名, 目标, 括注)]，「当前对象」已换成文件名 stem。
+def _relation_table_cells(line: str) -> list:
+    """关系表一行 → 单元格（保留单元格里的 `\\|` 转义后的竖线）。"""
+    return [cell.strip().replace('\\|', '|') for cell in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
 
-    行号按整个文件计，便于在问题里指出位置。格式解析不出的行（由发布与下游导入报）与模板占位行不返回。
+
+def _relation_table_cell(row: dict, *names: str) -> str:
+    for name in names:
+        if name in row:
+            return (row.get(name) or '').strip()
+    return ''
+
+
+def _relation_table_join(value: str) -> str:
+    clean = (value or '').strip()
+    return '' if clean.lower() in _RELATION_TABLE_EMPTY else clean
+
+
+def _relation_table_entries(row: dict, stem: str) -> Optional[tuple]:
+    """Hub 关系表一行 → (源, 关系名, 目标, 括注)；模板占位或空行返回 None。"""
+    name = _relation_table_cell(row, '关系', '关系名')
+    target = _relation_table_cell(row, '目标', '目标对象')
+    if name.lower() in _RELATION_TABLE_EMPTY or target.lower() in _RELATION_TABLE_EMPTY:
+        return None
+    if name.startswith('{') or target.startswith('{'):
+        return None
+    source_join = _relation_table_join(_relation_table_cell(row, '源关联字段'))
+    target_join = _relation_table_join(_relation_table_cell(row, '目标关联字段'))
+    note = f'{source_join} → {target_join}' if source_join and target_join else ''
+    source = stem
+    target = _relation_node(target)
+    return source, name, target, note
+
+
+def _object_relations(doc: OntologyDoc, all_docs: Optional[dict] = None) -> list:
+    """「# 关联对象」的关系行与「# 关系」成员表 → [(行号, 源, 关系名, 目标, 括注)]。
+
+    行号按整个文件计，便于在问题里指出位置。格式解析不出的行（由发布与下游导入报）、
+    模板占位行与发布包关系表的列（源关联字段 → 目标关联字段）一并处理；同一文件里用两种
+    写法重复声明同一条关系只保留第一处。
     """
     stem = doc.path.stem
     relations, active = [], False
+    seen = set()
+    table_headers = None
+    expect_rule = False
     for lineno, line in enumerate(doc.raw.split('\n'), start=1):
         if re.match(r'^#{1,3}\s+', line):
             active = bool(_RELATIONS_HEADING_RE.match(line))
+            table_headers = None
+            expect_rule = False
             continue
         value = line.strip().lstrip('-*').strip()
-        if not active or _is_relation_placeholder(value):
+        if not active:
             continue
-        parsed = _relation_parts(value)
-        if not parsed or any(part.startswith('{') for part in parsed[:3]):
-            continue
-        source, name, target, note = parsed
+        if value.startswith('|'):
+            cells = _relation_table_cells(value)
+            if table_headers is None:
+                table_headers = cells
+                expect_rule = True
+                continue
+            if expect_rule:
+                expect_rule = False
+                if cells and all(re.fullmatch(r':?-+:?', cell) for cell in cells):
+                    continue
+            if all(not cell for cell in cells):
+                continue
+            parsed = _relation_table_entries(dict(zip(table_headers, cells)), stem)
+            if parsed is None:
+                continue
+            source, name, target, note = parsed
+        else:
+            table_headers = None
+            expect_rule = False
+            if _is_relation_placeholder(value):
+                continue
+            parsed = _relation_parts(value)
+            if not parsed or any(part.startswith('{') for part in parsed[:3]):
+                continue
+            source, name, target, note = parsed
         source = stem if source in (*_CURRENT_OBJECT_ALIASES, stem) else source
         target = stem if target in (*_CURRENT_OBJECT_ALIASES, stem) else target
         if all_docs is not None:
             # 端点按元模型解析：`[[对象#锚点]]` 指向对象本身，存量文件名带 `#` 的按全名先匹配
             source, target = (mm.resolve(end, all_docs) or end for end in (source, target))
+        identity = (source, name, target, re.sub(r'\s*(?:->|→)\s*', '→', note))
+        if identity in seen:
+            continue
+        seen.add(identity)
         relations.append((lineno, source, name, target, note))
     return relations
 
