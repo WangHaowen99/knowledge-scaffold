@@ -11,8 +11,10 @@ import shutil
 import subprocess
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import wraps
+from pathlib import Path
 
 _LOCK = threading.RLock()
 _HELD = threading.local()
@@ -61,29 +63,51 @@ def snapshot(repository, name: str) -> dict | None:
     return {"name": name, "owner": owner, "versions": versions, "revision": revision}
 
 
+def _directories(parent: Path) -> Iterator[Path]:
+    try:
+        entries = os.scandir(parent)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                yield Path(entry.path)
+
+
+def _reference_roots(data: Path) -> Iterator[Path]:
+    """按工作区布局定位锁文件和版本库，不递归进入项目资料和 Git 对象目录。"""
+    yield from _directories(data / "workspaces")
+    yield from _directories(data / "trash")
+    for project in _directories(data / "changesets"):
+        # changesets/<项目>/assistant 及修复副本时保留的 assistant.broken-*。
+        yield from _directories(project)
+
+
 def _references(repository, name: str) -> bool:
     """包括停用、归档、回收站与历史锁；扫描失败时不允许清理。"""
     from .lockfile import LOCK_REL, read
     from .repository import RepositoryError
 
-    data = repository.root.parent
-    roots = [data / directory for directory in ("workspaces", "trash", "changesets")]
     try:
         git = shutil.which("git")
         if git is None:
             raise OSError("Git unavailable")
-        # 工作区、回收站及执行副本均在数据目录；只读锁文件，不读取业务资料。
-        for path in (path for base in roots for path in base.rglob("packs.lock")):
-            if path.parent.name != ".onto":
-                continue
-            if path.is_symlink():
+        # 先核对所有当前锁，命中时无需为历史检查启动 Git。
+        git_roots = []
+        for root in _reference_roots(repository.root.parent):
+            path = root / LOCK_REL
+            if path.parent.is_symlink() or path.is_symlink():
                 raise ValueError("symlink")
-            lock = read(path.parent.parent)
+            lock = read(root)
             if lock and lock.get(name):
                 return True
-        for gitdir in (path for base in roots for path in base.rglob(".git")):
-            root = gitdir.parent
-            pattern = '"name"[[:space:]]*:[[:space:]]*"' + re.escape(name) + '"'
+            gitdir = root / ".git"
+            if gitdir.is_symlink():
+                raise ValueError("symlink")
+            if gitdir.exists():  # 助手 worktree 的 .git 是文件
+                git_roots.append(root)
+        pattern = '"name"[[:space:]]*:[[:space:]]*"' + re.escape(name) + '"'
+        for root in git_roots:
             result = subprocess.run(  # NOSONAR(S4721) 固定只读命令，包名已校验，不经 shell。
                 [git, "log", "--all", "--format=%H", "--max-count=1", "-G", pattern, "--", LOCK_REL],
                 cwd=root, capture_output=True, text=True, timeout=30, check=True,

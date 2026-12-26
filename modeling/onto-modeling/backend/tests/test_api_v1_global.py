@@ -592,6 +592,7 @@ def test_removed_assets_listing_is_410(client):
 
 def test_users_listing_shape_roles_and_unavailable(client, manager, monkeypatch):
     manager.create_project("project_alpha", owner=USER)
+    monkeypatch.setattr(manager, "_project_progress", lambda root: pytest.fail("统计用户项目数不应计算进度"))
     body = client.get("/api/v1/admin/users", headers=_h("admin-token")).json()
     assert body["available"] is True and body["stats"]["accounts"] == 3
     assert body["stats"]["by_role"] == {"user": 2, "admin": 1, "ops": 0}
@@ -653,6 +654,35 @@ def test_reset_password_generate_and_legacy_rewrite(client, fake_auth):
     legacy = client.put(f"/api/admin/users/{OTHER}", headers=_h("admin-token"), json={"password": password("legacy")})
     assert legacy.status_code == 200 and fake_auth.users[OTHER]["password"] == password("legacy")
     _assert_legacy(legacy, f"/api/v1/admin/users/{OTHER}/reset-password")
+
+
+def test_admin_project_views_only_probe_matching_active_projects(client, manager, monkeypatch):
+    for project_id, owner, created, archived in (
+        ("active", USER, 1, False), ("archived", USER, 2, True),
+        ("other", OTHER, 3, False), ("unowned", "", 4, False),
+    ):
+        manager._write_meta(manager.workspaces_dir / project_id, {
+            "owner": owner, "created_at": created, "archived": archived,
+        })
+    probed = []
+
+    def progress(root):
+        probed.append(root.name)
+        return {"stages_done": 1, "stages_total": 3}
+
+    monkeypatch.setattr(manager, "_project_progress", progress)
+    headers = _h("admin-token")
+    assert admin.project_counts() == {USER: 2, OTHER: 1}
+    assert client.delete(f"/api/v1/admin/users/{USER}", headers=headers).status_code == 400
+    assert not probed
+    items = client.get(f"/api/v1/admin/users/{USER}/projects", headers=headers).json()["items"]
+    assert [(item["id"], item["stage_label"]) for item in items] == [
+        ("archived", "已归档"), ("active", "已完成 1/3 个阶段"),
+    ]
+    assert probed == ["active"]
+    unowned = client.get("/api/v1/admin/projects/unowned", headers=headers).json()["items"]
+    assert [item["id"] for item in unowned] == ["unowned"]
+    assert probed == ["active", "unowned"]
 
 
 def test_delete_user_transfers_projects_and_revokes_tokens(client, manager, fake_auth):
