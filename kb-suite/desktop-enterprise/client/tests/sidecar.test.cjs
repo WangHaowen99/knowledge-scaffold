@@ -1419,3 +1419,30 @@ test('a large inventory stays under the model limit and points to its first omit
   assert.equal(documents.total, 20);
   assert.ok(Buffer.byteLength(JSON.stringify(turns[0].params.metadata.mcp_app_contexts[0])) < 32 * 1024);
 });
+
+test('requestHubPublishTicket exchanges the cached Bearer token and returns null when unsupported or signed out', async (t) => {
+  const seen = [];
+  let replyStatus = 200;
+  const ticket = 't'.repeat(43);
+  const enterprise = http.createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', cookie: req.headers.cookie || '' });
+    if (replyStatus !== 200) return res.writeHead(replyStatus).end();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ticket }));
+  });
+  const entPort = await listen(enterprise);
+  t.after(() => enterprise.close());
+  const sidecar = createSidecarProxy({ enterpriseUrl: `http://127.0.0.1:${entPort}`, mode: 'enterprise' });
+  // Signed out: never calls the server.
+  assert.equal(await sidecar.requestHubPublishTicket(), null);
+  assert.equal(seen.length, 0);
+  // Signed in: sends Bearer token without cookies and returns the issued ticket.
+  sidecar.setAuth('synthetic-token', { user_id: 'operator_a' });
+  assert.equal(await sidecar.requestHubPublishTicket(), ticket);
+  assert.deepEqual(seen, [{
+    method: 'POST', url: '/hub-sso/desktop-publish-ticket', auth: 'Bearer synthetic-token', cookie: '',
+  }]);
+  // Legacy server returning 404 yields null so caller falls back to /profile/publish.
+  replyStatus = 404;
+  assert.equal(await sidecar.requestHubPublishTicket(), null);
+});

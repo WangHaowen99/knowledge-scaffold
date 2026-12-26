@@ -169,17 +169,21 @@ class SignInTests(unittest.IsolatedAsyncioTestCase):
 class EntryTests(unittest.IsolatedAsyncioTestCase):
     manager = '/api/v1/enterprise-market/sso/start'
     publish = '/api/v1/enterprise-sso/publish'
+    desktop_ticket = '/api/v1/enterprise-sso/desktop-publish-ticket'
+    desktop_enter = '/api/v1/auth/workswarm/desktop-enter'
     enter = '/api/v1/auth/workswarm/enter'
     member_origin = 'https://user.example.org'
+    hub_site = 'https://hub.example.org'
 
     async def asyncSetUp(self):
         app = FastAPI()
         app.include_router(sso.router)
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://hub.example.org')
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=self.hub_site)
         self.addAsyncCleanup(self.client.aclose)
         self.admin = {'user_id': 'example-admin', 'manager_access': True, 'is_platform_admin': True}
         self.member = {'user_id': 'example-member', 'manager_access': False, 'is_platform_admin': False}
         self.enterContext(patch.object(sso, 'user_origin', self.member_origin))
+        self.enterContext(patch.object(sso, 'hub_origin', self.hub_site))
         self.enterContext(patch.object(sso, 'get_oauth_str_store', return_value=_MemoryOAuthStore()))
         self.source = self.enterContext(patch.object(market, 'manager_identity', AsyncMock(return_value=self.admin)))
         self.user = self.enterContext(patch.object(sso, 'manager_identity', AsyncMock(return_value=self.member)))
@@ -242,6 +246,47 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         response = await self.submit(self.publish, self.member_origin)
         self.assertEqual(response.status_code, 401)
         self.assertNotIn('ticket', response.text)
+        self.session.assert_not_called()
+
+    async def test_desktop_ticket_exchanges_bearer_token_and_enters_publish_via_post_form(self):
+        issued = await self.client.post(self.desktop_ticket, headers={'Authorization': 'Bearer synthetic-token'})
+        self.assertEqual(issued.status_code, 200)
+        self.assertEqual(issued.headers['cache-control'], 'no-store')
+        ticket = issued.json()['ticket']
+        self.assertEqual(len(ticket), 43)
+        # GET renders the auto-submit form without consuming the one-time ticket.
+        landing = await self.client.get(self.desktop_enter, params={'ticket': ticket})
+        self.assertEqual(landing.status_code, 200)
+        self.assertEqual(landing.headers['cache-control'], 'no-store')
+        self.assertIn('action="/api/v1/auth/workswarm/enter"', landing.text)
+        self.assertIn(f'value="{ticket}"', landing.text)
+        self.session.assert_not_called()
+        # Same-origin POST consumes the ticket once and signs in to /profile/publish.
+        entered = await self.submit(self.enter, self.hub_site, ticket=ticket)
+        self.assertEqual(entered.status_code, 303)
+        self.assertEqual(entered.headers['location'], '/profile/publish')
+        self.assertEqual(self.session.call_args.kwargs['user_id'], 'example-member')
+        self.reviewer.assert_called_with('example-member', False)
+        self.assertEqual((await self.submit(self.enter, self.hub_site, ticket=ticket)).status_code, 401)
+
+    async def test_desktop_ticket_validates_asset_id_auth_and_ticket_format(self):
+        bad_asset = await self.client.post(self.desktop_ticket,
+                                           headers={'Authorization': 'Bearer synthetic-token'},
+                                           data={'asset_id': '../bad'})
+        self.assertEqual(bad_asset.status_code, 400)
+        self.user.side_effect = sso.HTTPException(401, 'expired')
+        unauthorized = await self.client.post(self.desktop_ticket,
+                                              headers={'Authorization': 'Bearer expired-token'})
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual((await self.client.get(self.desktop_enter, params={'ticket': 'short'})).status_code, 400)
+        self.assertEqual((await self.client.get(self.desktop_enter)).status_code, 400)
+        self.session.assert_not_called()
+
+    async def test_desktop_ticket_cannot_be_redeemed_with_user_or_manager_origin(self):
+        ticket = (await self.client.post(self.desktop_ticket,
+                                         headers={'Authorization': 'Bearer synthetic-token'})).json()['ticket']
+        for wrong_origin in (self.member_origin, market.manager_origin):
+            self.assertEqual((await self.submit(self.enter, wrong_origin, ticket=ticket)).status_code, 401)
         self.session.assert_not_called()
 
 
