@@ -2,12 +2,15 @@ Extract business objects from available source material. Optional mode/input: $A
 
 This command is the object-only half of extraction. It reads flowchart summaries, same-name Excel supplements, and/or research reports, writes `ontology/object/*.md`, checks coverage, then commits the object phase.
 
+先阅读并遵循 `.claude/OBJECT_COVERAGE_RECOVERY.md`；需要恢复证据时先走该前置，不被旧资料守卫提前阻断。
+
 ## Step 0: 前置检查
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `extract-object`。简述：
 
 1. `python3 .claude/scripts/state_helper.py begin extract-object source --knowledge objects`（业务知识取 global 与已存在的对象；首次提取时只有 global）
    - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `objects`）。
+   - 参数为「恢复覆盖」，或 `object_coverage.py status` 的 `next_action` 为 `recover` / `repair_coverage` 时，先执行下面的 **覆盖证据恢复**。资料待验收是恢复的输入状态，不在此处要求重抽对象；仍遵循命令互斥与变更集写入边界。
    - `prereq` 为 `missing:资料分析完成` → 按 `stage` 行区分两种情况：
      - `未开始` → 按 **跳步守卫** 说一句："还没有资料分析报告，也没有流程图，对象提取没有来源。"然后 stop。
      - `资料分析待核验` → 报告已存在但内容未通过验收。按 **跳步守卫** 说一句："资料分析报告还没通过核验，直接提取会把错误字段和 ID 带进对象、规则与追溯。"然后 stop（界面的建议条会给出「核验资料分析报告」）。用户在参数或消息里已经明确要求不管核验直接提取时，`acquire extract-object source` 后照常放行，但在本轮摘要里标注"来源报告未通过内容验收"。
@@ -19,6 +22,11 @@ python3 .claude/scripts/state_helper.py acquire extract-object objects
 ```
 
 命令结束前 `release extract-object`。
+
+### 覆盖证据恢复（新导入及已导入旧项目共用）
+
+完整规则在 `.claude/OBJECT_COVERAGE_RECOVERY.md`，与锁定旧 core 的项目共用。恢复完成或来源仍阻塞时
+收尾退出，不继续生成对象；仅普通提取模式下确认存在待处理项时继续 Step 1。
 
 ## 业务知识识别（贯穿整个命令）
 
@@ -71,12 +79,14 @@ Set `SUMMARY_PATHS = SUMMARIES`, `REPORT_PATHS = empty`。Proceed to Step 2。
 ## Step 1.5: Bind Excel supplements to selected flowcharts
 
 **业务资料模式的完整对象范围（按资料分析业务项 ID 计，不按本轮文件数计）：**
-有已验收报告时运行 `python3 .claude/scripts/object_coverage.py sync`。输出 `items` 中的
+有已验收报告且无待恢复证据时运行 `python3 .claude/scripts/object_coverage.py sync`。输出 `items` 中的
 `pending` 是尚未落到对象的候选，`resolved` 是已对应对象，`excluded` 必须有用户明确范围决定。
 退出码 1 表示尚有待处理候选，可以按用户本轮指定的部分继续；退出码 2 先修来源或记录问题。
 超过 50 项用 `status --offset 50` 等分页查看；自主构建默认补全部待处理候选，保留已生成对象。
 本轮“只提取某个对象”“其他留到下次”不缩小整个项目的候选范围，未做部分继续保留为 pending。
 没有报告候选、只按流程图提取时沿用现有覆盖检查；按数据表生成时遵循 Step 1.6，不排除业务候选来伪造完成。
+用户只选流程图或明确绕过未验收报告，只改变本轮使用的来源，不代表全局报告候选已验收或对象节点已完成；
+摘要要分别说明本轮产物与全局覆盖阻塞，不能通过清空 `REPORTS` 让覆盖检查放行。
 
 仅当 `SUMMARY_PATHS` 非空时执行。Excel 不是独立提取来源，必须按同名规则绑定到流程图摘要：
 

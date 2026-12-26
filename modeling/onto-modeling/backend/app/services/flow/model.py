@@ -58,11 +58,14 @@ def load_for(root: Path) -> dict:
     flow = conditions.apply(_assembled(root), root)
     from ..packs import contracts
 
-    coverage = contracts.for_project(root).load('object_coverage').status(Path(root))
+    coverage_module = contracts.for_project(root).load('object_coverage')
+    coverage = coverage_module.status(Path(root))
     if coverage['applicable']:
         # A known unhandled candidate is required work, even if downstream files already exist.
         flow = {**flow, 'nodes': [{**node, 'coverage_required': True} if node['id'] == 'core.object' else node
                                 for node in flow.get('nodes') or []]}
+    if hasattr(coverage_module, 'recovery_flow'):
+        flow = coverage_module.recovery_flow(flow, coverage_module.needs_recovery(coverage))
     return flow
 
 

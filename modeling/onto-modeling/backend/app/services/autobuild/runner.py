@@ -149,6 +149,35 @@ def _object_coverage_pending(project_id: str, *, mainline: bool = False) -> bool
     return coverage["applicable"] and not coverage["complete"]
 
 
+def _recover_object_coverage(project_id: str, run_id: str, changeset_id: str) -> dict | None:
+    """Recover evidence only in the owned changeset, never in the mainline workspace."""
+    from ...kernel.changesets import service as changesets, worktree
+    from ..packs import contracts
+
+    ws = _ws()
+    root = ws.project_root(project_id)
+    with ws._project_lock(project_id):
+        current = changesets.current(ws, project_id) or {}
+        if (current.get("id"), current.get("run_id"), current.get("source")) != (
+                changeset_id, run_id, "autobuild"):
+            raise ApiError("changeset_in_progress", "覆盖恢复的变更集已变化，请重新续跑", 409)
+        target = changesets.existing_copy(root) or root
+        coverage = contracts.for_project(target).load("object_coverage")
+        result = coverage.status(target)
+        if not hasattr(coverage, "recover"):
+            return None
+        if not coverage.needs_recovery(result):
+            return result if result["applicable"] and result["complete"] else None
+        target = worktree.ensure(root)
+        worktree.sync(root, target)
+        coverage = contracts.for_project(target).load("object_coverage")
+        try:
+            return coverage.recover(target)
+        except (OSError, ValueError) as exc:
+            return {**coverage.status(target), "complete": False, "next_action": "repair_coverage",
+                    "source_hint": str(exc)[:200]}
+
+
 class AutobuildRunner:
     def __init__(self):
         self._tasks: dict[str, asyncio.Task] = {}
@@ -580,11 +609,12 @@ class AutobuildRunner:
                     await self._pause(project_id, run_id)
                     return
                 outcome = await self._run_unit(project_id, run_id, unit)
-                if outcome in ("quota", "object_coverage") and self._ending(store.get(project_id, run_id) or run):
+                blocked = outcome in ("quota", "object_coverage", "object_coverage_recovery")
+                if blocked and self._ending(store.get(project_id, run_id) or run):
                     # 叫停或转为陪伴之后这一步仍做不完：按叫停的方式结束（已有的修改照样合入）。
                     await self._finish(project_id, run_id, self._ending(store.get(project_id, run_id) or run))
                     return
-                if outcome in ("paused", "quota", "object_coverage"):
+                if outcome == "paused" or blocked:
                     await self._pause(project_id, run_id, reason=None if outcome == "paused" else outcome)
                     return
                 if outcome == "failed":
@@ -686,7 +716,24 @@ class AutobuildRunner:
             if step_state in ("done", "partial", "skipped") and not needs_objects:
                 continue
             try:
-                outcome = await self._run_step(project_id, run_id, unit, step)
+                recovery = await asyncio.to_thread(
+                    _recover_object_coverage, project_id, run_id, slot["id"]) if _object_step(step) else None
+                if recovery is not None:
+                    await asyncio.to_thread(self._close_exec, project_id, (run.get("cursor") or {}).get("exec_id"))
+                    if recovery.get("next_action") in ("recover", "repair_coverage"):
+                        self._step_done(project_id, run_id, unit, step, "partial")
+                        if self._ending(store.get(project_id, run_id)):
+                            break
+                        return self._hold_for_object_coverage(project_id, run_id, unit, recovery=recovery)
+                if recovery is not None and recovery["complete"]:
+                    outcome = self._step_done(project_id, run_id, unit, step, "done")
+                else:
+                    # A recovery action only rechecks evidence. Confirmed gaps use normal incremental extraction.
+                    if recovery is not None:
+                        self._step_done(project_id, run_id, unit, step, "partial")
+                    recover_command = step["command"] == "/ontology-extract-object 恢复覆盖"
+                    dispatch = {**step, "command": "/ontology-extract-object"} if recover_command else step
+                    outcome = await self._run_step(project_id, run_id, unit, dispatch)
             except _Stop as stop:
                 return self._stopped(project_id, run_id, stop)
             if outcome == "failed":
@@ -704,14 +751,17 @@ class AutobuildRunner:
         except _Stop as stop:
             return self._stopped(project_id, run_id, stop)
 
-    def _hold_for_object_coverage(self, project_id: str, run_id: str, unit: dict) -> str:
-        """保留当前变更集；续跑时回到对象提取，不能跳到依赖它的步骤。"""
+    def _hold_for_object_coverage(self, project_id: str, run_id: str, unit: dict,
+                                  *, recovery: dict | None = None) -> str:
+        """保留草稿；缺证据先恢复，确认缺项才提取，不能跳到依赖它的步骤。"""
+        recovery_hint = str((recovery or {}).get("source_hint") or "候选或账本格式不兼容，需核对原报告与覆盖关系")[:500]
         run = store.update(project_id, run_id,
                            lambda record: store.unit_entry(record, unit["id"]).update(
-                               state="partial", coverage_blocked=True))
+                               state="partial", coverage_blocked=True,
+                               coverage_recovery_hint=recovery_hint if recovery is not None else None))
         self._unit_card(run, unit)
         self._updated(run)
-        return "object_coverage"
+        return "object_coverage_recovery" if recovery is not None else "object_coverage"
 
     def _stopped(self, project_id: str, run_id: str, stop: _Stop) -> str:
         """发不出去的一步：会话出错记为失败原因；配额用完不算失败，运行暂停。"""
@@ -1136,6 +1186,13 @@ class AutobuildRunner:
         if reason == "object_coverage":
             self._post(run, {"type": "notice", "payload": {
                 "kind": "info", "text": "对象候选尚未全部处理，自主构建已暂停。续跑将补齐剩余对象，再提取操作。",
+                "version_label": None, "changeset_id": None, "align": "center"}})
+        if reason == "object_coverage_recovery":
+            unit_id = (run.get("cursor") or {}).get("unit")
+            detail = store.unit_info(run, unit_id).get("coverage_recovery_hint") or "请先核对已有报告与覆盖关系"
+            self._post(run, {"type": "notice", "payload": {
+                "kind": "info", "text": f"对象覆盖证据待核验/恢复，自主构建已暂停：{detail}。"
+                                        "已有对象已保留；处理阻塞后续跑，不重复提取。",
                 "version_label": None, "changeset_id": None, "align": "center"}})
         if reason == "quota":
             self._notify(run, "autobuild_stopped")  # 人不在页面上也要知道运行停了、等着补配额

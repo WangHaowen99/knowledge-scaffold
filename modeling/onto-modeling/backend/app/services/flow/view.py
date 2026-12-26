@@ -509,7 +509,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         "slice_stages": [],
         "slices": [],
         "suggestions": suggestions,
-        "notices": (_notices(suggest_context) + _schema_notice(root, hits)
+        "notices": (_notices(suggest_context) + _schema_notice(root, hits) + _coverage_notice(suggest_root)
                     + _reconcile_notices(root, required_done) + _validation_notices(root, nodes)
                     + _scenario_notices(root) + _assembly_notice(root)),
         "stage": stage,
@@ -645,6 +645,18 @@ def _notices(context: dict) -> list[dict]:
 
 
 SCHEMA_OBJECT_NODE = "core.object"
+
+
+def _coverage_notice(root: Path) -> list[dict]:
+    from ..packs import contracts
+
+    module = contracts.for_project(root).load('object_coverage')
+    result = module.status(root)
+    if not hasattr(module, 'needs_recovery') or not module.needs_recovery(result):
+        return []
+    return [{'kind': 'object_coverage_recovery', 'count': 1, 'text': module.guidance(result),
+             'action': {'type': 'navigate', 'page': 'resources'},
+             'actions': [{'label': '核对资料', 'type': 'navigate', 'page': 'resources'}]}]
 
 
 def _schema_notice(root: Path, hits: dict) -> list[dict]:
