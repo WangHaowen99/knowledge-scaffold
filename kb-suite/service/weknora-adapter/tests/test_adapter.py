@@ -309,6 +309,9 @@ def test_shared_library_is_deduplicated_and_routed_to_owner(tenant_adapter):
     with start() as client:
         listed = client.get("/v1/kbs").json()["items"]
         assert sorted(kb["id"] for kb in listed) == ["wk_kb1", "wk_kb2"]
+        # listing stays O(1) without per-KB detail fetches; opening the shared KB routes to its owner
+        assert not any("/kb1" in path for _, _, path, _ in fake.calls)
+        assert client.get("/v1/kbs/wk_kb1").status_code == 200
     assert {tenant for tenant, _, path, _ in fake.calls if "/kb1" in path} == {"tenant_a"}
 
 
@@ -446,11 +449,23 @@ def test_capabilities_declare_contract_and_schema(client):
     assert set(caps["config_schema"]["properties"]) == {"chunk_size", "chunk_overlap", "wiki_enabled"}
 
 
-def test_kbs_are_prefixed_and_faq_bases_hidden(client):
+def test_kbs_are_prefixed_and_faq_bases_hidden(client, fake):
     items = client.get("/v1/kbs").json()["items"]
     assert [kb["id"] for kb in items] == ["wk_kb1"]
-    # documents is the document list's total (1 here), not WeKnora's knowledge_count (2)
+    # listing stays O(1): it uses WeKnora's summary metadata without per-KB detail/document fan-out
     assert items[0]["stats"] == {
+        "documents": 2,
+        "completed": 1,
+        "processing": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "chunks": 3,
+    }
+    assert items[0]["config"] == {"chunk_size": 500, "chunk_overlap": 50, "wiki_enabled": True}
+    assert not any(path.startswith("/knowledge-bases/kb1") for _, path, _ in fake.calls)
+    # single-KB view still reads the document list for exact status counts
+    detail = client.get("/v1/kbs/wk_kb1").json()
+    assert detail["stats"] == {
         "documents": 1,
         "completed": 1,
         "processing": 0,
@@ -459,7 +474,6 @@ def test_kbs_are_prefixed_and_faq_bases_hidden(client):
         "chunks": 3,
         "queued": 0,
     }
-    assert items[0]["config"] == {"chunk_size": 500, "chunk_overlap": 50, "wiki_enabled": True}
 
 
 def test_overview_and_nested_folders_use_one_status_snapshot_including_root_files(client, fake):
@@ -873,8 +887,16 @@ def _chunk_calls(fake: FakeWeKnora) -> list[str]:
     return sorted(c[1] for c in fake.calls if c[1].startswith("/chunks/"))
 
 
-def test_chunk_stats_add_up_the_documents_when_weknora_counts_none(client, fake):
+def test_chunk_stats_add_up_the_documents_when_weknora_counts_none(fake, monkeypatch, tmp_path):
     # WeKnora fills chunk_count for FAQ knowledge bases only
+    monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
+    monkeypatch.setenv("WEKNORA_EMBEDDING_MODEL_ID", "emb")
+    monkeypatch.setenv("WEKNORA_CHAT_MODEL_ID", "chat")
+    monkeypatch.setenv("WEKNORA_CHUNK_COOLDOWN_S", "0")
+    monkeypatch.setenv("WEKNORA_KB_DOCS_TTL_S", "0")
+    monkeypatch.setenv("WEKNORA_KB_LIST_TTL_S", "0")
+    client_mod.get_settings.cache_clear()
     fake.kb = {**fake.kb, "chunk_count": 0, "knowledge_count": 3, "processing_count": 1}
     fake.docs = [
         {**fake.doc, "updated_at": "2026-01-01T00:00:00Z"},
@@ -882,16 +904,26 @@ def test_chunk_stats_add_up_the_documents_when_weknora_counts_none(client, fake)
         {**fake.doc, "id": "k3", "parse_status": "pending"},
     ]
     fake.chunk_totals = {"k2": 2, "k3": 99}
-    assert client.get("/v1/kbs/wk_kb1").json()["stats"]["chunks"] == 3 + 2
-    assert client.get("/v1/kbs").json()["items"][0]["stats"]["chunks"] == 3 + 2
-    # computed once within its TTL; a pending document has no chunks to ask about
-    assert _chunk_calls(fake) == ["/chunks/k1", "/chunks/k2"]
-    # a new document refreshes the total at once, asking only about that document
-    fake.docs.append({**fake.doc, "id": "k4", "parse_status": "completed", "updated_at": "2026-01-02T00:00:00Z"})
-    fake.chunk_totals["k4"] = 4
-    fake.kb = {**fake.kb, "knowledge_count": 4}
-    assert client.get("/v1/kbs").json()["items"][0]["stats"]["chunks"] == 3 + 2 + 4
-    assert _chunk_calls(fake) == ["/chunks/k1", "/chunks/k2", "/chunks/k4"]
+    weknora = WeKnora(httpx.AsyncClient(base_url="https://wk.example.com/api/v1", transport=httpx.MockTransport(fake)))
+    with TestClient(create_app(weknora), headers={"Authorization": "Bearer adapter-key"}) as c:
+        # listing does not trigger chunk counting before a single-KB view has populated the cache
+        assert "chunks" not in c.get("/v1/kbs").json()["items"][0]["stats"]
+        assert _chunk_calls(fake) == []
+        # single-KB view computes chunk totals once, reusing the fetched docs
+        assert c.get("/v1/kbs/wk_kb1").json()["stats"]["chunks"] == 3 + 2
+        assert sum(path == "/knowledge-bases/kb1/knowledge" for _, path, _ in fake.calls) == 1
+        # listing echoes the cached chunk total without making extra upstream requests
+        assert c.get("/v1/kbs").json()["items"][0]["stats"]["chunks"] == 3 + 2
+        # computed once within its TTL; a pending document has no chunks to ask about
+        assert _chunk_calls(fake) == ["/chunks/k1", "/chunks/k2"]
+        # a new document refreshes the total on the single-KB view, asking only about that document
+        fake.docs.append({**fake.doc, "id": "k4", "parse_status": "completed", "updated_at": "2026-01-02T00:00:00Z"})
+        fake.chunk_totals["k4"] = 4
+        fake.kb = {**fake.kb, "knowledge_count": 4}
+        assert c.get("/v1/kbs/wk_kb1").json()["stats"]["chunks"] == 3 + 2 + 4
+        assert c.get("/v1/kbs").json()["items"][0]["stats"]["chunks"] == 3 + 2 + 4
+        assert _chunk_calls(fake) == ["/chunks/k1", "/chunks/k2", "/chunks/k4"]
+    client_mod.get_settings.cache_clear()
 
 
 def test_chunk_stats_read_every_page_of_documents(client, fake, monkeypatch):
@@ -909,6 +941,7 @@ def test_listing_does_not_wait_for_a_slow_chunk_count(fake, monkeypatch):
     from weknora_adapter import app as app_mod
 
     monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
+    monkeypatch.setenv("WEKNORA_KB_LIST_TTL_S", "0")
     client_mod.get_settings.cache_clear()
     monkeypatch.setattr(app_mod, "CHUNK_WAIT_S", 0.05)
     fake.kb = {**fake.kb, "chunk_count": 0, "knowledge_count": 16}
@@ -922,11 +955,15 @@ def test_listing_does_not_wait_for_a_slow_chunk_count(fake, monkeypatch):
 
     weknora = WeKnora(httpx.AsyncClient(base_url="https://wk.example.com/api/v1", transport=httpx.MockTransport(slow)))
     with TestClient(create_app(weknora), headers={"Authorization": "Bearer adapter-key"}) as c:
-        # 16 documents, 8 at a time: the total takes 0.6 s, the listing answers without it
-        first = c.get("/v1/kbs").json()["items"][0]["stats"]
+        # listing answers immediately without triggering chunk scans
+        listed_first = c.get("/v1/kbs").json()["items"][0]["stats"]
+        assert "chunks" not in listed_first and listed_first["documents"] == 16
+        assert not any(path.startswith("/chunks/") for _, path, _ in fake.calls)
+        # single-KB view starts the background count and answers after CHUNK_WAIT_S without blocking
+        first = c.get("/v1/kbs/wk_kb1").json()["stats"]
         assert "chunks" not in first and first["documents"] == 16
         deadline = time.monotonic() + 10
-        stats = first
+        stats = listed_first
         while "chunks" not in stats and time.monotonic() < deadline:
             time.sleep(0.05)
             stats = c.get("/v1/kbs").json()["items"][0]["stats"]

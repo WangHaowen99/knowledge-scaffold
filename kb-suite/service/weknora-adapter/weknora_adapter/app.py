@@ -44,6 +44,8 @@ FEATURES = [
 ]
 # WeKnora's largest page_size for knowledge lists
 DOC_PAGE = 1000
+DOC_PAGE_CONCURRENCY = 8
+KB_DOCS_CONCURRENCY = 8
 # exact identifier recall on search: documents scanned, parallel reads, time budget
 EXACT_MAX_DOCS = 300
 EXACT_CONCURRENCY = 8
@@ -53,8 +55,8 @@ FOLDER_DELETE_CONCURRENCY = 4
 DELETE_BATCH_SIZE = 200
 FOLDER_LOOKUP_CONCURRENCY = 8
 # a knowledge base's chunk total is recomputed in the background once it is this old,
-# or as soon as its document or processing count changes
-CHUNK_TTL_S = 10.0
+# or as soon as its document or processing count changes (outside the write cooldown)
+CHUNK_TTL_S = 180.0
 # longest a knowledge-base view waits for a chunk total being computed; without one
 # the view leaves "chunks" out and the next view has it
 CHUNK_WAIT_S = 2.0
@@ -83,6 +85,16 @@ _media: Media | None = None
 _deletions: Deletions | None = None
 # (expires at, retrieval defaults)
 _retrieval: tuple[float, dict] | None = None
+_retrieval_lock: asyncio.Lock | None = None
+_retrieval_task: asyncio.Task | None = None
+# (expires at, listed kb summaries) and generation counter for single-flight /v1/kbs cache
+_kb_list_cache: tuple[float, list[dict]] | None = None
+_kb_list_lock: asyncio.Lock | None = None
+_kb_list_gen: int = 0
+# raw kb id -> (expires at, docs) and per-kb lock/generation for short single-flight _list_knowledge cache
+_kb_docs_cache: dict[str, tuple[float, list[dict]]] = {}
+_kb_docs_locks: dict[str, asyncio.Lock] = {}
+_kb_docs_gen: dict[str, int] = {}
 
 
 class WikiDisabled(ProviderError):
@@ -155,18 +167,101 @@ def chunk_stats() -> ChunkStats:
     return _chunks
 
 
-async def _list_knowledge(raw_kb: str) -> list[dict]:
-    """Every document of a knowledge base, page by page."""
+def _reset_caches() -> None:
+    global _retrieval, _retrieval_lock, _retrieval_task, _kb_list_cache, _kb_list_lock, _kb_list_gen
+    _retrieval = None
+    _retrieval_lock = asyncio.Lock()
+    _retrieval_task = None
+    _kb_list_cache = None
+    _kb_list_lock = asyncio.Lock()
+    _kb_list_gen = 0
+    _kb_docs_cache.clear()
+    _kb_docs_locks.clear()
+    _kb_docs_gen.clear()
+
+
+def _invalidate_kb_cache(raw_kb: str | None = None) -> None:
+    global _kb_list_cache, _kb_list_gen
+    _kb_list_cache = None
+    _kb_list_gen += 1
+    if raw_kb is not None:
+        key = str(raw_kb)
+        _kb_docs_cache.pop(key, None)
+        _kb_docs_gen[key] = _kb_docs_gen.get(key, 0) + 1
+
+
+async def _list_kbs_raw() -> list[dict]:
+    """Fetch document/all KB summaries with short single-flight caching."""
+
+    global _kb_list_cache
+    if isinstance(wk(), TenantWeKnora):
+        # TenantWeKnora maintains its own catalog TTL and channel health tracking.
+        # Refreshing the catalog here ensures revoked channels are detected on list
+        # without fanning out per-KB detail requests.
+        return await wk().list_catalog(refresh=True)
+
+    ttl = max(0.0, float(get_settings().kb_list_ttl_s))
+    if ttl <= 0:
+        return list(await wk().data("GET", "/knowledge-bases") or [])
+    now = time.monotonic()
+    if _kb_list_cache and _kb_list_cache[0] > now:
+        return list(_kb_list_cache[1])
+    lock = _kb_list_lock or asyncio.Lock()
+    async with lock:
+        now = time.monotonic()
+        if _kb_list_cache and _kb_list_cache[0] > now:
+            return list(_kb_list_cache[1])
+        gen = _kb_list_gen
+        listed = list(await wk().data("GET", "/knowledge-bases") or [])
+        if gen == _kb_list_gen:
+            _kb_list_cache = (time.monotonic() + ttl, listed)
+        return list(listed)
+
+
+async def _fetch_knowledge_pages(raw_kb: str) -> list[dict]:
+    """Read every page of a knowledge base's document list with bounded pagination concurrency."""
 
     path = f"/knowledge-bases/{segment(raw_kb, '知识库')}/knowledge"
     first = await wk().call("GET", path, params={"page": 1, "page_size": DOC_PAGE}) or {}
     docs = list(first.get("data") or [])
     pages = -(-int(first.get("total") or 0) // DOC_PAGE)
-    rest = await asyncio.gather(*(wk().call("GET", path, params={"page": p, "page_size": DOC_PAGE})
-                                  for p in range(2, pages + 1)))
-    for body in rest:
-        docs.extend((body or {}).get("data") or [])
-    return await asyncio.to_thread(_deletions.visible, raw_kb, docs) if _deletions else docs
+    if pages > 1:
+        gate = asyncio.Semaphore(DOC_PAGE_CONCURRENCY)
+
+        async def fetch_page(page: int) -> Any:
+            async with gate:
+                return await wk().call("GET", path, params={"page": page, "page_size": DOC_PAGE})
+
+        rest = await asyncio.gather(*(fetch_page(p) for p in range(2, pages + 1)))
+        for body in rest:
+            docs.extend((body or {}).get("data") or [])
+    if _deletions is not None and _deletions.has_kb(raw_kb):
+        return await asyncio.to_thread(_deletions.visible, raw_kb, docs)
+    return docs
+
+
+async def _list_knowledge(raw_kb: str) -> list[dict]:
+    """Every document of a knowledge base, page by page, with short per-KB single-flight caching."""
+
+    key = str(raw_kb)
+    ttl = max(0.0, float(get_settings().kb_docs_ttl_s))
+    if ttl <= 0:
+        return await _fetch_knowledge_pages(key)
+    now = time.monotonic()
+    cached = _kb_docs_cache.get(key)
+    if cached and cached[0] > now:
+        return list(cached[1])
+    lock = _kb_docs_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        cached = _kb_docs_cache.get(key)
+        if cached and cached[0] > now:
+            return list(cached[1])
+        gen = _kb_docs_gen.get(key, 0)
+        docs = await _fetch_knowledge_pages(key)
+        if gen == _kb_docs_gen.get(key, 0):
+            _kb_docs_cache[key] = (time.monotonic() + ttl, docs)
+        return list(docs)
 
 
 async def _cancel_for_delete(raw_doc: str, status: str) -> None:
@@ -220,21 +315,20 @@ async def _originals_for_kb(raw_kb: str) -> list[str]:
 async def _count_chunks(raw_doc: str) -> int:
     """The total of a document's chunk list (text chunks, as the document's chunks page shows)."""
 
-    body = await wk().call("GET", f"/chunks/{segment(raw_doc, '文档')}", params={"page": 1, "page_size": 1}) or {}
+    body = await wk().call(
+        "GET", f"/chunks/{segment(raw_doc, '文档')}", pool="bg", params={"page": 1, "page_size": 1}
+    ) or {}
     return int(body.get("total") or 0)
 
 
-async def _retrieval_defaults() -> dict:
-    """The tenant's retrieval settings as search option defaults, cached briefly; WeKnora's own
-    defaults while they cannot be read (capabilities must answer all the same)."""
-
+async def _fetch_retrieval_defaults() -> dict:
     global _retrieval
     now = time.monotonic()
-    if _retrieval and _retrieval[0] > now:
-        return _retrieval[1]
     answers = await asyncio.gather(
-        wk().data("GET", "/tenants/kv/retrieval-config", timeout=RETRIEVAL_TIMEOUT_S),
-        wk().data("GET", "/models", timeout=RETRIEVAL_TIMEOUT_S), return_exceptions=True)
+        wk().data("GET", "/tenants/kv/retrieval-config", pool="probe", timeout=RETRIEVAL_TIMEOUT_S),
+        wk().data("GET", "/models", pool="probe", timeout=RETRIEVAL_TIMEOUT_S),
+        return_exceptions=True,
+    )
     failed = [a for a in answers if isinstance(a, Exception)]
     for exc in failed:
         logger.warning("WeKnora retrieval settings not read: %s", exc)
@@ -242,6 +336,42 @@ async def _retrieval_defaults() -> dict:
     defaults = mapping.retrieval_defaults(config, models)
     _retrieval = (now + (RETRIEVAL_RETRY_S if failed else RETRIEVAL_TTL_S), defaults)
     return defaults
+
+
+async def _refresh_retrieval_bg() -> None:
+    global _retrieval_task
+    lock = _retrieval_lock or asyncio.Lock()
+    try:
+        async with lock:
+            if _retrieval and _retrieval[0] > time.monotonic():
+                return
+            await _fetch_retrieval_defaults()
+    except Exception:  # noqa: BLE001 - background refresh never crashes capabilities
+        logger.warning("WeKnora retrieval settings background refresh failed", exc_info=True)
+    finally:
+        _retrieval_task = None
+
+
+async def _retrieval_defaults() -> dict:
+    """Return the tenant's retrieval settings as search option defaults, cached briefly.
+
+    Falls back to WeKnora's own defaults while they cannot be read so capabilities always answers.
+    """
+
+    global _retrieval_task
+    now = time.monotonic()
+    if _retrieval:
+        if _retrieval[0] > now:
+            return _retrieval[1]
+        # Stale-while-revalidate: answer immediately with the cached defaults and refresh once in background.
+        if _retrieval_task is None or _retrieval_task.done():
+            _retrieval_task = asyncio.create_task(_refresh_retrieval_bg(), name="weknora-retrieval-refresh")
+        return _retrieval[1]
+    lock = _retrieval_lock or asyncio.Lock()
+    async with lock:
+        if _retrieval and _retrieval[0] > time.monotonic():
+            return _retrieval[1]
+        return await _fetch_retrieval_defaults()
 
 
 def ids() -> Ids:
@@ -366,14 +496,23 @@ def create_app(
 ) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        global _client, _chunks, _mineru, _media, _retrieval, _deletions
+        global _client, _chunks, _mineru, _media, _deletions
+        settings = get_settings()
+        _reset_caches()
         _client = client or WeKnora.from_settings()
-        _media = Media(get_settings().state_dir)
-        _retrieval = None
-        _deletions = Deletions(get_settings().state_dir)
-        _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
+        _media = Media(settings.state_dir)
+        _deletions = Deletions(settings.state_dir)
+        _chunks = ChunkStats(
+            _list_knowledge,
+            _count_chunks,
+            ttl_s=settings.chunk_ttl_s,
+            max_kbs=settings.chunk_max_kbs,
+            cooldown_s=settings.chunk_cooldown_s,
+            max_docs=settings.chunk_max_docs,
+            budget_s=settings.chunk_budget_s,
+        )
         mineru_client = (_client.default or _client) if isinstance(_client, TenantWeKnora) else _client
-        _mineru = Mineru(mineru_client, Store(get_settings().state_dir))
+        _mineru = Mineru(mineru_client, Store(settings.state_dir))
         owns_admin = admin_client is None
         admin = admin_client if admin_client is not None else AdminWeKnora.from_settings()
         app.state.authz_admin = admin
@@ -385,11 +524,16 @@ def create_app(
                 yield
         finally:
             ensure.cancel()
+            if _retrieval_task is not None and not _retrieval_task.done():
+                _retrieval_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await _retrieval_task
             if owns_admin:
                 await admin.aclose()
             await _chunks.aclose()
             await _client.aclose()
-            _client = _chunks = _mineru = _media = _retrieval = _deletions = None
+            _reset_caches()
+            _client = _chunks = _mineru = _media = _deletions = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -520,33 +664,25 @@ def _router():
         return raw
 
     async def _kb_view(raw: dict) -> dict:
-        # starts a background refresh of the chunk total when it is due, waited for only briefly
-        chunk_stats().peek(raw)
         # the document total comes from the document list: WeKnora's knowledge_count lags behind a
         # background delete by minutes
-        docs, _ = await asyncio.gather(_list_knowledge(raw["id"]),
-                                      chunk_stats().settle([raw["id"]], CHUNK_WAIT_S))
+        docs = await _list_knowledge(raw["id"])
+        # reuse the already-fetched docs so ChunkStats never lists the knowledge base a second time
+        chunk_stats().peek(raw, docs=docs)
+        await chunk_stats().settle([raw["id"]], CHUNK_WAIT_S)
         stats = mapping.document_stats([mapping.doc_view(doc, ids(), chunk_stats().doc_count(doc)) for doc in docs])
-        view = mapping.kb_view(raw, ids(), chunks=chunk_stats().peek(raw))
+        view = mapping.kb_view(raw, ids(), chunks=chunk_stats().cached(raw))
         view["stats"].update(stats)
         return view
 
     @router.get("/kbs")
     async def list_kbs() -> dict:
-        listed = await wk().data("GET", "/knowledge-bases") or []
-        if isinstance(wk(), TenantWeKnora):
-            async def view(kb: dict) -> dict | None:
-                try:
-                    return await _kb_view(await _kb(kb["id"]))
-                except UpstreamError as error:
-                    if error.upstream_status not in (401, 404):
-                        raise
-                    return None
-
-            items = await asyncio.gather(*(view(kb) for kb in listed if kb.get("type", "document") == "document"))
-            return {"items": [item for item in items if item is not None]}
-        details = await asyncio.gather(*(_kb(k["id"]) for k in listed if k.get("type", "document") == "document"))
-        return {"items": list(await asyncio.gather(*(_kb_view(k) for k in details)))}
+        listed = await _list_kbs_raw()
+        items: list[dict] = []
+        for kb in listed:
+            if kb.get("type", "document") == "document":
+                items.append(mapping.kb_view(kb, ids(), chunks=chunk_stats().cached(kb)))
+        return {"items": items}
 
     @router.get("/kbs/{kb_id}")
     async def get_kb(kb_id: str) -> dict:
@@ -563,6 +699,7 @@ def _router():
         created = await wk().data("POST", "/knowledge-bases", json=mapping.create_body(
             body, embedding_model_id=s.embedding_model_id, chat_model_id=s.chat_model_id,
             mineru_types=mineru().file_types()))
+        _invalidate_kb_cache(created["id"])
         return await _kb_view(await _kb(created["id"]))
 
     @router.patch("/kbs/{kb_id}")
@@ -571,6 +708,7 @@ def _router():
         current = await _kb(raw_id)
         body = mapping.update_body(current, await request.json(), chat_model_id=get_settings().chat_model_id)
         await wk().data("PUT", f"/knowledge-bases/{segment(raw_id)}", json=body)
+        _invalidate_kb_cache(raw_id)
         return await _kb_view(await _kb(raw_id))
 
     @router.delete("/kbs/{kb_id}", status_code=204)
@@ -580,6 +718,8 @@ def _router():
         # Native KB deletion fences the whole base and cancels its queue in one pass.
         # Per-document cancellation would scan that same queue once for every file.
         await wk().call("DELETE", f"/knowledge-bases/{segment(raw_kb)}")
+        _invalidate_kb_cache(raw_kb)
+        chunk_stats().forget(raw_kb)
         await asyncio.to_thread(_delete_originals, originals)
         await asyncio.to_thread(media().drop_kb, raw_kb)
         await asyncio.to_thread(_deletions.drop_kb, raw_kb)
@@ -720,19 +860,25 @@ def _router():
             return []
         return [_view(k) for k in body.get("data") or []]
 
+    async def _many_kb_docs(kb_ids: list[str]) -> list[dict]:
+        gate = asyncio.Semaphore(KB_DOCS_CONCURRENCY)
+
+        async def fetch(kb: str) -> list[dict]:
+            async with gate:
+                return await _kb_docs(kb)
+
+        batches = await asyncio.gather(*(fetch(kb) for kb in kb_ids))
+        return [doc for batch in batches for doc in batch]
+
     @router.post("/grep")
     async def grep(request: Request) -> dict:
         body = await request.json()
         wanted = [ids().inp(k, "知识库") for k in body.get("kb_ids") or []]
         if not wanted:
-            wanted = [
-                k["id"]
-                for k in await wk().data("GET", "/knowledge-bases") or []
-                if k.get("type", "document") == "document"
-            ]
+            wanted = [k["id"] for k in await _list_kbs_raw() if k.get("type", "document") == "document"]
         elif isinstance(wk(), TenantWeKnora):
             wanted = [kb["id"] for kb in await wk().list_catalog(wanted)]
-        docs = [d for kb in wanted for d in await _kb_docs(kb)]
+        docs = await _many_kb_docs(wanted)
 
         async def read(doc: dict) -> str:
             try:
@@ -822,6 +968,7 @@ def _router():
             data={"fileName": display, "channel": "api"},
             timeout=600,
         )
+        _invalidate_kb_cache(raw_kb)
         return _view(doc)
 
     async def _ingest_media(raw_kb: str, name: str, data: bytes, folder_path: str) -> dict:
@@ -852,6 +999,7 @@ def _router():
                 raise
         finally:
             await asyncio.to_thread(shutil.rmtree, staged, True)
+        _invalidate_kb_cache(raw_kb)
         return _view(doc)
 
     def _uploads() -> UploadStore:
@@ -886,10 +1034,12 @@ def _router():
         title = str(body.get("title") or "").strip() or text.strip().split("\n", 1)[0][:60]
         # a title over WeKnora's column would only come back as a raw database error
         title = textfiles.fit_text(title, max_chars=mapping.MAX_TITLE_CHARS)
+        raw_kb = ids().inp(kb_id, "知识库")
         doc = await _submit_document(
-            f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/manual",
+            f"/knowledge-bases/{segment(raw_kb)}/knowledge/manual",
             json={"title": title, "content": text, "status": "publish", "channel": "api"},
         )
+        _invalidate_kb_cache(raw_kb)
         return mapping.doc_view(doc, ids())
 
     @router.post("/kbs/{kb_id}/documents/url", status_code=201)
@@ -898,13 +1048,15 @@ def _router():
         url = str(body.get("url") or "").strip()
         if await asyncio.to_thread(mapping.parse_only_host, url, allowed_hosts()):
             raise ProviderError(400, "url_not_allowed", mapping.URL_REFUSED)
+        raw_kb = ids().inp(kb_id, "知识库")
         try:
             doc = await _submit_document(
-                f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/url",
+                f"/knowledge-bases/{segment(raw_kb)}/knowledge/url",
                 json={"url": url, "channel": "api"},
             )
         except ProviderError as exc:
             raise mapping.url_import_error(exc) from exc
+        _invalidate_kb_cache(raw_kb)
         return mapping.doc_view(doc, ids())
 
     async def _views(raw_kb: str) -> list[dict]:
@@ -934,6 +1086,7 @@ def _router():
             await wk().call("POST", "/knowledge/batch-delete", json={
                 "kb_id": raw_kb, "ids": batch})
             await asyncio.to_thread(_deletions.accept, raw_kb, batch)
+        _invalidate_kb_cache(raw_kb)
         await asyncio.to_thread(_delete_originals, [str(doc["id"]) for doc in inside])
         for doc in inside:
             await asyncio.to_thread(media().drop, str(doc["id"]))
@@ -943,24 +1096,28 @@ def _router():
     async def delete_doc(doc_id: str) -> Response:
         raw_doc = ids().inp(doc_id, '文档')
         doc = await _doc(doc_id)
+        raw_kb = str(doc["knowledge_base_id"])
         await _cancel_for_delete(raw_doc, str(doc.get("parse_status") or ""))
         await wk().call("DELETE", f"/knowledge/{segment(raw_doc)}")
-        await asyncio.to_thread(_deletions.accept, str(doc["knowledge_base_id"]), [raw_doc])
+        await asyncio.to_thread(_deletions.accept, raw_kb, [raw_doc])
+        _invalidate_kb_cache(raw_kb)
         await asyncio.to_thread(_delete_originals, [raw_doc])
         await asyncio.to_thread(media().drop, raw_doc)
         return Response(status_code=204)
 
     @router.post("/documents/{doc_id}/reprocess")
     async def reprocess(doc_id: str) -> dict:
-        await _doc(doc_id)
+        doc = await _doc(doc_id)
         with _model_errors():
             await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/reparse", json={})
+        _invalidate_kb_cache(doc.get("knowledge_base_id"))
         return _view(await _doc(doc_id))
 
     @router.post("/documents/{doc_id}/cancel")
     async def cancel(doc_id: str) -> dict:
-        await _doc(doc_id)
+        doc = await _doc(doc_id)
         await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/cancel-parse")
+        _invalidate_kb_cache(doc.get("knowledge_base_id"))
         return _view(await _doc(doc_id))
 
     # ---- search ------------------------------------------------------------
@@ -978,7 +1135,7 @@ def _router():
         if isinstance(wk(), TenantWeKnora):
             kbs = await wk().list_catalog(requested)
         else:
-            kbs = await wk().data("GET", "/knowledge-bases") or []
+            kbs = await _list_kbs_raw()
         by_id = {k["id"]: k for k in kbs if k.get("type", "document") == "document"}
         wanted = requested or list(by_id)
         wanted = [k for k in wanted if k in by_id]
@@ -1111,10 +1268,8 @@ def _router():
 
         docs: list[dict] = []
         try:
-            for kb in wanted:
-                docs.extend(
-                    d for d in await _kb_docs(kb) if d.get("parse_status") == "completed" and d["id"] not in covered
-                )
+            all_docs = await _many_kb_docs(wanted)
+            docs = [d for d in all_docs if d.get("parse_status") == "completed" and d["id"] not in covered]
         except ProviderError as exc:
             logger.warning("exact identifier scan skipped: %s", exc)
             docs = []

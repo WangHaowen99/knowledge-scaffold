@@ -30,6 +30,16 @@ class Settings(BaseSettings):
     chat_model_id: str = ""
     max_file_mb: int = 50
     timeout_s: float = 120.0
+    kb_list_ttl_s: float = 3.0
+    kb_docs_ttl_s: float = 2.0
+    chunk_ttl_s: float = 180.0
+    chunk_cooldown_s: float = 30.0
+    chunk_max_kbs: int = 3
+    chunk_max_docs: int = 500
+    chunk_budget_s: float = 15.0
+    max_connections: int = 64
+    bg_max_connections: int = 8
+    probe_max_connections: int = 8
     # hand .json files to WeKnora as plain text: its JSON reader refuses malformed JSON and
     # rewrites the rest (arrays become objects keyed "0", "1", ...); false keeps that reader
     json_as_text: bool = True
@@ -103,8 +113,16 @@ def is_model_failure(exc: ProviderError, *, search: bool) -> bool:
 
 
 class WeKnora:
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        probe_client: httpx.AsyncClient | None = None,
+        bg_client: httpx.AsyncClient | None = None,
+    ) -> None:
         self.client = client
+        self.probe_client = probe_client or client
+        self.bg_client = bg_client or client
 
     @classmethod
     def from_settings(cls, transport: httpx.AsyncBaseTransport | None = None) -> "WeKnora":
@@ -115,16 +133,51 @@ class WeKnora:
 
     @classmethod
     def _channel(cls, settings: Settings, key: str, transport: httpx.AsyncBaseTransport | None) -> "WeKnora":
+        base_url = settings.api_base.rstrip("/")
+        headers = {"X-API-Key": key}
+        max_conn = max(1, int(settings.max_connections))
+        bg_conn = max(1, int(settings.bg_max_connections))
+        probe_conn = max(1, int(settings.probe_max_connections))
         client = httpx.AsyncClient(
-            base_url=settings.api_base.rstrip("/"), headers={"X-API-Key": key}, timeout=settings.timeout_s,
-            transport=transport, trust_env=False,
+            base_url=base_url,
+            headers=headers,
+            limits=httpx.Limits(max_connections=max_conn, max_keepalive_connections=min(32, max_conn)),
+            timeout=httpx.Timeout(settings.timeout_s, pool=5.0),
+            transport=transport,
+            trust_env=False,
         )
-        return cls(client)
+        probe_client = httpx.AsyncClient(
+            base_url=base_url,
+            headers=headers,
+            limits=httpx.Limits(max_connections=probe_conn, max_keepalive_connections=min(4, probe_conn)),
+            timeout=httpx.Timeout(5.0, pool=2.0),
+            transport=transport,
+            trust_env=False,
+        )
+        bg_client = httpx.AsyncClient(
+            base_url=base_url,
+            headers=headers,
+            limits=httpx.Limits(max_connections=bg_conn, max_keepalive_connections=min(4, bg_conn)),
+            timeout=httpx.Timeout(15.0, pool=3.0),
+            transport=transport,
+            trust_env=False,
+        )
+        return cls(client, probe_client=probe_client, bg_client=bg_client)
 
-    async def send(self, method: str, path: str, *, stream: bool = False, **kwargs: Any) -> httpx.Response:
-        request = self.client.build_request(method, path, **kwargs)
+    def _pool_client(self, pool: str) -> httpx.AsyncClient:
+        if pool == "probe":
+            return self.probe_client
+        if pool == "bg":
+            return self.bg_client
+        return self.client
+
+    async def send(
+        self, method: str, path: str, *, stream: bool = False, pool: str = "main", **kwargs: Any
+    ) -> httpx.Response:
+        target = self._pool_client(pool)
+        request = target.build_request(method, path, **kwargs)
         try:
-            response = await self.client.send(request, stream=stream)
+            response = await target.send(request, stream=stream)
         except httpx.HTTPError as exc:
             raise ProviderError(502, "backend_unavailable", f"WeKnora 不可用：{exc}") from exc
         if response.status_code >= 400:
@@ -144,28 +197,34 @@ class WeKnora:
             raise UpstreamError(response.status_code, code, f"WeKnora：{message}")
         return response
 
-    async def call(self, method: str, path: str, **kwargs: Any) -> Any:
+    async def call(self, method: str, path: str, *, pool: str = "main", **kwargs: Any) -> Any:
         """The parsed body; for ``{success, data}`` envelopes the whole envelope (callers read data/total)."""
 
-        response = await self.send(method, path, **kwargs)
+        response = await self.send(method, path, pool=pool, **kwargs)
         if not response.content:
             return None
         return response.json()
 
-    async def data(self, method: str, path: str, **kwargs: Any) -> Any:
-        body = await self.call(method, path, **kwargs)
+    async def data(self, method: str, path: str, *, pool: str = "main", **kwargs: Any) -> Any:
+        body = await self.call(method, path, pool=pool, **kwargs)
         return body.get("data") if isinstance(body, dict) and "success" in body else body
 
     async def health(self) -> bool:
-        root = str(self.client.base_url).rstrip("/").removesuffix("/api/v1")
+        root = str(self.probe_client.base_url).rstrip("/").removesuffix("/api/v1")
         try:
-            response = await self.client.get(f"{root}/health", timeout=5)
+            response = await self.probe_client.get(f"{root}/health", timeout=5)
         except httpx.HTTPError:
             return False
         return response.status_code == 200
 
     async def aclose(self) -> None:
-        await self.client.aclose()
+        unique: list[httpx.AsyncClient] = []
+        seen: set[int] = set()
+        for candidate in (self.client, self.probe_client, self.bg_client):
+            if candidate is not None and id(candidate) not in seen:
+                seen.add(id(candidate))
+                unique.append(candidate)
+        await asyncio.gather(*(item.aclose() for item in unique))
 
 
 KB_PATH = re.compile(r"^/(?:knowledge-bases|knowledgebase)/([^/]+)(?:/|$)")
@@ -204,7 +263,11 @@ class TenantWeKnora(WeKnora):
         self.create_name = settings.default_tenant or self.default_name
         self.channels = {tenant: WeKnora._channel(settings, key, transport) for tenant, key in keys.items()}
         default_channel = self.channels.get(self.default_name or self.create_name)
-        super().__init__(default_channel.client if default_channel is not None else None)
+        super().__init__(
+            default_channel.client if default_channel is not None else None,
+            probe_client=default_channel.probe_client if default_channel is not None else None,
+            bg_client=default_channel.bg_client if default_channel is not None else None,
+        )
         self.default = default_channel
         self.ttl = max(0.0, settings.catalog_ttl_s)
         self.expires = 0.0
@@ -267,11 +330,11 @@ class TenantWeKnora(WeKnora):
             await self._refresh(generation)
         return {kb: self.catalog[kb] for kb in ids if kb in self.catalog}
 
-    async def list_catalog(self, ids: list[str] | None = None) -> list[dict]:
+    async def list_catalog(self, ids: list[str] | None = None, *, refresh: bool = False) -> list[dict]:
         if ids:
             entries = await self._entries(ids)
         else:
-            await self._refresh()
+            await self._refresh(self.generation if refresh else None)
             entries = self.catalog
         if len(self.unavailable) == len(self.channels):
             raise ProviderError(502, "backend_unavailable", "没有可用的 WeKnora 通道")
@@ -289,9 +352,9 @@ class TenantWeKnora(WeKnora):
         if len(self.documents) > DOC_CACHE_SIZE:
             self.documents.popitem(last=False)
 
-    async def _send(self, tenant: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    async def _send(self, tenant: str, method: str, path: str, *, pool: str = "main", **kwargs: Any) -> httpx.Response:
         try:
-            return await self.channels[tenant].send(method, path, **kwargs)
+            return await self.channels[tenant].send(method, path, pool=pool, **kwargs)
         except UpstreamError as error:
             if error.upstream_status == 401:
                 # A rejected model credential does not invalidate the workspace channel.
@@ -299,14 +362,14 @@ class TenantWeKnora(WeKnora):
                     self.unavailable.add(tenant)
             raise error
 
-    async def _document(self, doc: str) -> tuple[str, httpx.Response]:
+    async def _document(self, doc: str, *, pool: str = "main") -> tuple[str, httpx.Response]:
         path = f"/knowledge/{segment(doc)}"
         await self._refresh()
         tenants = sorted(self.channels, key=self.unavailable.__contains__)
         while tenants:
             tenant = tenants.pop(0)
             try:
-                response = await self._send(tenant, "GET", path)
+                response = await self._send(tenant, "GET", path, pool=pool)
             except UpstreamError as error:
                 if error.upstream_status in (401, 403, 404):
                     continue
@@ -325,7 +388,9 @@ class TenantWeKnora(WeKnora):
             return owner, response
         raise not_found("文档")
 
-    async def send(self, method: str, path: str, *, stream: bool = False, **kwargs: Any) -> httpx.Response:
+    async def send(
+        self, method: str, path: str, *, stream: bool = False, pool: str = "main", **kwargs: Any
+    ) -> httpx.Response:
         kb_path, doc_path = KB_PATH.match(path), DOC_PATH.match(path)
         kb = unquote(kb_path[1]) if kb_path else None
         doc = unquote(doc_path[2]) if doc_path else None
@@ -341,9 +406,9 @@ class TenantWeKnora(WeKnora):
                     if error.status != 404:
                         raise
                     self.documents.pop(doc, None)
-                    tenant, _ = await self._document(doc)
+                    tenant, _ = await self._document(doc, pool=pool)
             else:
-                tenant, response = await self._document(doc)
+                tenant, response = await self._document(doc, pool=pool)
                 is_plain_doc_get = method == "GET" and doc_path[0] == path and doc_path[1] == "knowledge"
                 if is_plain_doc_get and not kwargs and not stream:
                     return response
@@ -353,7 +418,7 @@ class TenantWeKnora(WeKnora):
             if tenant is None:
                 raise ProviderError(500, "misconfigured", "请配置 WeKnora 默认通道")
         try:
-            response = await self._send(tenant, method, path, stream=stream, **kwargs)
+            response = await self._send(tenant, method, path, stream=stream, pool=pool, **kwargs)
         except UpstreamError as error:
             if error.upstream_status == 404:
                 if kb and path == f"{KB_COLLECTION}/{segment(kb)}":
@@ -370,7 +435,7 @@ class TenantWeKnora(WeKnora):
                 self.documents.pop(doc, None)
         return response
 
-    async def _search(self, path: str, body: dict, **kwargs: Any) -> dict:
+    async def _search(self, path: str, body: dict, *, pool: str = "main", **kwargs: Any) -> dict:
         groups: dict[str, list[str]] = {}
         for kb, (tenant, _) in (await self._entries(body["knowledge_base_ids"])).items():
             if tenant not in self.unavailable:
@@ -378,7 +443,9 @@ class TenantWeKnora(WeKnora):
 
         async def fetch(tenant: str, kbs: list[str]) -> list:
             try:
-                response = await self._send(tenant, "POST", path, json={**body, "knowledge_base_ids": kbs}, **kwargs)
+                response = await self._send(
+                    tenant, "POST", path, pool=pool, json={**body, "knowledge_base_ids": kbs}, **kwargs
+                )
             except UpstreamError as error:
                 if error.upstream_status == 401 and tenant in self.unavailable:
                     return []
@@ -390,13 +457,14 @@ class TenantWeKnora(WeKnora):
         results = await asyncio.gather(*(fetch(tenant, kbs) for tenant, kbs in groups.items()))
         return {"success": True, "data": [row for batch in results for row in batch]}
 
-    async def call(self, method: str, path: str, **kwargs: Any) -> Any:
+    async def call(self, method: str, path: str, *, pool: str = "main", **kwargs: Any) -> Any:
         if method == "GET" and path == KB_COLLECTION:
-            return {"success": True, "data": await self.list_catalog()}
+            refresh = bool(kwargs.pop("refresh", False))
+            return {"success": True, "data": await self.list_catalog(refresh=refresh)}
         if method == "POST" and path in SEARCH_PATHS:
-            body = await self._search(path, kwargs.pop("json"), **kwargs)
+            body = await self._search(path, kwargs.pop("json"), pool=pool, **kwargs)
         else:
-            body = await super().call(method, path, **kwargs)
+            body = await super().call(method, path, pool=pool, **kwargs)
         data = body.get("data") if isinstance(body, dict) else None
         kb_path = KB_PATH.match(path)
         if data and method == "POST" and path == KB_COLLECTION:
@@ -418,7 +486,7 @@ class TenantWeKnora(WeKnora):
     async def health_report(self) -> tuple[int, dict]:
         async def available(channel: WeKnora) -> bool:
             try:
-                await asyncio.wait_for(channel.call("GET", KB_COLLECTION), timeout=5)
+                await asyncio.wait_for(channel.call("GET", KB_COLLECTION, pool="probe"), timeout=5)
             except (ProviderError, TimeoutError):
                 return False
             return True
