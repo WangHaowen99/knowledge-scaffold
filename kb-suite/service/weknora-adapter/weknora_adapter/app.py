@@ -346,8 +346,6 @@ async def _refresh_retrieval_bg() -> None:
             if _retrieval and _retrieval[0] > time.monotonic():
                 return
             await _fetch_retrieval_defaults()
-    except asyncio.CancelledError:
-        raise
     except Exception:  # noqa: BLE001 - background refresh never crashes capabilities
         logger.warning("WeKnora retrieval settings background refresh failed", exc_info=True)
     finally:
