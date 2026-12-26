@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const { setImmediate: tick } = require('node:timers/promises');
 const { createDesktopRuntime } = require('../src/desktopRuntime.cjs');
 const { createSidecarProxy } = require('../src/sidecar.cjs');
-const { loadWorkspace } = require('../src/workspaceNavigation.cjs');
+const { loadWorkspace, openHubPublish } = require('../src/workspaceNavigation.cjs');
 
 // Synthetic profiles and loopback addresses only. No external services are used.
 const cloud = { mode: 'enterprise', enterpriseUrl: 'http://127.0.0.1:5299', desktopProfile: 'a'.repeat(64) };
@@ -179,6 +179,54 @@ test('the knowledge connection waits for both login and a selected workspace', a
   t.after(() => client.terminate());
   await once(client, 'open');
   assert.deepEqual(calls, ['start-a', 'connect']);
+});
+
+test('publishing exchanges a one-time desktop ticket when supported and falls back otherwise', async () => {
+  const workspace = 'http://127.0.0.1:18999';
+  const opened = [];
+  const validTicket = 'a'.repeat(43);
+  const web = {
+    mainFrame: { url: workspace + '/skills?tab=mine' },
+    isDestroyed: () => false,
+    executeJavaScriptInIsolatedWorld: async () => 'https://hub.example.org:9443/?type=agent-plugin#catalog',
+  };
+  await openHubPublish(web, workspace, async (...args) => opened.push(args), {
+    requestTicket: async () => validTicket,
+  });
+  assert.deepEqual(opened, [[`https://hub.example.org:9443/api/v1/auth/workswarm/desktop-enter?ticket=${validTicket}`]]);
+  web.executeJavaScriptInIsolatedWorld = async () => 'http://127.0.0.1:9002/';
+  // Missing endpoint, network failure, or malformed ticket falls back to /profile/publish.
+  for (const requestTicket of [undefined, async () => null, async () => 'bad/ticket', async () => { throw new Error('404'); }]) {
+    await openHubPublish(web, workspace, async (...args) => opened.push(args), { requestTicket });
+    assert.deepEqual(opened.at(-1), ['http://127.0.0.1:9002/profile/publish']);
+  }
+});
+
+test('publishing rejects unsafe destinations and drops pending launches after leaving the workspace', async () => {
+  const workspace = 'http://127.0.0.1:18999';
+  const web = { mainFrame: { url: workspace + '/' }, isDestroyed: () => false };
+  const unexpected = () => assert.fail('unexpected browser launch');
+  for (const value of [undefined, '/relative', workspace, 'file:///example', 'data:text/plain,demo',
+    'https://operator_a@hub.example.org/']) {
+    web.executeJavaScriptInIsolatedWorld = async () => value;
+    await assert.rejects(openHubPublish(web, workspace, unexpected), /Invalid enterprise gallery/);
+  }
+  const pending = Promise.withResolvers();
+  web.executeJavaScriptInIsolatedWorld = () => pending.promise;
+  const attempt = openHubPublish(web, workspace, unexpected);
+  web.mainFrame = { url: 'file:///example/login.html' };
+  pending.resolve('https://hub.example.org/');
+  await attempt;
+
+  // Leaving the workspace while waiting for the one-time ticket also cancels browser launch.
+  web.mainFrame = { url: workspace + '/' };
+  web.executeJavaScriptInIsolatedWorld = async () => 'https://hub.example.org/';
+  const ticketPending = Promise.withResolvers();
+  const ticketAttempt = openHubPublish(web, workspace, unexpected, { requestTicket: () => ticketPending.promise });
+  await tick();
+  web.mainFrame = { url: 'file:///example/login.html' };
+  ticketPending.resolve('b'.repeat(43));
+  await ticketAttempt;
 });
 
 test('the offline document is only valid when reopening a saved workspace', async () => {

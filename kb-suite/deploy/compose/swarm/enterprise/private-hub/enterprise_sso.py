@@ -44,6 +44,7 @@ router = APIRouter()
 _lock = threading.Lock()
 _codes: dict[str, dict] = {}
 _headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+_ticket_pattern = re.compile(r'^[A-Za-z0-9_-]{43}$')
 user_origin = os.environ.get('ENTERPRISE_USER_ORIGIN', '').rstrip('/')
 
 
@@ -164,16 +165,31 @@ def manager_entry(actor=Depends(administrator)):
     return JSONResponse({'ticket': ticket}, headers=_headers)
 
 
+def _target_for(asset_id: str) -> str | None:
+    if not asset_id:
+        return '/profile/publish'
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', asset_id):
+        return None
+    return f'/profile/plugins/{asset_id}'
+
+
+def _enter_form(ticket: str, action: str) -> HTMLResponse:
+    form = (f'<form method="post" action="{html.escape(action)}">'
+            f'<input type="hidden" name="ticket" value="{html.escape(ticket)}"><button>继续投稿</button></form>'
+            '<script>document.forms[0].submit()</script>')
+    return _page(200, '正在打开企业广场', '如果页面没有自动继续，请点击下方按钮。', form)
+
+
 @router.post('/api/v1/enterprise-sso/publish')
 async def publish_entry(request: Request, asset_id: str = Form('')):
     if not user_origin or request.headers.get('origin') != user_origin:
         return _page(403, '无法打开投稿页面', '请从 WorkSwarm 用户端发起投稿。')
+    target = _target_for(asset_id)
+    if not target:
+        return _page(400, '无法打开资源', '无效的资源标识。')
     try:
         user = await manager_identity(request.headers.get('authorization', ''))
         reviewer = user.get('manager_access') is True and user.get('is_platform_admin') is True
-        if asset_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', asset_id):
-            return _page(400, '无法打开资源', '无效的资源标识。')
-        target = f'/profile/plugins/{asset_id}' if asset_id else '/profile/publish'
         ticket = _ticket(user_origin, user['user_id'], reviewer, target)
     except IdentityError:
         return _page(403, '无法登录企业广场', '当前账号不能用于企业广场。')
@@ -181,10 +197,37 @@ async def publish_entry(request: Request, asset_id: str = Form('')):
         if error.status_code in {401, 403}:
             return _page(401, '用户端登录已失效', '请重新登录 WorkSwarm 用户端后再发起投稿。')
         return _page(503, '暂时无法登录', '身份服务暂不可用，请稍后重试。')
-    form = (f'<form method="post" action="{html.escape(hub_origin)}/api/v1/auth/workswarm/enter">'
-            f'<input type="hidden" name="ticket" value="{ticket}"><button>继续投稿</button></form>'
-            '<script>document.forms[0].submit()</script>')
-    response = _page(200, '正在打开企业广场', '如果页面没有自动继续，请点击下方按钮。', form)
+    response = _enter_form(ticket, f'{hub_origin}/api/v1/auth/workswarm/enter')
+    response.headers['Referrer-Policy'] = 'origin'
+    return response
+
+
+@router.post('/api/v1/enterprise-sso/desktop-publish-ticket')
+async def desktop_publish_ticket(request: Request, asset_id: str = Form('')):
+    if not hub_origin:
+        raise HTTPException(503, '企业广场地址未配置。')
+    target = _target_for(asset_id)
+    if not target:
+        raise HTTPException(400, '无效的资源标识。')
+    try:
+        user = await manager_identity(request.headers.get('authorization', ''))
+        reviewer = user.get('manager_access') is True and user.get('is_platform_admin') is True
+        ticket = _ticket(hub_origin, user['user_id'], reviewer, target)
+    except IdentityError:
+        raise HTTPException(403, '当前账号不能用于企业广场。') from None
+    except HTTPException as error:
+        if error.status_code in {401, 403}:
+            raise HTTPException(401, '用户端登录已失效，请重新登录。') from None
+        raise HTTPException(503, '身份服务暂不可用，请稍后重试。') from None
+    return JSONResponse({'ticket': ticket}, headers=_headers)
+
+
+@router.get('/api/v1/auth/workswarm/desktop-enter')
+def desktop_enter(ticket: str = ''):
+    if not hub_origin or not _ticket_pattern.fullmatch(ticket):
+        return _page(400, '登录请求无效', '请回到桌面端重新发起投稿。')
+    # Only render an auto-submit form on GET so browser prefetching cannot burn the one-time ticket.
+    response = _enter_form(ticket, '/api/v1/auth/workswarm/enter')
     response.headers['Referrer-Policy'] = 'origin'
     return response
 
@@ -192,7 +235,8 @@ async def publish_entry(request: Request, asset_id: str = Form('')):
 @router.post('/api/v1/auth/workswarm/enter')
 def enter(request: Request, ticket: str = Form(..., min_length=43, max_length=43)):
     origin = request.headers.get('origin')
-    if not origin or origin not in (manager_origin, user_origin):
+    allowed = tuple(value for value in (manager_origin, user_origin, hub_origin) if value)
+    if not origin or origin not in allowed:
         return _page(403, '登录来源无效', '请从管理台或用户端重新打开企业广场。')
     raw = get_oauth_str_store().get_del(f'workswarm:entry:{origin}:{ticket}')
     if not raw:

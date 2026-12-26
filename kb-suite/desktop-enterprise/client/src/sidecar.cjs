@@ -21,7 +21,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
-const { restoreTrust, tlsOptions } = require('./desktopTls.cjs');
+const { restoreTrust, tlsOptions, enterpriseRequest } = require('./desktopTls.cjs');
 const WebSocket = require('ws');
 const { randomBytes, createHash } = require('node:crypto');
 const { URL } = require('node:url');
@@ -1196,6 +1196,25 @@ function createSidecarProxy(options) {
     },
     setLocalSwarmAlive,
     getStatus,
+    async requestHubPublishTicket(assetId = '') {
+      const origin = config.enterpriseUrl;
+      const token = cachedAccessToken;
+      const currentTrust = trust;
+      if (!origin || !token) return null;
+      const body = assetId ? new URLSearchParams({ asset_id: assetId }).toString() : '';
+      const response = await enterpriseRequest(currentTrust, origin + '/hub-sso/desktop-publish-ticket', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return null;
+      const payload = await response.json();
+      return typeof payload?.ticket === 'string' ? payload.ticket : null;
+    },
     _internal: { isEnterpriseOnlyPath, isLocalSwarmRoute, rewritePathForLocalSwarm },
   };
 }

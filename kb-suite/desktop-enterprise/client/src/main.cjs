@@ -8,7 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require('electron');
 const { createDesktopPanel } = require('./desktopPanel.cjs');
 const { createDesktopRuntime } = require('./desktopRuntime.cjs');
-const { loadWorkspace } = require('./workspaceNavigation.cjs');
+const { loadWorkspace, openHubPublish } = require('./workspaceNavigation.cjs');
 const { createSidecarProxy } = require('./sidecar.cjs');
 const { createLocalSwarmManager, detectLocalSwarmExe, findBundledLocalSwarm } = require('./localSwarm.cjs');
 const { redeemDesktopKey, signInWithPassword } = require('./desktopLogin.cjs');
@@ -359,6 +359,16 @@ async function createMainWindow() {
   const restrictNavigation = (web) => {
     web.setWindowOpenHandler(({ url }) => {
       const origin = entryUrl();
+      if (origin && url === origin + '/hub-sso/publish') {
+        void openHubPublish(web, origin, shell.openExternal, {
+          requestTicket: () => sidecar?.requestHubPublishTicket(),
+        }).catch(() => {
+          if (!web.isDestroyed() && !quitting && !signingOut) {
+            dialog.showErrorBox('无法打开企业广场', '请检查企业广场地址和系统默认浏览器设置后重试。');
+          }
+        });
+        return { action: 'deny' };
+      }
       if (origin && url.startsWith(origin + '/')) {
         return {
           action: 'allow',
