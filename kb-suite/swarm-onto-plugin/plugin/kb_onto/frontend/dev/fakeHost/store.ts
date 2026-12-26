@@ -9,7 +9,8 @@ export function createStore<S>(initial: S) {
     return () => listeners.delete(listener);
   };
   function useStore<T>(selector: (s: S) => T): T {
-    return useSyncExternalStore(subscribe, () => selector(state));
+    const snapshot = () => selector(state);
+    return useSyncExternalStore(subscribe, snapshot, snapshot);
   }
   useStore.getState = () => state;
   useStore.setState = (patch: Partial<S> | ((s: S) => Partial<S>)) => {
