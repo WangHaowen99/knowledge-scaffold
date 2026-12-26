@@ -157,7 +157,7 @@ def admin_user_view(user: dict, project_counts: dict[str, int], now: float | Non
 
 def project_counts() -> dict[str, int]:
     counts: dict[str, int] = {}
-    for meta in deps.workspaces.list_projects():
+    for meta in deps.workspaces._project_metas():
         owner = str(meta.get("owner") or "")
         if owner:
             counts[owner] = counts.get(owner, 0) + 1
@@ -189,11 +189,20 @@ def registration_enabled() -> bool | None:
 
 
 def _owned_projects(username: str) -> list[dict]:
-    return [meta for meta in deps.workspaces.list_projects() if str(meta.get("owner") or "") == username]
+    metas = [meta for meta in deps.workspaces._project_metas() if str(meta.get("owner") or "") == username]
+    metas.sort(key=lambda meta: meta.get("created_at", 0), reverse=True)
+    return metas
 
 
 def _meta_views(metas: list[dict]) -> list[dict]:
-    return [project_meta_view(meta, deps.workspaces.project_root(meta["id"])) for meta in metas]
+    items = []
+    for meta in metas:
+        root = deps.workspaces.project_root(meta["id"])
+        # 只有列表里未归档的项目需要展示阶段进度，统计和移交只看归属。
+        if not meta.get("archived"):
+            meta.update(deps.workspaces._project_progress(root))
+        items.append(project_meta_view(meta, root))
+    return items
 
 
 # ---- AD-01～AD-04 用户 ----
@@ -373,8 +382,7 @@ def user_projects(username: str, request: Request):
 def unowned_projects(request: Request):
     """AD-06：无主项目，等管理员指定所有者。"""
     deps.require_role(request, "admin")
-    metas = [meta for meta in deps.workspaces.list_projects() if not str(meta.get("owner") or "")]
-    return {"items": _meta_views(metas)}
+    return {"items": _meta_views(_owned_projects(""))}
 
 
 def _share_with_new_owner(project_id: str, previous: str, owner: str, request: Request) -> None:

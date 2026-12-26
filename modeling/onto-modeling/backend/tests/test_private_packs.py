@@ -290,6 +290,40 @@ def test_owner_can_archive_unused_pack_and_release_name(env):
     install(client, tmp_path, "my-notes", version="0.2.0", headers=AS_OTHER)
 
 
+def test_cleanup_ignores_locks_and_repositories_in_project_materials(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    root = manager.project_root(project(client))
+    nested = root / "resource" / "synthetic"
+    lockfile.write(nested, lockfile.PackLock([lockfile.LockEntry("my-notes", "0.1.0", "")]))
+    (nested / ".git").mkdir()
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    result = client.post("/api/v1/me/private-packs/my-notes/remove", json={"revision": revision}, headers=AS_OWNER)
+    assert result.status_code == 200, result.text
+
+
+@pytest.mark.parametrize("location", ["trash/legacy", "changesets/demo/assistant", "changesets/demo/assistant.broken-1"])
+def test_cleanup_checks_trash_and_assistant_locks(env, location):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    root = manager.data_dir / location
+    lockfile.write(root, lockfile.PackLock([lockfile.LockEntry("my-notes", "0.1.0", "", enabled=False)]))
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    result = client.post("/api/v1/me/private-packs/my-notes/remove", json={"revision": revision}, headers=AS_OWNER)
+    assert result.status_code == 409 and result.json()["code"] == "pack_in_use"
+
+
+def test_cleanup_refuses_unreadable_project_lock(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    root = manager.project_root(project(client))
+    lockfile.path(root).write_text("{", encoding="utf-8")
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    result = client.post("/api/v1/me/private-packs/my-notes/remove", json={"revision": revision}, headers=AS_OWNER)
+    assert result.status_code == 409 and result.json()["code"] == "pack_reference_unavailable"
+    assert manager.packs.repository.owner("my-notes") == OWNER
+
+
 def test_admin_cleanup_requires_role_and_keeps_owner_endpoint_scoped(env):
     client, manager, tmp_path = env
     install(client, tmp_path, "my-notes")
