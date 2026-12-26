@@ -172,9 +172,12 @@ def object_coverage_hint(project_root: Path) -> str:
     root = Path(project_root)
     if schema_mode.is_schema(root):
         return ""
-    result = contracts.for_project(root).load("object_coverage").status(root)
+    coverage = contracts.for_project(root).load("object_coverage")
+    result = coverage.status(root)
     if not result['applicable'] or result['complete']:
         return ""
+    if hasattr(coverage, 'guidance') and coverage.needs_recovery(result):
+        return coverage.guidance(result)
     pending = [item for item in result['items'] if item['status'] == 'pending']
     labels = '、'.join(f"{item['item_id'][:60]}（{item['name'][:80]}）" for item in pending[:10])
     return (f"对象提取尚未完整覆盖资料候选，待处理 {len(pending)} 项：{labels or result['reason']}。"

@@ -45,6 +45,7 @@ DATA_PACK_DIR = "industry"
 # 装配格式升级会在启动核对时重新装配。4：最小 core 也补齐覆盖检查及缺失依赖。
 ASSEMBLY_FORMAT = 4
 CORE = "core"
+COVERAGE_RECOVERY_GUIDE = "OBJECT_COVERAGE_RECOVERY.md"
 COVERAGE_SUPPORT = ("flow_state", "blueprint", "onto_metamodel", "research_review", "report_items", "source_extract")
 
 
@@ -78,19 +79,21 @@ def _coverage_sources() -> dict[str, Path]:
     from . import contracts
 
     scripts = contracts._image_scripts()
-    return {name: scripts / f"{name}.py" for name in ("object_coverage", *COVERAGE_SUPPORT)}
+    sources = {f"scripts/{name}.py": scripts / f"{name}.py" for name in ("object_coverage", *COVERAGE_SUPPORT)}
+    sources[COVERAGE_RECOVERY_GUIDE] = scripts.parent / COVERAGE_RECOVERY_GUIDE
+    return sources
 
 
 def _install_coverage(staging: Path, owners: dict) -> None:
     """Keep the CLI completion check aligned even when the project pins an older core."""
     rel = "scripts/object_coverage.py"
-    if owners.get(rel) not in (None, CORE):
-        raise AssemblyError("conflict", [f"{rel} 是平台对象覆盖检查，插件不能覆盖"])
-    for name, source in _coverage_sources().items():
-        rel = f"scripts/{name}.py"
+    for reserved in (rel, COVERAGE_RECOVERY_GUIDE):
+        if owners.get(reserved) not in (None, CORE, "kernel"):
+            raise AssemblyError("conflict", [f"{reserved} 是平台对象覆盖检查，插件不能覆盖"])
+    for rel, source in _coverage_sources().items():
         target = staging / rel
         # Missing siblings come from the image; existing project contracts stay pinned.
-        if name == "object_coverage" or not target.is_file():
+        if rel in ("scripts/object_coverage.py", COVERAGE_RECOVERY_GUIDE) or not target.is_file():
             _copy_file(source, target)
             owners[rel] = "kernel"
     flow_script = staging / "scripts/flow_state.py"
@@ -100,6 +103,14 @@ def _install_coverage(staging: Path, owners: dict) -> None:
         body, marker, tail = text.partition('\nif __name__ == ')
         text = body + '\nimport object_coverage\nobject_coverage.install_flow_checks(globals())\n' + marker + tail
         _fsync_write(flow_script, text)
+    command = staging / "commands/ontology-extract-object.md"
+    if command.is_file() and owners.get("commands/ontology-extract-object.md") in (None, CORE):
+        text = command.read_text(encoding="utf-8")
+        if COVERAGE_RECOVERY_GUIDE not in text:
+            preamble = (f"执行任何来源守卫或提取步骤之前，先阅读并遵循 `.claude/{COVERAGE_RECOVERY_GUIDE}`。\n"
+                        "参数为「恢复覆盖」或覆盖状态为待恢复时先恢复证据；已完整或仍有来源阻塞则收尾退出，"
+                        "不继续下面的对象提取。\n\n")
+            _fsync_write(command, preamble + text)
 
 
 def _copy_file(source: Path, dest: Path) -> None:

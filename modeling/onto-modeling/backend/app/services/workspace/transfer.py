@@ -89,10 +89,11 @@ class TransferMixin:
             root = self.workspaces_dir / project_id
             root.mkdir(parents=True)
             for info in zf.infolist():
-                # Versioned plugin data is project content; source locks and runtime state stay local.
+                # Only whitelisted business data travels; coverage is revalidated, never trusted as acceptance.
                 versioned_data = versioned_data_key(Path(info.filename).parts)
+                coverage_data = info.filename == '.onto/object-coverage.json'
                 skip_top = (".claude", "CLAUDE.md", "README.md", ".ontology-state")
-                if not versioned_data:
+                if not versioned_data and not coverage_data:
                     skip_top += (".onto",)
                 if self._zip_member_skipped(
                     info, skip_top, skip_git_hooks=True
@@ -166,7 +167,10 @@ class TransferMixin:
         try:
             with zipfile.ZipFile(archive_path) as zf:
                 for info in zf.infolist():
-                    if self._zip_member_skipped(info, self.IMPORT_SKIP_TOP):
+                    skip_top = self.IMPORT_SKIP_TOP | {'.ontology-state'}
+                    if info.filename == '.onto/object-coverage.json':
+                        skip_top = skip_top - {'.onto'}
+                    if self._zip_member_skipped(info, skip_top):
                         continue
                     # 拒绝 zip 内符号链接（external_attr 高位 0xA 表示 symlink）
                     if (info.external_attr >> 28) == 0xA:
