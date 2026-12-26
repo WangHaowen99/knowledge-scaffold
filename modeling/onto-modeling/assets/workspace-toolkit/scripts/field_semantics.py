@@ -581,7 +581,8 @@ def build_field_index(objects: dict) -> FieldIndex:
                 continue
             if is_identity_field(row):
                 ids.add(english.lower())
-            for name in (english, (row.get('中文名称') or '').strip(), *_alias_tokens(row.get('属性别名', ''))):
+            alias_cell = row.get('属性别名') or row.get('别名') or ''
+            for name in (english, (row.get('中文名称') or '').strip(), *_alias_tokens(alias_cell)):
                 if not name or name.lower() in _EMPTY_ALIASES:
                     continue
                 key = _norm(name)
