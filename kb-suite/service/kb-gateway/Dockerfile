@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir \
 
 COPY pyproject.toml ./
 COPY kb_gateway ./kb_gateway
-RUN pip install --no-cache-dir --no-deps .
+RUN python -B -m kb_gateway.manual_bundle && pip install --no-cache-dir --no-deps .
 
 RUN useradd -r -u 10001 kbgw && mkdir -p /data && chown kbgw /data
 USER kbgw

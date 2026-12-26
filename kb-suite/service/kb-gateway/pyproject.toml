@@ -26,6 +26,7 @@ build-backend = "setuptools.build_meta"
 include = ["kb_gateway*"]
 
 [tool.setuptools.package-data]
+"kb_gateway" = ["manual/*.md", "manual_manifest.json"]
 "kb_gateway.api" = ["*.html"]
 
 [tool.pytest.ini_options]

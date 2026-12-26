@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     # "name=ENV_VAR:cap,cap;name=ENV_VAR:cap" -- key values come from the named env vars
     keys: str = ""
     enterprise: bool = False
+    manual_enabled: bool = False
     tenant: str = "default"
     refresh_interval_s: float = 60.0
     backend_timeout_s: float = 120.0

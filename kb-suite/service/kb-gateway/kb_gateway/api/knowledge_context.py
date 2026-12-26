@@ -111,7 +111,7 @@ async def _canonical(principal: Principal, refs: list[dict], path: str, *, skip_
             if skip_missing and exc.status in (403, 404):
                 continue
             raise
-        name = _text(kb.get("name") or kb_id, 500, "knowledge base name")
+        name = _text(ops.library_name(principal, kb), 500, "knowledge base name")
         result.append({**ref, "name": name})
     return result
 

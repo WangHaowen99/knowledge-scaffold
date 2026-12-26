@@ -22,6 +22,7 @@ class Deployment(BaseSettings):
 
 
 class Settings(Deployment):
+    manual_enabled: bool = False
     database_url: SecretStr
     openfga_url: str = "http://localhost:8080"
     keys: str = ""

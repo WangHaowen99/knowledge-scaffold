@@ -39,6 +39,24 @@ def isolated(tmp_path, monkeypatch):
             monkeypatch.undo()
 
 
+def test_system_manual_only_runs_for_managed_da_and_enforced_permissions(tmp_path):
+    provision = start.provision
+    assert provision.manual_supported(tmp_path)
+    (tmp_path / "secrets.env").write_text("DA_KB_EMBED_MODEL=login-only\n", encoding="utf-8")
+    assert not provision.manual_supported(tmp_path)
+    gateway = {}
+    config = {"services": {"kb-gateway": gateway}}
+    with patch.object(provision, "run") as run:
+        provision.ensure_manual(["compose"], config, 90, Mock())
+        gateway["environment"] = {"KBGW_MANUAL_ENABLED": "true", "KBGW_AUTHZ_MODE": "shadow"}
+        provision.ensure_manual(["compose"], config, 90, Mock())
+        run.assert_not_called()
+        gateway["environment"]["KBGW_AUTHZ_MODE"] = "enforce"
+        provision.ensure_manual(["compose"], config, 90, Mock())
+        run.assert_called_once_with("compose", "exec", "-T", "kb-gateway", "python", "-B", "-m",
+                                    "kb_gateway.manuals", "90", timeout=105)
+
+
 def login(path, action="up"):
     employee.configure(path, action, start.LOG)
 
@@ -464,7 +482,8 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     for module, name in ((start, "check_ports"), (start, "check_knowledge"), (start.provision, "configure_dap"),
                          (start.provision, "configure_weknora"),
                          (start.provision, "initialize_manager"), (start.provision, "initialize_authorization"),
-                         (start.provision, "connect_hub_sources"), (start.provision, "verify_first_access")):
+                         (start.provision, "connect_hub_sources"), (start.provision, "verify_first_access"),
+                         (start.provision, "ensure_manual")):
         monkeypatch.setattr(module, name, lambda *a, _step=name, **kw: steps.append(_step))
     platform, knowledge = releases.first_start(start, tmp_path, (app, kb), directory, release, spec)
     expected = (["employee-idp"] if mode == "oauth2-demo" else []) + list(start.PLATFORM[:5])
@@ -483,7 +502,7 @@ def test_first_start_renders_and_orders_the_complete_employee_stack(tmp_path, mo
     expected += ["initialize_manager"]
     if authz == "on":
         expected += ["initialize_authorization"]
-    expected += ["connect_hub_sources", "verify_first_access"]
+    expected += ["connect_hub_sources", "verify_first_access", "ensure_manual"]
     assert steps == expected
     if authz == "on":
         assert knowledge["services"]["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] == "enforce"

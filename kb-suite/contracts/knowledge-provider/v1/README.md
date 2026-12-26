@@ -41,6 +41,7 @@ WeKnora、DA 知识管线和 OJW-Knora 通过各自适配服务实现本契约�
 | `checksum_mismatch` | 400 | 分块上传 | 大小或 sha256 不符 |
 | `upload_cancelled` | 409 | Gateway 分块上传 | 旧会话或批次已因目录删除而失效，需要重新选择文件上传 |
 | `ingest_in_progress` | 409 | Gateway 上传、删除 | 等待同一知识库已提交的入库请求超过 30 秒，稍后重试 |
+| `request_not_sent` | 502 | DA 建库、上传文档 | 适配器确认未向 DA 发出创建请求，恢复连接后可重试。普通 502、读写超时和响应丢失不能据此重试。 |
 
 异步文档解析失败时，文档的 `parse_status` 为 `failed`，`error_message` 写给人看的原因；后端可以另在 `error_code` 里给出机器可读的原因。
 

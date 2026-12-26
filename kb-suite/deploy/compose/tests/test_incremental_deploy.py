@@ -78,6 +78,69 @@ def test_gateway_changes_do_not_rebuild_adapters_or_execution(tmp_path):
     assert candidate["ids"]["gateway"] == "saved"
 
 
+@pytest.mark.parametrize("filename", ["01-demo.md", "06-demo.md"])
+def test_handbook_change_rebuilds_only_gateway(tmp_path, monkeypatch, filename):
+    import build_plan
+    monkeypatch.setattr(build_plan.images, "SUITE", tmp_path)
+    gateway = tmp_path / "service/kb-gateway"
+    package = gateway / "kb_gateway"
+    (package / "manual").mkdir(parents=True)
+    for path in (gateway / "Dockerfile", gateway / "pyproject.toml", package / "manual_bundle.py"):
+        path.write_text("synthetic")
+    chapter = package / "manual" / filename
+    chapter.write_text("before")
+    before = build_plan.images.digest_files(build_plan._context_inputs(gateway))
+    chapter.write_text("after")
+    after = build_plan.images.digest_files(build_plan._context_inputs(gateway))
+    assert before != after
+    spec = tmp_path / "spec"
+    spec.touch()
+    refs = {"kb-gateway": "kb-suite/kb-gateway:knowledge", "authz": "kb-suite/authz:knowledge"}
+    old = {"images": refs, "inputs": {"kb-gateway": before, "authz": "same"}, "ids": dict.fromkeys(refs, "saved")}
+    new = {"images": refs, "inputs": {"kb-gateway": after, "authz": "same"}, "ids": {}}
+    assert releases.select(old, new, {}, spec) == {"kb-gateway"}
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_retained_gateway_is_checked_against_standard_build_labels(monkeypatch, matches):
+    qualified = Mock(return_value=matches)
+    monkeypatch.setattr(releases, "build_qualified", qualified)
+    record = {"images": {"kb-gateway": "kb-suite/kb-gateway:knowledge"},
+              "inputs": {"kb-gateway": "current"}, "ids": {"kb-gateway": "local"}}
+    targets = set()
+    releases.check_gateway("docker", record, targets)
+    qualified.assert_called_once_with("docker", "local", "kb-gateway", "current")
+    assert targets == (set() if matches else {"kb-gateway"})
+
+
+def test_stale_gateway_build_cannot_be_pinned(tmp_path, monkeypatch):
+    candidate = {"version": "v2", "images": {"kb-gateway": "kb-suite/kb-gateway:knowledge"},
+                 "inputs": {"kb-gateway": "new"}, "ids": {}, "refs": {}}
+    monkeypatch.setattr(start, "docker_path", Mock(return_value="docker"))
+    monkeypatch.setattr(start, "check_storage", Mock())
+    monkeypatch.setattr(releases.build_plan, "build", Mock())
+    monkeypatch.setattr(releases, "record_built_images", Mock())
+    monkeypatch.setattr(releases, "image_ids", Mock(return_value={"kb-suite/kb-gateway:deploy-v2": "stale"}))
+    monkeypatch.setattr(releases, "build_qualified", Mock(return_value=False))
+    pin = Mock()
+    monkeypatch.setattr(releases, "pin", pin)
+    with pytest.raises(ValueError, match="gateway build inputs"):
+        releases.materialize(start, candidate, {"kb-gateway"}, tmp_path / "v2", tmp_path / "spec")
+    pin.assert_not_called()
+
+
+def test_offline_gateway_change_switches_even_when_compose_is_unchanged(tmp_path, monkeypatch):
+    current = {"version": "old", "ids": {"kb-gateway": "old-image"}, "config": {"kb-gateway": "same"}}
+    new = {**current, "version": "next", "ids": {"kb-gateway": "new-image"}}
+    switch = Mock()
+    for method in ("materialize", "snapshot", "platform_names", "knowledge_names"):
+        monkeypatch.setattr(releases, method, Mock())
+    monkeypatch.setattr(releases, "switch", switch)
+    running = {"kb-gateway": ("old-image", "running")}
+    releases.apply(start, tmp_path, tmp_path, current, new, set(), [], [], running, tmp_path / "spec")
+    switch.assert_called_once_with(start, tmp_path, current, new, {"kb-gateway"})
+
+
 def test_upgrade_distinguishes_changed_missing_and_unchanged_services():
     current = {"config": {"user-web": "v1", "gateway": "v1", "manager": "v1"}}
     candidate = {"ids": dict.fromkeys(("user-web", "gateway", "manager", "agentserver"), "pinned"),

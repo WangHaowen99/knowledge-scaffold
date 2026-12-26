@@ -14,6 +14,7 @@ from authz_service.deps import KeyRing
 from authz_service.engine import Engine
 from authz_service.enterprise_store import EnterprisePDP, EnterpriseStore
 from authz_service.main import create_app
+from authz_service.manuals import initialize
 from authz_service.management import ManagementService
 from authz_service.membership import MembershipVerifier
 from authz_service.roles import Roles
@@ -171,6 +172,7 @@ async def api(enterprise_app):
     app = enterprise_app
     roles = Roles(ROOT / "model/roles.yaml", enterprise=True)
     db, fga = Database(roles), OpenFGAResponses()
+    await initialize(db)
     async with httpx.AsyncClient(transport=httpx.MockTransport(fga), base_url="https://example.org") as upstream:
         engine = Engine(upstream, consistent_lists=True)
         engine.store_id = "synthetic"

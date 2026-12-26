@@ -36,7 +36,10 @@ PLATFORM_CORE = (
 def _manifest():
     if MANIFEST is not None:
         return MANIFEST
-    return json.loads((ROOT / 'images.json').read_bytes())
+    try:
+        return json.loads((ROOT / 'images.json').read_bytes())
+    except (ValueError, OSError) as error:
+        raise ValueError(f'Offline manifest validation failed: {error}') from error
 
 
 def _state():
@@ -73,6 +76,16 @@ def images():
         raise ValueError('Unexpected offline image platform or ID')
 
 
+def check_manual(manifest):
+    image = manifest.get('platform', {}).get('kb-gateway')
+    if not image or not manifest.get('manual'):
+        raise ValueError('Missing knowledge gateway image or manual digest')
+    digest = docker('run', '--rm', '--network=none', '--pull=never', '--entrypoint', 'python',
+                    image, '-B', '-m', 'kb_gateway.manual_bundle')
+    if digest != manifest.get('manual'):
+        raise ValueError('The knowledge manual in the gateway does not match this offline package')
+
+
 def desktop_settings(host, port, bind):
     origin = os.getenv('IDENTITY_DESKTOP_SERVER_ORIGIN', '').strip()
     if origin:
@@ -87,6 +100,8 @@ def desktop_settings(host, port, bind):
 def configure():
     images()
     manifest = _manifest()
+    if 'manual' in manifest:
+        check_manual(manifest)
     state = _state()
     setup_wizard.configure_offline(state, manifest, enterprise_dir=ENTERPRISE)
 

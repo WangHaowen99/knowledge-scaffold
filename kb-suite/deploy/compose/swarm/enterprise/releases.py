@@ -261,7 +261,7 @@ def stop_service(docker, project, service):
     return bool(ids)
 
 
-def activate(api, root, release, targets):
+def activate(api, root, release, targets, *, abandon_pending=None):
     report_platform(api.docker_path(), release["ids"], api.LOG)
     app, kb = release_commands(api, root, release)
     platform = api.read_project(app, api.PLATFORM)
@@ -320,9 +320,10 @@ def activate(api, root, release, targets):
         api.provision.connect_hub_sources(app, root.parent.parent, platform, api.LOG)
     else:
         api.skillhub.stop(api, root.parent / "skillhub", platform["name"])
+    api.provision.ensure_manual(kb, knowledge, timeout, api.LOG, abandon_pending=abandon_pending)
 
 
-def switch(api, root, current, candidate, targets):
+def switch(api, root, current, candidate, targets, *, rollback=False):
     """Record the recovery intent before the first replacement, commit only after readiness."""
     index = root / "history.json"
     pending = root / "pending.json"
@@ -332,7 +333,9 @@ def switch(api, root, current, candidate, targets):
         targets = targets | {employee.DEMO_SERVICE, "identity"}
     save(pending, {"from": current["version"], "to": candidate["version"], "targets": sorted(targets)})
     try:
-        activate(api, root, candidate, targets)
+        # Recovery belongs only to the target version. Never forward it to a restored gateway.
+        reference = None if rollback else os.getenv("KBS_MANUAL_ABANDON_PENDING")
+        activate(api, root, candidate, targets, abandon_pending=reference)
         save(index, {"current": candidate, "previous": current})
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         api.LOG.error("Switch failed; restoring %s", current["version"])
@@ -397,6 +400,15 @@ def report(log, current, candidate, targets, running):
         log.info("%s: %s", label, ", ".join(sorted(group)) or "none")
     if not (replace or targets or resume):
         log.info("No changes. Checking existing services only.")
+
+
+def check_gateway(docker, candidate, targets):
+    """A retained or retagged gateway may predate the bundled manual."""
+    name = "kb-gateway"
+    if name in targets or role_of(candidate["images"].get(name, "")) != name:
+        return
+    if not build_qualified(docker, candidate["ids"][name], name, candidate["inputs"][name]):
+        targets.add(name)
 
 
 def build_cache_path(root):
@@ -483,6 +495,9 @@ def materialize(api, candidate, targets, directory, spec):
     for name, role in images.ROLES.items():
         if role in targets and not qualified(docker, candidate["ids"][name], role, candidate["inputs"][role]):
             raise ValueError(f"Image inputs changed during the build: {role}")
+    if "kb-gateway" in targets and not build_qualified(
+            docker, candidate["ids"]["kb-gateway"], "kb-gateway", candidate["inputs"]["kb-gateway"]):
+        raise ValueError("Knowledge gateway build inputs do not match the release")
     pin(docker, candidate["ids"])
     return spec
 
@@ -535,7 +550,7 @@ def recover(api, root, history, action, existing):
     restore_check(api.docker_path(), previous, current["projects"], existing)
     pin(api.docker_path(), current["ids"] | {"previous:" + k: v for k, v in previous["ids"].items()})
     targets = changed(current, previous, inventory(api.docker_path(), current["projects"]))
-    switch(api, root, current, previous, targets)
+    switch(api, root, current, previous, targets, rollback=True)
     api.LOG.info("Restored and verified %s", previous["version"])
     return True
 
@@ -704,6 +719,8 @@ def execute(api, settings, root, action):
     lookup = {image for name, image in candidate["images"].items() if current.get("images", {}).get(name) != image}
     local = image_ids(docker, lookup)
     targets = select(current, candidate, local, spec)
+    if current and "dap" in candidate["backends"]:
+        check_gateway(docker, candidate, targets)
     if not current:
         for role in build_plan.GROUPS["build-enterprise"]:
             ref = next(candidate["images"][name] for name, kind in images.ROLES.items() if kind == role)

@@ -55,6 +55,15 @@ def check_release(release, backends=('dap',)):
     return {name: release['ids'][name] for name in sorted(required)}
 
 
+def check_manual(image):
+    expected = build_plan.manual_digest()
+    actual = docker('run', '--rm', '--network=none', '--pull=never', '--entrypoint', 'python',
+                    image, '-B', '-m', 'kb_gateway.manual_bundle')
+    if actual != expected:
+        raise ValueError('Stale knowledge manual. Deploy the current kb-gateway before packing.')
+    return expected
+
+
 def check_marketplace(hub, revisions):
     gallery = skillhub.gallery_image()
     images = start.releases.image_ids(start.docker_path(), [gallery])
@@ -135,6 +144,8 @@ def inventory(settings, *, allow_partial_backends=False):
         'default_auth_mode': default_auth_mode,
         'build': build_info(release),
     }
+    if 'dap' in backends:
+        manifest['manual'] = check_manual(main['kb-gateway'])
     return manifest, spec
 
 

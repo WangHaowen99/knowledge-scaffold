@@ -2,7 +2,9 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from .. import manuals
 from ..deps import require
+from ..membership import MembershipUnavailable
 from ..enterprise_schemas import (
     CreatableSpaces,
     DocumentAccess,
@@ -42,9 +44,38 @@ async def refresh_directory(request: Request) -> Recorded:
     return Recorded()
 
 
-@router.post("/session")
-async def session(request: Request, body: Session, caller=Depends(gateway)) -> Recorded:
-    await request.app.state.service.session(caller, body)
+class SessionResult(Recorded):
+    manual_id: manuals.DaId | None = None
+
+
+@router.post("/session", response_model_exclude_none=True)
+async def session(request: Request, body: Session, caller=Depends(gateway)) -> SessionResult:
+    return SessionResult(manual_id=await request.app.state.service.session(caller, body))
+
+
+def manual_service(request):
+    service = request.app.state.service
+    if "dap" not in service.enabled_backends or not getattr(request.app.state, "manual_enabled", False):
+        raise HTTPException(403, "system manual disabled")
+    return service
+
+
+@router.post("/manual/inventory", include_in_schema=False)
+async def manual_inventory(request: Request, body: manuals.Inventory, caller=Depends(gateway)):
+    service = manual_service(request)
+    if body.refresh:
+        try:
+            groups = await service.membership.organizations()
+        except MembershipUnavailable:
+            raise HTTPException(503, "organization directory unavailable") from None
+        await manuals.add_organizations(service, groups)
+    async with service.store.read(decision=True) as (conn, _):
+        return await manuals.inventory(conn, body.digest)
+
+
+@router.post("/manual/publish", include_in_schema=False)
+async def publish_manual(request: Request, body: manuals.Publication, caller=Depends(gateway)) -> Recorded:
+    await manuals.publish(manual_service(request).store, body)
     return Recorded()
 
 

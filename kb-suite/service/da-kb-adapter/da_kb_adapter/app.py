@@ -149,6 +149,11 @@ class DaKb:
         try:
             response = await self.client.send(request, stream=stream)
         except httpx.HTTPError as exc:
+            # Only a failure before transmission permits replay of a create request.
+            unsent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            creating = path == "/kbs" or path.endswith("/upload")
+            if unsent and method == "POST" and creating:
+                raise ProviderError(502, "request_not_sent", "未能连接 DA，创建请求尚未发送") from exc
             raise ProviderError(502, "backend_unavailable", f"DA 知识管线不可用：{exc}") from exc
         if response.status_code >= 400:
             if stream:

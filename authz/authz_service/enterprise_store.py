@@ -6,6 +6,7 @@ from .config import DEFAULT_ENABLED_BACKENDS
 from .engine import Edge, TupleKey, object_id, subject_id
 from .enterprise_schemas import MANAGED_BACKENDS
 from .knowledge_schemas import PERMISSIONS
+from .manuals import reader_rows
 from .pdp import PDP
 from .store import Store
 
@@ -111,6 +112,9 @@ class EnterpriseStore(Store):
             for action in row["actions"]:
                 allowed.update(PERMISSIONS[action])
         rows = list(rows)
+        for item in await reader_rows(connection, tenant_id, kb_id):
+            rows.append(dict(item, space_id=None, role="system_reader",
+                             permissions=("kb.meta", "kb.retrieve", "kb.view", "kb.export")))
         for (tenant, kb, user, space), actions in custom.items():
             rows.append(dict(
                 tenant_id=tenant, kb_id=kb, user_id=user, space_id=space, permissions=actions, role="custom",
@@ -119,8 +123,10 @@ class EnterpriseStore(Store):
         for row in rows:
             tenant = row["tenant_id"]
             resource = scoped_id(tenant, row["kb_id"])
-            space = scoped_id(tenant, row["space_id"])
-            edges.add(Edge(TupleKey(object_id("space", space), "space", object_id("kb", resource))))
+            # System manuals have no parent space from which to inherit write permissions.
+            if row["space_id"] is not None:
+                space = scoped_id(tenant, row["space_id"])
+                edges.add(Edge(TupleKey(object_id("space", space), "space", object_id("kb", resource))))
             grant = {
                 "id": assignment_id(tenant, row["kb_id"], row["user_id"], row["role"]),
                 "subject_type": "user",
@@ -131,6 +137,10 @@ class EnterpriseStore(Store):
             }
             edges.update(self.roles.expand(grant, row["permissions"]))
         return edges
+
+
+CATALOG = """(SELECT tenant_id,kb_id,backend_id FROM enterprise_kbs WHERE NOT removed
+              UNION ALL SELECT tenant_id,kb_id,'dap' FROM enterprise_manuals WHERE active) AS catalog"""
 
 
 class EnterprisePDP(PDP):
@@ -155,7 +165,7 @@ class EnterprisePDP(PDP):
         key = (context.tenant_id, resource.id)
         if key not in cache:
             registered = await connection.fetchval(
-                """SELECT 1 FROM enterprise_kbs WHERE tenant_id=$1 AND kb_id=$2 AND NOT removed
+                f"""SELECT 1 FROM {CATALOG} WHERE tenant_id=$1 AND kb_id=$2
                    AND backend_id=ANY(CAST($3 AS text[]))""", *key, self.enabled_backends,
             )
             cache[key] = object_id("kb", scoped_id(*key)) if registered else None
@@ -166,8 +176,8 @@ class EnterprisePDP(PDP):
         prefix = scoped_id(tenant, "")
         external = [item.removeprefix(prefix) for item in results if item.startswith(prefix)]
         rows = await connection.fetch(
-            """SELECT kb_id FROM enterprise_kbs
-               WHERE tenant_id=$1 AND kb_id=ANY(CAST($2 AS text[])) AND NOT removed
+            f"""SELECT kb_id FROM {CATALOG}
+               WHERE tenant_id=$1 AND kb_id=ANY(CAST($2 AS text[]))
                  AND backend_id=ANY(CAST($3 AS text[])) ORDER BY kb_id""",
             tenant, external, self.enabled_backends,
         )

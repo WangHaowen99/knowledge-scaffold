@@ -60,7 +60,7 @@ python -B kb-suite/deploy/ks-offline/pack.py --settings "$env:USERPROFILE/.confi
 
 ## 第三步：内网交互安装
 
-内网目标机需要 Linux x86_64、本机 Docker Engine、支持 `--wait` 和 `!reset` 的 Docker Compose v2.24.4+ 或 v5、OpenSSL、Bash、GNU tar、sha256sum 和 Python 3.11.4+（支持 `tarfile.data_filter`）。建议配置 8 核 CPU、16 GiB 内存，Docker 数据盘预留至少 45 GiB 可用空间。
+内网目标机需要 Linux x86_64、本机 Docker Engine、支持 `--wait` 和 `!reset` 的 Docker Compose v2.24.4+ 或 v5、OpenSSL、Bash、GNU tar、sha256sum、flock 和 Python 3.11.4+（支持 `tarfile.data_filter`）。建议配置 8 核 CPU、16 GiB 内存，Docker 数据盘预留至少 45 GiB 可用空间。
 
 将 `install.sh` 和 `workswarm-amd64.tar` 放在同一目录，在交互终端执行：
 
@@ -118,6 +118,16 @@ cd kb-suite/deploy/compose
 - **参数优先级**：命令行参数（`--auth`、`--authz`、`--backends`）优先于环境变量，环境变量优先于 `--config` 文件，最后是默认值。
 - **敏感配置分文件保存**：非敏感参数写入 `state/deploy.env`；模型地址、`KBS_LLM_API_KEY` 与模型名以 `0600` 权限写入 `state/secrets.env`，不会写入 `deploy.env`；`KBS_CONNECTIONS_PATH` 指向的 `connections.json` 经校验后以 `0600` 权限复制到 `state/federation/connections.json`。
 - **同机多实例**：需要在一台机器上运行多个独立实例时，通过环境变量分别指定 `KS_INSTALL_DIR` / `KS_PROJECT`（离线）或 `KBS_SECRETS_DIR` / `KBS_ENTERPRISE_PROJECT` / `KBS_PROJECT`（在线）。
+
+## 使用手册更新
+
+内置企业版启用 DA 知识管线和强制授权，并配置可用的对话与向量模型后，部署会为每个组织同步只读的「Knowledge Swarm使用手册」。
+
+1. 在打包机更新[手册目录](../../service/kb-gateway/kb_gateway/manual/)中的 6 篇 Markdown 文档。保留原配置和数据卷，在 `kb-suite/deploy/compose/` 执行 `./kbsuite.sh up`，验证通过后按第二步重新打包。含 DA 的离线包会校验网关镜像内的手册与源文件是否一致。
+2. **更换离线包时，即使只修改了手册，也要使用新版 `bash install.sh --upgrade`。** 保持原 `KS_INSTALL_DIR` 和 `KS_PROJECT` 不变。使用同一包重跑时执行 `bash install.sh`。
+3. 安装器先核对镜像中的手册与打包清单。部署按内容摘要识别版本，已有同名库也会检查更新。新版通过解析、检索和原件校验后才切换。校验失败时保留上一版，无需删除知识库或数据卷。若提示创建结果未确认，请按[手册导入失败后如何恢复](../compose/swarm/enterprise/README.md#手册导入失败后如何恢复)核查回执后再重试。
+
+如果适配器确认请求未发出，恢复连接后重跑升级即可。若看到 `Unconfirmed DA creation` 且安装器已自动回退，请先核查警告中的随机库名和 DA 创建结果。确认写入已经停止且决定放弃该次未发布的导入后，沿用原 `KS_INSTALL_DIR` 和 `KS_PROJECT`，执行 `KBS_MANUAL_ABANDON_PENDING='<随机库名>' bash install.sh --upgrade`。将占位符替换为警告中的完整名称。此参数只用于本次升级的新版网关，回退时不会传给旧版。
 
 ## 恢复、原地升级、重新配置与验收
 

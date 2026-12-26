@@ -55,6 +55,7 @@ services:
       AUTHZ_DATABASE_URL: postgres://authz:${AUTHZ_DB_PASSWORD:?missing authz database password}@authz-postgres:5432/authz?sslmode=disable
       AUTHZ_OPENFGA_URL: http://openfga:8080
       AUTHZ_ENTERPRISE: "true"
+      AUTHZ_MANUAL_ENABLED: ${KBS_MANUAL_ENABLED:-false}
       AUTHZ_ENABLED_BACKENDS: ${KBS_AUTHZ_ENABLED_BACKENDS:-dap,ojw}
       AUTHZ_IDENTITY_URL: ${AUTHZ_IDENTITY_URL:-http://identity:8770}
       AUTHZ_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
@@ -96,6 +97,7 @@ services:
     image: kb-suite/kb-gateway:${KBS_AUTHZ_TAG:-knowledge}
     environment:
       KBGW_ENTERPRISE: "true"
+      KBGW_MANUAL_ENABLED: ${KBS_MANUAL_ENABLED:-false}
       KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-enforce}
       KBGW_AUTHZ_URL: http://authz:8080
       KBGW_AUTHZ_KEY: ${AUTHZ_ACCESS_KEY:?missing gateway key}

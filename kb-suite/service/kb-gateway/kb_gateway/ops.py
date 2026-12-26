@@ -30,6 +30,7 @@ from .authz import (
 from .config import get_settings
 from .revisions import apply_to_hits, describe
 from .deps import state
+from .manual_bundle import MANUAL_TITLE
 from .registry import WRITE_FEATURES, Backend, Registry, UpstreamError, require
 from .request_context import record_targets
 
@@ -51,14 +52,32 @@ MANAGED_FEATURES = {
 }
 
 
+def _library_id(kb: dict) -> str:
+    kb_id = kb.get("id")
+    if not isinstance(kb_id, str) or not kb_id:
+        raise AuthzNotFound()
+    return kb_id
+
+
+def library_name(principal: Principal, kb: dict) -> str:
+    kb_id = _library_id(kb)
+    if principal.manual_id == kb_id:
+        return MANUAL_TITLE
+    return kb.get("name") or kb_id
+
+
 def annotate_kb(kb: dict, backend: Backend) -> dict:
     return {**kb, "backend": backend.ref(), "features": sorted(backend.features)}
 
 
 async def with_enterprise_access(principal: Principal, kb: dict, access: dict) -> dict:
+    kb_id = _library_id(kb)
+    if principal.manual_id == kb_id:
+        kb = {**kb, "name": MANUAL_TITLE, "system_kind": "user_manual",
+              "description": "系统手册 · 只读 · 支持阅读、检索、引用和下载原文件"}
     # The plugin builds its per-library menus from features, independently of the backend catalog.
-    features = set(kb["features"])
-    backend = state().registry.route(kb["id"])
+    features = set(kb.get("features") or ())
+    backend = state().registry.route(kb_id)
     owner = access["role"] == "owner"
     if not owner:
         features -= WRITE_FEATURES | {"jobs"}
@@ -67,17 +86,17 @@ async def with_enterprise_access(principal: Principal, kb: dict, access: dict) -
         readable = "read" in actions
         downloadable = "download" in actions
         config = kb.get("config") if "config" in actions else None
-        if not readable or (not owner and (await state().authz.documents(principal, kb["id"], [])).restricted):
+        if not readable or (not owner and (await state().authz.documents(principal, kb_id, [])).restricted):
             stats = {}
             if readable:
-                overview, downloadable = await da_documents.overview(backend, principal, kb["id"])
+                overview, downloadable = await da_documents.overview(backend, principal, kb_id)
                 stats = overview["stats"]
                 features.discard("wiki.read")
             else:
                 # An upload or configuration grant alone reveals no document metadata.
                 features.clear()
             description = kb.get("description") if "config" in actions else ""
-            kb = {key: kb[key] for key in ("id", "name", "backend", "space_id") if key in kb}
+            kb = {key: kb.get(key) for key in ("id", "name", "backend", "space_id") if key in kb}
             kb.update(description=description or "", config={}, stats=stats)
         if backend.id == "weknora":
             kb = {**kb, "config": config or {}}
@@ -166,6 +185,9 @@ async def require_kb(registry: Registry, principal: Principal | None, kb_id: str
     backend = owner or registry.route(kb_id or "")
     target_id = kb_id if isinstance(kb_id, str) and kb_id and registry.route(kb_id) is backend else None
     await require_end_user(principal, backend, action, resource_id=target_id)
+    manual = principal and target_id and target_id == principal.manual_id
+    if manual and action in WRITE_ACTIONS:
+        raise AuthzNotFound()
     if not protected(principal, backend):
         return
     policy = state().authz

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import HTTPException
 
+from . import manuals
 from .config import BACKEND_PREFIX, DEFAULT_ENABLED_BACKENDS
 from .directory import apply_members
 from .engine import EngineError
@@ -137,7 +138,7 @@ class Enterprise:
                 body.tenant_id, body.user_id,
             ) and not await self.missing_defaults(conn, body.tenant_id):
                 await audit(conn, caller, body, "session")
-                return
+                return await manuals.active_id(conn, body.tenant_id)
         async with self.operation(caller, body, "session", write=True) as conn:
             if await conn.fetchval("SELECT 1 FROM enterprise_disabled_users WHERE user_id=$1", body.user_id):
                 raise HTTPException(403, "account disabled")
@@ -147,6 +148,7 @@ class Enterprise:
             await apply_members(self, conn, body.tenant_id, {body.user_id}, set(), rejoined=bool(returning))
             await require_member(conn, body.tenant_id, body.user_id)
             await audit(conn, caller, body, "session")
+            return await manuals.active_id(conn, body.tenant_id)
 
     async def spaces(self, caller, body: Session):
         async with self.operation(caller, body, "spaces") as conn:
@@ -166,6 +168,9 @@ class Enterprise:
             caller, body, "documents.sync", write=True, sync_edges=bool(body.remove_ids),
         ) as conn:
             await require_member(conn, body.tenant_id, body.user_id)
+            if body.kb_id == await manuals.active_id(conn, body.tenant_id):
+                await manuals.verify_metadata(conn, body)
+                return
             kb = await managed_library(conn, body)
             await sync_metadata(conn, body, kb["owner"] == body.user_id)
             await audit(conn, caller, body, "documents.sync", space_id=kb["space_id"],
@@ -174,10 +179,15 @@ class Enterprise:
     async def check_documents(self, caller, body):
         async with self.operation(caller, body, "documents.check") as conn:
             await require_member(conn, body.tenant_id, body.user_id)
-            kb = await managed_library(conn, body)
-            access = await document_access(conn, body, kb["owner"] == body.user_id)
+            if body.kb_id == await manuals.active_id(conn, body.tenant_id):
+                access = await manuals.check_documents(conn, body)
+                space_id = None
+            else:
+                kb = await managed_library(conn, body)
+                space_id = kb["space_id"]
+                access = await document_access(conn, body, kb["owner"] == body.user_id)
             result = "denied" if body.doc_ids and not access.read else "success"
-            await audit(conn, caller, body, "documents.check", space_id=kb["space_id"],
+            await audit(conn, caller, body, "documents.check", space_id=space_id,
                         result=result, extra=access.model_dump())
             return access
 
@@ -203,6 +213,8 @@ class Enterprise:
                        VALUES($1,$2,'ojw',$2,FALSE) ON CONFLICT DO NOTHING""", body.tenant_id, space,
                 )
             # Only an exact retry of a live registration can reuse an instance's ID.
+            if await conn.fetchval("SELECT 1 FROM enterprise_manuals WHERE kb_id=$1", body.kb_id):
+                raise HTTPException(409, "system library cannot be registered")
             registered = await conn.fetchval(
                 """INSERT INTO enterprise_kbs AS k(tenant_id, kb_id, backend_id, space_id, name, owner)
                    VALUES($1,$2,$3,$4,$5,$6)

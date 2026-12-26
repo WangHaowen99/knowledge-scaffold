@@ -67,6 +67,7 @@ export PYTHON=${PYTHON:-python3}
 [[ $(docker info --format '{{.OSType}}/{{.Architecture}}') =~ ^linux/(amd64|x86_64)$ ]] || fail 'Requires a local linux/amd64 Docker daemon.'
 docker compose version >/dev/null 2>&1 || docker-compose version >/dev/null 2>&1 || fail 'Docker Compose v2+ required.'
 openssl version >/dev/null 2>&1 || fail 'OpenSSL is required for the desktop HTTPS gateway.'
+command -v flock >/dev/null || fail 'flock is required to serialize offline installations.'
 [[ -r $archive ]] || fail 'Missing workswarm-amd64.tar.'
 echo 'Checking WorkSwarm archive ...'
 verify_archive_sha256() {
@@ -102,6 +103,8 @@ PY
 verify_archive_sha256 || fail 'Archive checksum mismatch.'
 mkdir -p -- "$root"
 root=$(cd -- "$root" && pwd -P)
+exec 9>"$root/.install.lock"
+flock -n 9 || fail 'Another installation is in progress.'
 export KBS_SECRETS_DIR="$root/state" KBS_OFFLINE_BUNDLE="$root/runtime"
 load_bundled_images() {
     echo 'Importing bundled images into Docker ...'
@@ -187,7 +190,7 @@ else
                     echo 'Re-syncing previous release services ...' >&2
                     (
                         cd "$root/runtime" && \
-                        KBS_OFFLINE_UPGRADE=0 bash kb-suite/deploy/compose/kbsuite.sh up
+                        KBS_MANUAL_ABANDON_PENDING= KBS_OFFLINE_UPGRADE=0 bash kb-suite/deploy/compose/kbsuite.sh up
                     ) >/dev/null 2>&1 || true
                 fi
             fi

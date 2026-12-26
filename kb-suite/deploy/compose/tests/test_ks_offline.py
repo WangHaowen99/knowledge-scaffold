@@ -201,6 +201,43 @@ def test_rejects_stale_gallery_or_adapter(monkeypatch):
         pack.check_marketplace({'hub-frontend': 'current'}, {'hub-edge': pack.skillhub.adapter_revision()})
 
 
+def test_offline_pack_probes_actual_handbook_without_network(monkeypatch):
+    expected = 'a' * 64
+    monkeypatch.setattr(pack.build_plan, 'manual_digest', lambda: expected)
+    docker = Mock(side_effect=['b' * 64, expected])
+    monkeypatch.setattr(pack, 'docker', docker)
+    with pytest.raises(ValueError, match='Stale knowledge manual'):
+        pack.check_manual('synthetic')
+    assert pack.check_manual('synthetic') == expected
+    assert '--network=none' in docker.call_args.args and '--pull=never' in docker.call_args.args
+
+
+def test_offline_manual_mismatch_stops_before_configuration(tmp_path, monkeypatch):
+    manifest = _full_manifest()
+    manifest['manual'] = 'a' * 64
+    verify = _load_verify(tmp_path, manifest, monkeypatch)
+    configure = Mock()
+    docker = Mock(side_effect=['b' * 64, manifest.get('manual')])
+    monkeypatch.setattr(verify, 'images', Mock())
+    monkeypatch.setattr(verify, 'docker', docker)
+    monkeypatch.setattr(verify.setup_wizard, 'configure_offline', configure)
+    with pytest.raises(ValueError, match='knowledge manual'):
+        verify.configure()
+    configure.assert_not_called()
+    verify.configure()
+    configure.assert_called_once_with(verify.STATE, manifest, enterprise_dir=verify.ENTERPRISE)
+    assert '--pull=never' in docker.call_args.args and '--network=none' in docker.call_args.args
+    assert manifest.get('platform', {}).get('kb-gateway') in docker.call_args.args
+
+
+def test_invalid_manifest_is_reported_when_loaded(tmp_path, monkeypatch):
+    verify = _load_verify(tmp_path, None, monkeypatch)
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    (tmp_path / 'images.json').write_text('{', encoding='utf-8')
+    with pytest.raises(ValueError, match='Offline manifest validation failed'):
+        verify.configure()
+
+
 def test_offline_desktop_configuration_persists_and_rejects_port_drift(tmp_path, monkeypatch):
     runtime = tmp_path / 'runtime'
     script = runtime / 'kb-suite/deploy/ks-offline/verify.py'
@@ -288,6 +325,8 @@ def _prepare_pack_settings(tmp_path, backends=('dap', 'weknora'), login_mode='oa
 
 
 def _mock_pack_docker(*args, **kwargs):
+    if args[-1] == 'kb_gateway.manual_bundle':
+        return 'a' * 64
     if args[:2] == ('ps', '-a'):
         return '\n'.join(f'cid-{idx}' for idx in range(len(pack.skillhub.SERVICES)))
     if args[0] == 'inspect':
@@ -306,6 +345,7 @@ def _mock_pack_docker(*args, **kwargs):
 def test_pack_inventory_supports_all_backends_and_records_default_auth_mode(tmp_path, monkeypatch):
     settings = _prepare_pack_settings(tmp_path, backends=('dap', 'weknora'), login_mode='oauth2-demo')
     monkeypatch.setattr(pack, 'docker', _mock_pack_docker)
+    monkeypatch.setattr(pack.build_plan, 'manual_digest', Mock(return_value='a' * 64))
     monkeypatch.setattr(pack.start.releases, 'qualified', lambda *a: True)
     gallery_idx = pack.skillhub.SERVICES.index('hub-frontend') + 1
     monkeypatch.setattr(
@@ -313,6 +353,7 @@ def test_pack_inventory_supports_all_backends_and_records_default_auth_mode(tmp_
         lambda _d, names: {names[0]: f'sha256:{gallery_idx + 200:064x}'},
     )
     manifest, spec = pack.inventory(settings)
+    assert manifest.get('manual') == 'a' * 64
     assert manifest['backends'] == ['dap', 'weknora']
     assert manifest['default_auth_mode'] == 'oauth2-demo'
     assert 'employee-idp' not in manifest['platform']
@@ -322,21 +363,29 @@ def test_pack_inventory_supports_all_backends_and_records_default_auth_mode(tmp_
     assert spec.name == 'knowledge-service.json'
 
 
-def test_pack_inventory_rejects_partial_backends_unless_explicitly_allowed(tmp_path, monkeypatch):
-    settings = _prepare_pack_settings(tmp_path, backends=('dap',), login_mode='local')
+@pytest.mark.parametrize('backend, missing', [('dap', 'weknora'), ('weknora', 'dap')])
+def test_pack_inventory_rejects_partial_backends_unless_explicitly_allowed(tmp_path, monkeypatch, backend, missing):
+    settings = _prepare_pack_settings(tmp_path, backends=(backend,), login_mode='local')
     monkeypatch.setattr(pack, 'docker', _mock_pack_docker)
+    digest = Mock(return_value='a' * 64)
+    monkeypatch.setattr(pack.build_plan, 'manual_digest', digest)
     monkeypatch.setattr(pack.start.releases, 'qualified', lambda *a: True)
     gallery_idx = pack.skillhub.SERVICES.index('hub-frontend') + 1
     monkeypatch.setattr(
         pack.start.releases, 'image_ids',
         lambda _d, names: {names[0]: f'sha256:{gallery_idx + 200:064x}'},
     )
-    with pytest.raises(ValueError, match='weknora'):
+    with pytest.raises(ValueError, match=missing):
         pack.inventory(settings)
     manifest, _ = pack.inventory(settings, allow_partial_backends=True)
-    assert manifest['backends'] == ['dap']
+    if backend == 'dap':
+        assert manifest.get('manual') == 'a' * 64
+    else:
+        assert 'manual' not in manifest
+        digest.assert_not_called()
+    assert manifest['backends'] == [backend]
     assert manifest['default_auth_mode'] == 'local'
-    assert 'weknora-app' not in manifest['platform']
+    assert f'{missing}-adapter' not in manifest['platform']
 
 
 def test_pack_stage_includes_federation_demo_and_weknora_files(tmp_path):
@@ -816,13 +865,13 @@ def test_pack_export_logs_heartbeat_while_waiting_for_first_byte(tmp_path, monke
     assert 'Waiting for Docker daemon to prepare image layers' in joined
 
 
-def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id):
+def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id, service='gateway'):
     from types import SimpleNamespace
 
     api = pack.start
     old_manifest = _full_manifest(('dap', 'weknora'), default_auth_mode='local')
     new_manifest = json.loads(json.dumps(old_manifest))
-    new_manifest['platform']['gateway'] = new_gateway_id
+    new_manifest['platform'][service] = new_gateway_id
     bundle = tmp_path / 'bundle'
     bundle.mkdir()
     (bundle / 'images.json').write_text(json.dumps(new_manifest), encoding='utf-8')
@@ -867,9 +916,10 @@ def _setup_offline_upgrade_fixture(tmp_path, monkeypatch, *, new_gateway_id):
     )
 
 
-def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path, monkeypatch):
+@pytest.mark.parametrize('service', ['gateway', 'kb-gateway'])
+def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path, monkeypatch, service):
     new_gateway_id = 'sha256:' + 'f' * 64
-    ctx = _setup_offline_upgrade_fixture(tmp_path, monkeypatch, new_gateway_id=new_gateway_id)
+    ctx = _setup_offline_upgrade_fixture(tmp_path, monkeypatch, new_gateway_id=new_gateway_id, service=service)
     api, root, current = ctx.api, ctx.root, ctx.current
     monkeypatch.delenv('KBS_OFFLINE_UPGRADE', raising=False)
 
@@ -918,8 +968,8 @@ def test_offline_upgrade_requires_flag_and_switches_only_changed_images(tmp_path
         api.releases.execute(api, tmp_path / 'settings', root, 'up')
 
     assert switched.get('old', {}).get('version') == 'v1'
-    assert switched.get('new', {}).get('ids', {}).get('gateway') == new_gateway_id
-    assert switched.get('targets') == {'gateway'}
+    assert switched.get('new', {}).get('ids', {}).get(service) == new_gateway_id
+    assert switched.get('targets') == {service}
     assert snapshot_mock.call_args.args[4] == ctx.new_spec
 
 
@@ -928,11 +978,13 @@ def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_pa
     ctx = _setup_offline_upgrade_fixture(tmp_path, monkeypatch, new_gateway_id=new_gateway_id)
     api, root, current = ctx.api, ctx.root, ctx.current
     monkeypatch.setenv('KBS_OFFLINE_UPGRADE', '1')
+    reference = 'manual-' + 'b' * 32
+    monkeypatch.setenv('KBS_MANUAL_ABANDON_PENDING', reference)
     running = {name: (image, 'running') for name, image in current['ids'].items()}
     activated = []
 
-    def fake_activate(_api, _root, release, targets):
-        activated.append((release['version'], set(targets)))
+    def fake_activate(_api, _root, release, targets, *, abandon_pending=None):
+        activated.append((release['version'], set(targets), abandon_pending))
         if release['version'] != 'v1':
             raise ValueError('simulated health failure')
 
@@ -958,7 +1010,8 @@ def test_offline_upgrade_rolls_back_to_previous_release_when_switch_fails(tmp_pa
 
     assert len(activated) == 2
     assert activated[0][0] != 'v1' and activated[0][1] == {'gateway'}
-    assert activated[1] == ('v1', {'gateway'})
+    assert activated[0][2] == reference
+    assert activated[1] == ('v1', {'gateway'}, None)
     assert api.releases.load(root / 'history.json')['current']['version'] == 'v1'
     assert not (root / 'pending.json').exists()
 
@@ -987,6 +1040,7 @@ def _make_fake_offline_bundle(tmp_path, name, *, marker_text, fail_up=False, fai
         f'set -euo pipefail\n'
         f'ver=$(cat version.txt)\n'
         f'printf "kbsuite:%s:upgrade=%s\\n" "$ver" "${{KBS_OFFLINE_UPGRADE:-0}}" >> "$TEST_EVENT_LOG"\n'
+        'if [[ -n ${KBS_MANUAL_ABANDON_PENDING:-} ]]; then echo "recovery:$ver" >> "$TEST_EVENT_LOG"; fi\n'
         f'{exit_line}\n',
         encoding='utf-8',
     )
@@ -1056,13 +1110,17 @@ def test_install_sh_upgrade_replaces_runtime_and_restores_on_failure(tmp_path):
     assert '--upgrade' in res.stderr
 
     # 3. Running failing v2 with --upgrade restores v1 runtime, .release, and preserves state
+    env['KBS_MANUAL_ABANDON_PENDING'] = 'manual-' + 'a' * 32
     res = run_installer(v2_fail_dir, '--upgrade')
+    env.pop('KBS_MANUAL_ABANDON_PENDING')
     assert res.returncode != 0
     assert (install_dir / 'runtime/version.txt').read_text(encoding='utf-8').strip() == 'v1'
     assert (install_dir / '.release').read_text(encoding='utf-8').strip() == v1_release
     assert not (install_dir / '.runtime.prev').exists()
     assert (install_dir / 'state/keep.txt').read_text(encoding='utf-8') == 'preserved\n'
     assert 'kbsuite:v1:upgrade=0' in event_log.read_text(encoding='utf-8')
+    events = event_log.read_text(encoding='utf-8')
+    assert 'recovery:v2-fail' in events and 'recovery:v1' not in events
 
     # 4. Running healthy v2 with --upgrade updates runtime and .release while preserving state
     res = run_installer(v2_ok_dir, '--upgrade')

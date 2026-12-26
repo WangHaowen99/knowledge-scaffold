@@ -30,7 +30,7 @@ new file mode 100644
 index 0000000..4586910
 --- /dev/null
 +++ b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,139 @@
 +"""Internal read-only membership verification for the knowledge services."""
 +import logging
 +import os
@@ -109,6 +109,20 @@ index 0000000..4586910
 +    offset: int = Field(ge=0, le=2_147_483_647)
 +
 +
++@router.post("/organizations", dependencies=[Depends(require_service)])
++async def organization_page(
++    body: DirectoryQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)],
++):
++    """Include active organizations before their first member joins."""
++    response.headers["Cache-Control"] = "no-store"
++    table = IDENTITY_ORG_TABLE_DEF.table_name
++    filters = {"status": "active"}
++    total = await handler.count_records(table, filters)
++    rows = await handler.list_records(table, filters, limit=256, offset=body.offset, order_by="group_id")
++    return {"offset": body.offset, "scanned": len(rows), "total": total,
++            "groups": [row.group_id for row in rows if row.group_id != NO_ORG_GROUP_ID]}
++
++
 +@router.post("/directory", dependencies=[Depends(require_service)])
 +async def directory_page(
 +    body: DirectoryQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)],
@@ -161,7 +175,7 @@ new file mode 100644
 index 0000000..c078031
 --- /dev/null
 +++ b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,123 @@
 +import os
 +from types import SimpleNamespace
 +from unittest import IsolatedAsyncioTestCase
@@ -226,6 +240,23 @@ index 0000000..c078031
 +        for users in ([], ["active"] * 129, ["bad/id"]):
 +            self.assertEqual((await self.query(users=users)).status_code, 422)
 +
++
++    async def test_active_organizations_include_empty_groups(self):
++        class Groups:
++            async def count_records(self, table, filters):
++                return 2
++
++            async def list_records(self, table, filters, **kwargs):
++                if filters != {"status": "active"}:
++                    raise AssertionError("expected active groups")
++                return [SimpleNamespace(group_id="org_demo"), SimpleNamespace(group_id="__none__")]
++
++        path = "/v1/internal/knowledge/organizations"
++        self.app.dependency_overrides[get_db_handler] = Groups
++        self.assertEqual((await self.client.post(path, json={"offset": 0})).status_code, 403)
++        result = await self.client.post(path, json={"offset": 0}, headers={"Authorization": "Bearer fixture"})
++        self.assertEqual(result.headers["cache-control"], "no-store")
++        self.assertEqual(result.json(), {"groups": ["org_demo"], "offset": 0, "total": 2, "scanned": 2})
 +
 +    async def test_directory_only_emits_active_pairs_and_consumes_inactive_rows(self):
 +        class Rows:

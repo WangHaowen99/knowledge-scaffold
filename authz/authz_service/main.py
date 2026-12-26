@@ -68,6 +68,7 @@ async def lifespan(app):
         await store.start(sources, [caller for _, caller in keys.entries], model, model_hash)
         app.state.keys = keys
         app.state.store = store
+        app.state.manual_enabled = settings.manual_enabled
         if settings.enterprise:
             app.state.pdp = EnterprisePDP(store, engine, roles, enabled_backends=enabled_backends)
             identity_client = await stack.enter_async_context(httpx.AsyncClient(timeout=5, trust_env=False))

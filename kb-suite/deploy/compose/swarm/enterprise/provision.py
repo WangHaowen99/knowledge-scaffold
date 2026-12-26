@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import time
 from urllib.parse import urlencode, urljoin, urlunsplit
@@ -194,6 +195,28 @@ def verify_first_access(settings, user_url, timeout):
 
 def organization(settings):
     return employee.preflight(settings)["organization_id"] if employee.uses_oauth2() else "workswarm"
+
+
+def manual_supported(settings):
+    """Login-only demonstrations have no parser or embedding model."""
+    config = values(settings / "secrets.env")
+    return all(config.get(field) != "login-only" for field in ("DA_KB_CHAT_MODEL", "DA_KB_EMBED_MODEL"))
+
+
+def ensure_manual(kb, knowledge, timeout, log, *, abandon_pending=None):
+    env = knowledge["services"]["kb-gateway"].get("environment", {})
+    if env.get("KBGW_MANUAL_ENABLED") != "true" or env.get("KBGW_AUTHZ_MODE") != "enforce":
+        if abandon_pending:
+            raise ValueError("Cannot recover a manual receipt when the manual is disabled")
+        log.info("System manual disabled: requires managed DA, enforced authorization and model settings.")
+        return
+    command = [*kb, "exec", "-T", "kb-gateway", "python", "-B", "-m", "kb_gateway.manuals"]
+    if abandon_pending:
+        if not re.fullmatch("manual-[0-9a-f]{32}", abandon_pending):
+            raise ValueError("Invalid manual recovery reference")
+        run(*command, "--abandon-pending", abandon_pending, timeout=timeout + 15)
+    log.info("Verifying bundled DA user manual")
+    run(*command, str(timeout), timeout=timeout + 15)
 
 
 def initialize_authorization(kb, settings):
